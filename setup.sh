@@ -80,7 +80,9 @@ for grp in audio video input render plugdev dialout tty; do
 done
 
 # ----------------------------------------------------------------------------- packages
-pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
+pkg_available() {     # installable here? (apt-cache show says yes to virtual names like libasound2 on 24.04; policy does not)
+    apt-cache policy "$1" 2>/dev/null | grep -q '^  Candidate: [^(]'
+}
 filter_pkgs() {       # drop names this distro does not have, warn about them
     local out=()
     for p in "$@"; do
@@ -130,7 +132,12 @@ if [ "$SKIP_APT" -eq 0 ]; then
     fi
     log "installing packages"
     # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends $PKGS
+    if ! apt-get install -y --no-install-recommends $PKGS; then
+        warn "one install run failed; installing the packages one by one to find the bad one"
+        for p in $PKGS; do
+            apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || warn "could not install $p (skipped)"
+        done
+    fi
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
     apt-get install -y pipewire-jack >/dev/null 2>&1 || true
 fi
@@ -202,9 +209,10 @@ PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/v
 # PySide6: apt first, pip venv as fallback
 if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; then
     warn "python3-pyside6 / python3-rtmidi not usable from apt - creating a pip venv (needs internet, ~150 MB)"
-    apt-get install -y --no-install-recommends python3-dev build-essential libasound2-dev libjack-jackd2-dev \
+    # shellcheck disable=SC2046
+    apt-get install -y --no-install-recommends $(filter_pkgs python3-dev build-essential libasound2-dev libjack-jackd2-dev \
         libxkbcommon0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxcb-render-util0 \
-        libwayland-egl1 libfontconfig1 libdbus-1-3 libglib2.0-0 2>/dev/null || true
+        libwayland-egl1 libfontconfig1 libdbus-1-3 libglib2.0-0 libglib2.0-0t64) 2>/dev/null || true
     sudo -u "$SOUNDJAM_USER" python3 -m venv --system-site-packages "$INSTALL_DIR/venv"
     sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
     sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
