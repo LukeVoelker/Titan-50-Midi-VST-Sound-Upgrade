@@ -1,0 +1,493 @@
+"""
+MIDI looper with a metronome and a timing score.
+
+Record a fixed number of bars from the pads or keys, hear it loop, play over it (overdub), see how
+on-the-beat the playing was. Everything is MIDI: what the router sends to the engine is captured with
+a timestamp and replayed through router.send_raw(), so the loop plays whatever preset is loaded and
+switching presets does not break it. The click is ClickEngine (its own small FluidSynth).
+
+Starting:  Arm (the first hit starts bar 1 on that hit), Count-in (one bar of clicks, then record),
+           or the control pad (a pad you pick; its hits are swallowed and start / stop the looper).
+Recording stops itself after the chosen number of bars and the loop starts playing.
+
+Timing score: every hit is compared with the nearest grid line (eighths by default); 100 = within
+10 ms, 0 = 70 ms or more off; the average early / late bias is shown too.
+
+All timing goes through an injectable clock so the behaviour is unit-testable without threads.
+"""
+from __future__ import annotations
+
+import logging
+import statistics
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+
+import config
+
+log = logging.getLogger("soundjam.looper")
+
+TIME_SIGNATURES = ((2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8))
+MEASURE_CHOICES = (1, 2, 4, 8)
+BPM_MIN, BPM_MAX = 40.0, 240.0
+NOTE_OFF, NOTE_ON = 0x80, 0x90
+
+
+class LoopState(str, Enum):
+    IDLE = "idle"            # nothing recorded, not listening
+    ARMED = "armed"          # the first hit starts recording
+    COUNT_IN = "count_in"    # one bar of clicks, then recording
+    RECORDING = "recording"
+    PLAYING = "playing"
+    STOPPED = "stopped"      # a loop exists, not playing
+
+    @property
+    def running(self) -> bool:
+        return self in (LoopState.COUNT_IN, LoopState.RECORDING, LoopState.PLAYING)
+
+
+@dataclass
+class LoopSettings:
+    bpm: float = 100.0
+    beats_per_bar: int = 4
+    beat_unit: int = 4
+    measures: int = 2
+    metronome: bool = True        # click while recording
+    play_click: bool = True       # click while the loop plays
+    click_volume: float = 1.0
+    count_in: bool = True         # the Record button counts a bar in first
+    overdub: bool = True          # hits during playback are added to the loop
+    control_note: int | None = None
+    grid: int = 2                 # grid lines per beat for the timing score (2 = eighths, 4 = sixteenths)
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "LoopSettings":
+        base = cls()
+        for k, v in (d or {}).items():
+            if hasattr(base, k) and v is not None:
+                try:
+                    setattr(base, k, type(getattr(base, k))(v) if getattr(base, k) is not None else v)
+                except (TypeError, ValueError):
+                    pass
+        base.bpm = max(BPM_MIN, min(BPM_MAX, float(base.bpm)))
+        if (base.beats_per_bar, base.beat_unit) not in TIME_SIGNATURES:
+            base.beats_per_bar, base.beat_unit = 4, 4
+        if base.measures not in MEASURE_CHOICES:
+            base.measures = 2
+        return base
+
+
+@dataclass
+class TimingScore:
+    offsets_ms: list[float] = field(default_factory=list)
+
+    def add(self, off_ms: float) -> None:
+        self.offsets_ms.append(off_ms)
+        if len(self.offsets_ms) > 2000:
+            del self.offsets_ms[:1000]
+
+    @property
+    def hits(self) -> int:
+        return len(self.offsets_ms)
+
+    @property
+    def score(self) -> int:
+        """100 = every hit within 10 ms of the grid, 0 = all 70 ms or more off."""
+        if not self.offsets_ms:
+            return 0
+        vals = [max(0.0, min(1.0, 1.0 - (abs(o) - 10.0) / 60.0)) for o in self.offsets_ms]
+        return int(round(100 * sum(vals) / len(vals)))
+
+    @property
+    def bias_ms(self) -> float:
+        return statistics.fmean(self.offsets_ms) if self.offsets_ms else 0.0
+
+    @property
+    def spread_ms(self) -> float:
+        return statistics.fmean(abs(o) for o in self.offsets_ms) if self.offsets_ms else 0.0
+
+    def tight_share(self, within_ms: float = 20.0) -> float:
+        return (sum(1 for o in self.offsets_ms if abs(o) <= within_ms) / len(self.offsets_ms)) if self.offsets_ms else 0.0
+
+    def describe(self) -> str:
+        if not self.offsets_ms:
+            return "no hits yet"
+        bias = self.bias_ms
+        side = "late" if bias > 2 else ("early" if bias < -2 else "on it")
+        return f"{self.score}% · {self.hits} hits · avg {self.spread_ms:.0f} ms · {abs(bias):.0f} ms {side}"
+
+
+class Looper:
+    """State machine + scheduler. tick(now) does the work; a thread calls it while the loop runs."""
+
+    def __init__(self, router, click, settings: dict | None = None, *, clock=time.monotonic, on_change=None):
+        self.router = router
+        self.click = click
+        self.clock = clock
+        self.app_settings = settings if settings is not None else {}
+        self.cfg = LoopSettings.from_dict(self.app_settings.get("looper"))
+        self.state = LoopState.IDLE
+        self.events: list[tuple[float, list[int]]] = []     # (seconds into the loop, message)
+        self.score = TimingScore()
+        self.take_score: TimingScore | None = None            # the score of the recording pass
+        self.cycle = 0
+        self.message = ""
+        self.on_change = on_change
+        self._t0 = 0.0                 # start of the current bar-1 (count-in bar, or loop cycle)
+        self._play_idx = 0
+        self._next_beat = 0            # index of the next click inside the current phase
+        self._taps: list[float] = []
+        self._sounding: set[tuple[int, int]] = set()        # (channel, note) started by playback
+        self._lock = threading.RLock()
+        self._thread: threading.Thread | None = None
+        self._capture_pad = False
+        self._last_change = 0.0
+        if router is not None:
+            router.add_output_listener(self._on_output)
+            router.add_note_listener(self._on_note)
+            router.intercept = self._intercept
+
+    # ---- tempo & grid ------------------------------------------------------
+    @property
+    def beat_len(self) -> float:
+        return 60.0 / self.cfg.bpm
+
+    @property
+    def bar_len(self) -> float:
+        return self.beat_len * self.cfg.beats_per_bar
+
+    @property
+    def loop_len(self) -> float:
+        return self.bar_len * self.cfg.measures
+
+    @property
+    def total_beats(self) -> int:
+        return self.cfg.beats_per_bar * self.cfg.measures
+
+    @property
+    def has_loop(self) -> bool:
+        return bool(self.events)
+
+    def accent(self, beat_in_bar: int) -> str:
+        """Click flavour for beat n (0-based) of a bar."""
+        if beat_in_bar == 0:
+            return "accent"
+        if self.cfg.beat_unit == 8 and self.cfg.beats_per_bar in (6, 7, 9, 12):
+            return "beat" if beat_in_bar % 3 == 0 else "sub"
+        return "beat"
+
+    def position(self, now: float | None = None) -> tuple[int, int, float]:
+        """(bar 1-based, beat 1-based, fraction of the beat) of the current phase; (0, 0, 0) when idle."""
+        if not self.state.running:
+            return 0, 0, 0.0
+        now = self.clock() if now is None else now
+        t = max(0.0, now - self._t0)
+        if self.state == LoopState.COUNT_IN:
+            beat = int(t / self.beat_len)
+            return 0, min(self.cfg.beats_per_bar, beat + 1), (t / self.beat_len) % 1.0
+        t %= self.loop_len
+        beat_idx = int(t / self.beat_len)
+        return beat_idx // self.cfg.beats_per_bar + 1, beat_idx % self.cfg.beats_per_bar + 1, (t / self.beat_len) % 1.0
+
+    # ---- settings ----------------------------------------------------------
+    def set_bpm(self, bpm: float) -> None:
+        self.cfg.bpm = max(BPM_MIN, min(BPM_MAX, round(float(bpm) * 2) / 2))
+        self._save()
+
+    def set_time_signature(self, beats: int, unit: int) -> bool:
+        if (beats, unit) not in TIME_SIGNATURES or self.has_loop:
+            return False
+        self.cfg.beats_per_bar, self.cfg.beat_unit = beats, unit
+        self._save()
+        return True
+
+    def set_measures(self, n: int) -> bool:
+        if n not in MEASURE_CHOICES or self.has_loop:
+            return False
+        self.cfg.measures = n
+        self._save()
+        return True
+
+    def set_option(self, key: str, value) -> None:
+        if hasattr(self.cfg, key):
+            setattr(self.cfg, key, value)
+            self._save()
+
+    def tap(self, now: float | None = None) -> float | None:
+        """Tap tempo: the average of the last taps (within 3 s) becomes the BPM."""
+        now = self.clock() if now is None else now
+        self._taps = [t for t in self._taps if now - t < 3.0] + [now]
+        if len(self._taps) < 2:
+            return None
+        taps = self._taps[-5:]
+        gaps = [b - a for a, b in zip(taps, taps[1:]) if b - a > 0.05]
+        if not gaps:
+            return None
+        bpm = 60.0 / statistics.fmean(gaps)
+        if BPM_MIN <= bpm <= BPM_MAX and not self.has_loop:
+            self.set_bpm(bpm)
+        return bpm
+
+    def _save(self) -> None:
+        self.app_settings["looper"] = asdict(self.cfg)
+        try:
+            config.save_settings(self.app_settings)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- transport ---------------------------------------------------------
+    def arm(self) -> None:
+        """The next hit starts bar 1, on that hit."""
+        with self._lock:
+            if self.state.running:
+                return
+            self.clear()
+            self.state = LoopState.ARMED
+            self.message = "Hit a pad to start bar 1"
+        self._changed()
+
+    def record(self) -> None:
+        """Record from the screen: a count-in bar first (unless turned off), then the loop."""
+        with self._lock:
+            if self.state.running:
+                return
+            self.clear()
+            now = self.clock()
+            if self.cfg.count_in:
+                self.state = LoopState.COUNT_IN
+                self.message = "Count-in"
+            else:
+                self.state = LoopState.RECORDING
+                self.message = "Recording"
+            self._t0 = now
+            self._next_beat = 0
+            self.score = TimingScore()
+        self._changed()
+        self._ensure_thread()
+
+    def play(self) -> None:
+        with self._lock:
+            if not self.has_loop or self.state.running:
+                return
+            self.state = LoopState.PLAYING
+            self.message = "Playing"
+            self._t0 = self.clock()
+            self._play_idx = 0
+            self._next_beat = 0
+        self._changed()
+        self._ensure_thread()
+
+    def stop(self) -> None:
+        with self._lock:
+            was = self.state
+            if was == LoopState.RECORDING and self.events:
+                self._finish_take()
+            self.state = LoopState.STOPPED if self.has_loop else LoopState.IDLE
+            self.message = "Stopped" if self.has_loop else ""
+            self._silence()
+        if was.running or was == LoopState.ARMED:
+            self._changed()
+
+    def toggle(self) -> None:
+        """What the control pad does: start (count-in or play), or stop."""
+        if self.state.running:
+            self.stop()
+        elif self.state == LoopState.ARMED:
+            self.stop()
+        elif self.has_loop:
+            self.play()
+        else:
+            self.record()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._silence()
+            self.events = []
+            self.take_score = None
+            self.score = TimingScore()
+            self.cycle = 0
+            self._play_idx = 0
+            if not self.state.running:
+                self.state = LoopState.IDLE
+                self.message = ""
+        self._changed()
+
+    def capture_control_pad(self) -> None:
+        """The next pad hit becomes the control pad (swallowed from then on)."""
+        self._capture_pad = True
+        self.message = "Hit the pad that should start / stop the looper"
+        self._changed()
+
+    def clear_control_pad(self) -> None:
+        self._capture_pad = False
+        self.cfg.control_note = None
+        self._save()
+        self._changed()
+
+    # ---- MIDI hooks (router thread) ----------------------------------------
+    def _intercept(self, msg: list[int], now: float) -> bool:
+        if len(msg) < 3:
+            return False
+        st = msg[0] & 0xF0
+        note, vel = msg[1], msg[2]
+        is_on = st == NOTE_ON and vel > 0
+        if self._capture_pad and is_on:
+            self._capture_pad = False
+            self.cfg.control_note = note
+            self.message = f"Control pad: note {note}"
+            self._save()
+            self._changed()
+            return True
+        if self.cfg.control_note is not None and note == self.cfg.control_note and st in (NOTE_ON, NOTE_OFF):
+            if is_on:
+                self.toggle()
+            return True
+        if is_on and self.state == LoopState.ARMED:
+            with self._lock:
+                self.state = LoopState.RECORDING
+                self.message = "Recording"
+                self._t0 = now
+                self._next_beat = 1          # beat 1 is the hit itself: no click on top of it
+                self.score = TimingScore()
+            self._changed()
+            self._ensure_thread()
+        return False
+
+    def _on_output(self, msg: list[int], now: float) -> None:
+        """Everything the engine receives, stamped: recorded while recording (and overdubbing)."""
+        if not msg or (msg[0] & 0xF0) in (0xC0, 0xF0):
+            return
+        with self._lock:
+            if self.state == LoopState.RECORDING or (self.state == LoopState.PLAYING and self.cfg.overdub):
+                t = (now - self._t0) % self.loop_len
+                self.events.append((t, list(msg)))
+                if self.state == LoopState.PLAYING:
+                    self.events.sort(key=lambda e: e[0])
+
+    def _on_note(self, note: int, vel: int, _out: int) -> None:
+        """Timing score for every hit against the grid while recording or playing."""
+        if self.state not in (LoopState.RECORDING, LoopState.PLAYING):
+            return
+        if self.cfg.control_note is not None and note == self.cfg.control_note:
+            return
+        now = self.clock()
+        t = (now - self._t0) % self.loop_len
+        grid = self.beat_len / max(1, self.cfg.grid)
+        off = t - round(t / grid) * grid
+        self.score.add(off * 1000.0)
+
+    # ---- the scheduler -----------------------------------------------------
+    def tick(self, now: float | None = None) -> float:
+        """Advance: fire due clicks and events, roll phases. Returns the time of the next thing to do."""
+        now = self.clock() if now is None else now
+        with self._lock:
+            st = self.state
+            if not st.running:
+                return now + 1.0
+            if st == LoopState.COUNT_IN:
+                self._fire_clicks(now, self.cfg.beats_per_bar, self.cfg.metronome)
+                if now >= self._t0 + self.bar_len:
+                    self._t0 += self.bar_len
+                    self._next_beat = 0
+                    self.state = LoopState.RECORDING
+                    self.message = "Recording"
+                    self._changed()
+                return self._next_due(now)
+            if st == LoopState.RECORDING:
+                self._fire_clicks(now, self.total_beats, self.cfg.metronome)
+                if now >= self._t0 + self.loop_len:
+                    self._finish_take()
+                    self._t0 += self.loop_len
+                    self._next_beat = 0
+                    self._play_idx = 0
+                    self.state = LoopState.PLAYING if self.events else LoopState.IDLE
+                    self.message = "Playing" if self.events else "Nothing played: loop cleared"
+                    self._changed()
+                return self._next_due(now)
+            # PLAYING
+            self._fire_clicks(now, self.total_beats, self.cfg.play_click)
+            t = now - self._t0
+            while self._play_idx < len(self.events) and self.events[self._play_idx][0] <= t:
+                self._send(self.events[self._play_idx][1])
+                self._play_idx += 1
+            if t >= self.loop_len:
+                self._t0 += self.loop_len
+                self._play_idx = 0
+                self._next_beat = 0
+                self.cycle += 1
+                self._changed()
+            return self._next_due(now)
+
+    def _fire_clicks(self, now: float, n_beats: int, audible: bool) -> None:
+        while self._next_beat < n_beats and now >= self._t0 + self._next_beat * self.beat_len:
+            if audible and self.click is not None:
+                self.click.beat(self.accent(self._next_beat % self.cfg.beats_per_bar), self.cfg.click_volume)
+            self._next_beat += 1
+            self._changed(force=True)
+
+    def _next_due(self, now: float) -> float:
+        cands = []
+        n_beats = self.cfg.beats_per_bar if self.state == LoopState.COUNT_IN else self.total_beats
+        if self._next_beat < n_beats:
+            cands.append(self._t0 + self._next_beat * self.beat_len)
+        if self.state == LoopState.PLAYING and self._play_idx < len(self.events):
+            cands.append(self._t0 + self.events[self._play_idx][0])
+        phase_len = self.bar_len if self.state == LoopState.COUNT_IN else self.loop_len
+        cands.append(self._t0 + phase_len)
+        return max(now, min(cands))
+
+    def _finish_take(self) -> None:
+        self.take_score = TimingScore(list(self.score.offsets_ms))
+        self.events.sort(key=lambda e: e[0])
+
+    def _send(self, msg: list[int]) -> None:
+        st = msg[0] & 0xF0
+        if st == NOTE_ON and len(msg) > 2 and msg[2] > 0:
+            self._sounding.add((msg[0] & 0x0F, msg[1]))
+        elif st in (NOTE_OFF, NOTE_ON) and len(msg) > 1:
+            self._sounding.discard((msg[0] & 0x0F, msg[1]))
+        if self.router is not None:
+            self.router.send_raw(list(msg))
+
+    def _silence(self) -> None:
+        for ch, note in list(self._sounding):
+            if self.router is not None:
+                self.router.send_raw([NOTE_OFF | ch, note, 64])
+        self._sounding.clear()
+
+    def _changed(self, force: bool = False) -> None:
+        if self.on_change is not None:
+            now = self.clock()
+            if force or now - self._last_change > 0.05:
+                self._last_change = now
+                try:
+                    self.on_change()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    # ---- the worker thread -------------------------------------------------
+    def _ensure_thread(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, name="looper", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                running = self.state.running
+            if not running:
+                return
+            nxt = self.tick()
+            wait = nxt - self.clock()
+            if wait > 0:
+                time.sleep(min(0.004, wait))
+
+    def shutdown(self) -> None:
+        self.stop()
+        if self.click is not None:
+            self.click.stop()
+
+
+__all__ = ["Looper", "LoopSettings", "LoopState", "TimingScore", "TIME_SIGNATURES", "MEASURE_CHOICES"]

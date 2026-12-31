@@ -1,0 +1,222 @@
+"""app/looper.py with a fake clock, router and click: count-in, recording, playback, overdub, score, tap tempo."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ.setdefault("SOUNDJAM_DEMO", "1")
+
+import looper as lp  # noqa: E402
+
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, dt):
+        self.t += dt
+
+
+class FakeRouter:
+    def __init__(self, clock=None):
+        self.out_listeners, self.note_listeners, self.intercept, self.sent = [], [], None, []
+        self.clock = clock
+
+    def add_output_listener(self, fn):
+        self.out_listeners.append(fn)
+
+    def add_note_listener(self, fn):
+        self.note_listeners.append(fn)
+
+    def send_raw(self, msg):
+        self.sent.append(list(msg))
+
+    # the router's path: intercept first, then (if not swallowed) note listeners + output listeners
+    def hit(self, note, vel, now):
+        if self.clock is not None and now > self.clock.t:      # the MIDI thread sees the hit at its own time
+            self.clock.t = now
+        msg = [0x99, note, vel]
+        if self.intercept and self.intercept(msg, now):
+            return False
+        for fn in self.note_listeners:
+            fn(note, vel, note)
+        for fn in self.out_listeners:
+            fn(msg, now)
+        return True
+
+
+class FakeClick:
+    def __init__(self):
+        self.beats = []
+
+    def beat(self, kind="beat", volume=1.0):
+        self.beats.append(kind)
+
+    def stop(self):
+        pass
+
+
+def make(clock, **cfg):
+    r, c = FakeRouter(clock), FakeClick()
+    settings = {"looper": {"bpm": 120, "measures": 1, "beats_per_bar": 4, "beat_unit": 4, **cfg}}
+    L = lp.Looper(r, c, settings, clock=clock)
+    L._save = lambda: None
+    L._ensure_thread = lambda: None       # tests drive tick() by hand
+    return L, r, c
+
+
+def run_until(L, clock, t_end, step=0.005):
+    while clock.t < t_end:
+        L.tick()
+        clock.advance(step)
+
+
+class Tempo(unittest.TestCase):
+    def test_lengths(self):
+        L, *_ = make(Clock())
+        self.assertAlmostEqual(L.beat_len, 0.5)
+        self.assertAlmostEqual(L.loop_len, 2.0)
+        L.set_measures(4)
+        self.assertAlmostEqual(L.loop_len, 8.0)
+        self.assertTrue(L.set_time_signature(6, 8))
+        self.assertEqual(L.total_beats, 24)
+        self.assertEqual([L.accent(i) for i in range(6)], ["accent", "sub", "sub", "beat", "sub", "sub"])
+        self.assertFalse(L.set_time_signature(9, 16))
+
+    def test_tap_tempo(self):
+        clock = Clock()
+        L, *_ = make(clock)
+        self.assertIsNone(L.tap())
+        for _ in range(4):
+            clock.advance(0.6)
+            bpm = L.tap()
+        self.assertAlmostEqual(bpm, 100.0, places=3)
+        self.assertEqual(L.cfg.bpm, 100.0)
+        clock.advance(10)                       # a long pause starts a new tap series
+        self.assertIsNone(L.tap())
+
+    def test_settings_roundtrip(self):
+        s = lp.LoopSettings.from_dict({"bpm": "95", "measures": 4, "beats_per_bar": 3, "beat_unit": 4, "control_note": 49, "bogus": 1})
+        self.assertEqual((s.bpm, s.measures, s.beats_per_bar, s.control_note), (95.0, 4, 3, 49))
+        self.assertEqual(lp.LoopSettings.from_dict({"measures": 3}).measures, 2)
+
+
+class Recording(unittest.TestCase):
+    def test_count_in_then_record_then_play(self):
+        clock = Clock()
+        L, r, c = make(clock)
+        L.record()
+        self.assertEqual(L.state, lp.LoopState.COUNT_IN)
+        run_until(L, clock, 1000.0 + 2.0 - 0.001)            # one bar of count-in (4 clicks)
+        self.assertEqual(c.beats, ["accent", "beat", "beat", "beat"])
+        self.assertEqual(L.position()[0], 0)
+        run_until(L, clock, 1000.0 + 2.0 + 0.01)
+        self.assertEqual(L.state, lp.LoopState.RECORDING)
+        t_rec = 1002.0
+        # hits on beat 1 (exact), beat 2 + 30 ms, beat 3 - 10 ms
+        r.hit(36, 100, t_rec + 0.000)
+        r.hit(38, 100, t_rec + 0.530)
+        r.hit(42, 90, t_rec + 0.990)
+        sent_before = len(r.sent)
+        run_until(L, clock, t_rec + 2.0 + 0.01)
+        self.assertEqual(L.state, lp.LoopState.PLAYING)
+        self.assertEqual(len(L.events), 3)
+        self.assertEqual([round(t, 3) for t, _ in L.events], [0.0, 0.53, 0.99])
+        self.assertEqual(c.beats.count("accent"), 3)          # count-in bar, recording bar, first playback bar
+        self.assertIsNotNone(L.take_score)
+        self.assertEqual(L.take_score.hits, 3)
+        self.assertAlmostEqual(L.take_score.offsets_ms[1], 30.0, places=6)
+        self.assertAlmostEqual(L.take_score.offsets_ms[2], -10.0, places=6)
+        self.assertIn("hits", L.take_score.describe())
+        # playback replays the three messages at the right moments, with clicks
+        run_until(L, clock, t_rec + 2.0 + 0.55)
+        self.assertEqual([m[1] for m in r.sent[sent_before:]], [36, 38])
+        run_until(L, clock, t_rec + 4.0 + 0.02)
+        self.assertEqual(L.cycle, 1)
+        self.assertEqual([m[1] for m in r.sent[sent_before:]][:3], [36, 38, 42])
+        self.assertGreaterEqual(c.beats.count("accent"), 3)
+
+    def test_armed_starts_on_the_first_hit_without_a_click_on_it(self):
+        clock = Clock()
+        L, r, c = make(clock, count_in=False)
+        L.arm()
+        self.assertEqual(L.state, lp.LoopState.ARMED)
+        clock.advance(3.3)
+        self.assertTrue(r.hit(36, 110, clock.t), "the starting hit still reaches the engine")
+        self.assertEqual(L.state, lp.LoopState.RECORDING)
+        self.assertAlmostEqual(L._t0, clock.t)
+        run_until(L, clock, clock.t + 0.6)
+        self.assertEqual(c.beats, ["beat"], "no click on top of the hit that started bar 1; beat 2 clicks")
+        self.assertEqual(round(L.events[0][0], 4), 0.0)
+
+    def test_control_pad_is_swallowed_and_toggles(self):
+        clock = Clock()
+        L, r, c = make(clock, control_note=49, count_in=False)
+        self.assertFalse(r.hit(49, 100, clock.t), "control pad hits never reach the engine")
+        self.assertEqual(L.state, lp.LoopState.RECORDING)
+        r.hit(36, 100, clock.t + 0.01)
+        clock.advance(0.5)
+        self.assertFalse(r.hit(49, 100, clock.t))
+        self.assertEqual(L.state, lp.LoopState.STOPPED, "a loop exists: stopped, not cleared")
+        self.assertTrue(L.has_loop)
+        self.assertFalse(r.hit(49, 100, clock.t))
+        self.assertEqual(L.state, lp.LoopState.PLAYING)
+        L.capture_control_pad()
+        self.assertFalse(r.hit(51, 100, clock.t))
+        self.assertEqual(L.cfg.control_note, 51)
+        self.assertTrue(r.hit(49, 100, clock.t), "the old pad plays again")
+
+    def test_overdub_and_stop_silences(self):
+        clock = Clock()
+        L, r, c = make(clock, count_in=False)
+        L.record()
+        r.hit(36, 100, clock.t)
+        run_until(L, clock, clock.t + 2.01)
+        self.assertEqual(L.state, lp.LoopState.PLAYING)
+        # overdub in the second cycle at beat 3
+        clock.advance(0.99)
+        r.hit(38, 100, clock.t)
+        self.assertEqual(len(L.events), 2)
+        self.assertEqual([m[1][1] for m in L.events], [36, 38])
+        L.set_option("overdub", False)
+        r.hit(42, 100, clock.t)
+        self.assertEqual(len(L.events), 2)
+        # a held note from playback is released on stop
+        L.events.append((1.5, [0x90, 60, 100]))
+        L.events.sort()
+        run_until(L, clock, L._t0 + 1.6)
+        self.assertIn((0, 60), L._sounding)
+        L.stop()
+        self.assertIn([0x80, 60, 64], r.sent[-3:], "the held playback note is released")
+        self.assertIn([0x89, 36, 64], r.sent[-3:], "so is the replayed pad hit that never got its note-off")
+        self.assertEqual(L.state, lp.LoopState.STOPPED)
+        L.clear()
+        self.assertEqual(L.state, lp.LoopState.IDLE)
+        self.assertFalse(L.has_loop)
+
+    def test_score_math(self):
+        s = lp.TimingScore([0.0, 5.0, -8.0])
+        self.assertEqual(s.score, 100)
+        s = lp.TimingScore([70.0, -80.0])
+        self.assertEqual(s.score, 0)
+        s = lp.TimingScore([40.0, 40.0])
+        self.assertEqual(s.score, 50)
+        self.assertAlmostEqual(s.bias_ms, 40.0)
+        self.assertIn("late", s.describe())
+        self.assertIn("early", lp.TimingScore([-30.0]).describe())
+
+    def test_position_and_six_eight(self):
+        clock = Clock()
+        L, r, c = make(clock, count_in=False, beats_per_bar=6, beat_unit=8, measures=2)
+        L.record()
+        run_until(L, clock, clock.t + 0.5 * 7 + 0.01)        # 7 beats in: bar 2, beat 2
+        bar, beat, frac = L.position()
+        self.assertEqual((bar, beat), (2, 2))
+        self.assertEqual(c.beats[:6], ["accent", "sub", "sub", "beat", "sub", "sub"])
+
+
+if __name__ == "__main__":
+    unittest.main()

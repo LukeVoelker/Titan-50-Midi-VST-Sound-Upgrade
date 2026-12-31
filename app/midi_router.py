@@ -260,6 +260,8 @@ class MidiRouter(QObject):
         self._events: deque[MonitorEvent] = deque(maxlen=200)
         self._note_listeners: list[Callable[[int, int, int], None]] = []
         self._event_listeners: list[Callable[[str, int, int], None]] = []
+        self._output_listeners: list[Callable[[list[int], float], None]] = []   # every message sent to the engine
+        self.intercept: Callable[[list[int], float], bool] | None = None      # looks at raw input first; True = swallow
         self._active_out: dict[int, int] = {}       # input note -> output note currently sounding
         self._hh_pos = 0
         self._hh_prev_pos = 0
@@ -349,6 +351,18 @@ class MidiRouter(QObject):
     def add_note_listener(self, fn: Callable[[int, int, int], None]) -> None:
         """fn(note_in, velocity_in, note_out) on every note-on, from the MIDI thread - keep it tiny."""
         self._note_listeners.append(fn)
+
+    def add_output_listener(self, fn: Callable[[list[int], float], None]) -> None:
+        """fn(message, monotonic_time) for everything routed to the engine (not for send_raw), MIDI thread."""
+        self._output_listeners.append(fn)
+
+    def send_raw(self, msg: list[int]) -> None:
+        """Send straight to the engine, bypassing the route table and the listeners (the looper's playback)."""
+        if self._midi_out is not None:
+            try:
+                self._midi_out.send_message(msg)
+            except Exception as exc:
+                log.error("send failed: %s", exc)
 
     def add_event_listener(self, fn: Callable[[str, int, int], None]) -> None:
         """fn(kind, a, b): ('on', note, vel) ('off', note, 0) ('cc', cc, val) ('pb', bend14, 0)."""
@@ -478,6 +492,13 @@ class MidiRouter(QObject):
                 self._midi_out.send_message(msg)
             except Exception as exc:
                 log.error("send failed: %s", exc)
+        if self._output_listeners:
+            now = time.monotonic()
+            for fn in self._output_listeners:
+                try:
+                    fn(msg, now)
+                except Exception:
+                    pass
 
     def _notify(self, kind: str, a: int, b: int) -> None:
         for fn in self._event_listeners:
@@ -489,6 +510,13 @@ class MidiRouter(QObject):
     def _route(self, msg: list[int]) -> None:
         if not msg:
             return
+        hook = self.intercept
+        if hook is not None:
+            try:
+                if hook(msg, time.monotonic()):
+                    return
+            except Exception:
+                pass
         t = self._table
         status = msg[0]
         if status >= 0xF0:               # system messages: pass straight through

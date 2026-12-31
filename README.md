@@ -33,6 +33,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **The SoundJam Library**: four folders on the device (`\\soundjam\SoundJam` from Windows, or a USB stick) -
   drop a sample library, a plugin or NAM captures in and the presets appear by themselves.
 * **Settings → Update** pulls the newest version from GitHub, reinstalls and restarts; or `git push nuc main` from the PC.
+* **Looper** with metronome and a timing score: record 1-8 bars from the pads or keys, loop them, play over them.
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
 * Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
@@ -49,7 +50,8 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 
 ![SoundJam splash](docs/screenshots/splash.png)
 ![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
-![Guitar rig](docs/screenshots/guitar.png) ![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
+![Guitar rig](docs/screenshots/guitar.png) ![Looper](docs/screenshots/looper.png)
+![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
 ## Hardware notes (drivers)
 
@@ -212,7 +214,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 * Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **⚙ Settings**,
+* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **Loop** (the looper), **⚙ Settings**,
   **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts PipeWire and
   reloads the preset) and **Calibrate touch** live in Settings.
 * Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
@@ -222,6 +224,26 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
+
+## Looper
+
+**Loop** on the bottom bar. It records MIDI, not audio: whatever the pads or keys send to the engine is captured
+with its timing and replayed through the same preset, so the loop keeps playing when you switch sounds, and
+changing presets never breaks it. Guitar (audio) is not looped.
+
+* **Tempo**: − / + or **TAP** (tap four times). **Time signature** 2/4 … 7/8, **Bars** 1 / 2 / 4 / 8.
+* **Arm**: the first hit you play is bar 1, beat 1, on the hit itself. **● Record**: one bar of count-in clicks, then
+  it records. Recording stops by itself after the chosen bars and the loop starts playing. Hits during playback are
+  added to the loop (**Overdub**, switch it off to just play along). **■ Stop** keeps the loop, **Clear loop** forgets it.
+* **Control pad**: *Set pad*, then hit the pad (or key) that should start and stop the looper. Its hits are swallowed,
+  never played: a spare pad becomes your foot switch. Start = count-in and record (or play, when a loop exists), again = stop.
+* **Metronome**: a woodblock click (accent on 1) while recording and, if you like, while the loop plays. It is a small
+  FluidSynth of its own on the main output, so it works with every preset and plugin.
+* **Timing score**: every hit is measured against the nearest eighth note. 100 = within 10 ms, 0 = 70 ms or more off,
+  with the average early/late bias. It runs live while you record and while you play along, and the last take's score
+  stays on screen.
+
+Tempo, signature and bar count lock while a loop exists: clear it to change them. Settings are kept in `settings.json`.
 
 ## Presets: `~/.config/soundjam/kits.json`
 
@@ -348,6 +370,8 @@ go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d
 | `app/theory.py` | note names and chord recognition |
 | `app/config.py` | settings + kits.json loading, chain lookup |
 | `app/library.py` | the SoundJam Library: watches Drums/Keys/Guitar/Plugins, imports / installs / removes, CLI `soundjam library` |
+| `app/looper.py`, `app/click.py` | MIDI looper (state machine + scheduler + timing score, testable with a fake clock) and the metronome click (FluidSynth over its command pipe) |
+| `app/updates.py` | over-the-air update check against the git origin; version string |
 | `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files, root helpers `soundjam-touchcal`, `soundjam-update`, `soundjam-usb` (sudo without password for the kiosk user) |
 | `systemd/` | `soundjam-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
 | `config/` | PipeWire/WirePlumber drop-ins, limits, sysctl, udev touch template, earlyoom, polkit, Samba share |

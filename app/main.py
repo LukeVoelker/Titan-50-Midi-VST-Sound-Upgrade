@@ -38,9 +38,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 import calibration  # noqa: E402
+import click as clickmod  # noqa: E402
 import config  # noqa: E402
 import fxchain  # noqa: E402
 import library  # noqa: E402
+import looper as loopermod  # noqa: E402
 import tone3000  # noqa: E402
 import updates  # noqa: E402
 import pipewire as pw  # noqa: E402
@@ -1303,6 +1305,291 @@ class SettingsPage(QWidget):
             self.win.show_page("kits")
 
 
+class BeatLamps(QWidget):
+    """One lamp per beat of the bar; the current one lights, beat 1 brighter; a moving fill shows the fraction."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.beats = 4
+        self.current = 0          # 1-based, 0 = off
+        self.frac = 0.0
+        self.active = False
+        self.setMinimumHeight(D.px(44))
+
+    def set_state(self, beats: int, current: int, frac: float, active: bool) -> None:
+        if (beats, current, round(frac, 2), active) != (self.beats, self.current, round(self.frac, 2), self.active):
+            self.beats, self.current, self.frac, self.active = beats, current, frac, active
+            self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        n = max(1, self.beats)
+        gap = D.px(8)
+        r = min((w - gap * (n + 1)) / n, h - 6) / 2
+        y = h / 2
+        for i in range(n):
+            cx = gap + r + i * (2 * r + gap)
+            lit = self.active and self.current == i + 1
+            accent = i == 0
+            if lit:
+                col = QColor(ACCENT_LIGHT if accent else ACCENT)
+                col.setAlphaF(max(0.35, 1.0 - self.frac * 0.8))
+            else:
+                col = QColor("#262626" if not accent else "#2e2e2e")
+            p.setPen(QPen(QColor(ACCENT if accent else BORDER), 1.5))
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, y), r, r)
+            f = QFont(self.font())
+            f.setPixelSize(int(r * 0.9))
+            f.setBold(accent)
+            p.setFont(f)
+            p.setPen(QPen(QColor(BG if lit else DIM)))
+            p.drawText(QRectF(cx - r, y - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
+        p.end()
+
+
+class LooperPage(QWidget):
+    """Record a few bars from the pads or keys, loop them, play over them, read the timing score."""
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__()
+        self.win = win
+        self.lp = win.looper
+        self.setObjectName("page")
+        root = QHBoxLayout(self)
+        root.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
+        root.setSpacing(D.px(8))
+
+        left = QFrame()
+        left.setObjectName("panel")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(D.px(12), D.px(8), D.px(12), D.px(8))
+        ll.setSpacing(D.px(6))
+        head = QHBoxLayout()
+        t = QLabel("Looper")
+        t.setObjectName("heading")
+        head.addWidget(t)
+        self.state_lbl = QLabel("")
+        self.state_lbl.setObjectName("status")
+        self.state_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.state_lbl, 1)
+        ll.addLayout(head)
+        self.lamps = BeatLamps()
+        ll.addWidget(self.lamps)
+        self.bar_lbl = QLabel("")
+        self.bar_lbl.setObjectName("title")
+        self.bar_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ll.addWidget(self.bar_lbl)
+        row1 = QHBoxLayout()
+        row1.setSpacing(D.px(8))
+        self.arm_btn = mk_button("Arm\n(first hit starts)", "big", self.lp.arm)
+        self.rec_btn = mk_button("● Record\n(count-in)", "big", self.lp.record)
+        for b in (self.arm_btn, self.rec_btn):
+            b.setMinimumHeight(D.px(60))
+            row1.addWidget(b)
+        ll.addLayout(row1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(D.px(8))
+        self.play_btn = mk_button("▶ Play", "accent", self._play_stop)
+        self.clear_btn = mk_button("Clear loop", "danger", self.lp.clear)
+        for b in (self.play_btn, self.clear_btn):
+            b.setMinimumHeight(D.px(60))
+            row2.addWidget(b)
+        ll.addLayout(row2)
+        self.score_lbl = QLabel("Timing score appears here")
+        self.score_lbl.setObjectName("heading")
+        ll.addWidget(self.score_lbl)
+        self.score_sub = QLabel("Hits are compared with the beat grid while you record and play along.")
+        self.score_sub.setObjectName("stat")
+        self.score_sub.setWordWrap(True)
+        ll.addWidget(self.score_sub)
+        ll.addStretch(1)
+        root.addWidget(left, 11)
+
+        right = QFrame()
+        right.setObjectName("panel")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
+        rl.setSpacing(D.px(4))
+
+        def flat(text: str, slot=None, kind: str = "flat") -> QPushButton:
+            b = mk_button(text, kind, slot)
+            b.setFixedHeight(D.px(36))
+            return b
+
+        h = QLabel("Tempo")
+        h.setObjectName("heading")
+        rl.addWidget(h)
+        trow = QHBoxLayout()
+        trow.setSpacing(D.px(6))
+        trow.addWidget(flat("−", lambda: self._bpm(-1)))
+        self.bpm_lbl = QLabel("120")
+        self.bpm_lbl.setObjectName("title")
+        self.bpm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        trow.addWidget(self.bpm_lbl, 1)
+        trow.addWidget(flat("+", lambda: self._bpm(+1)))
+        self.tap_btn = flat("TAP", self._tap, "accent")
+        self.tap_btn.setFixedWidth(D.px(70))
+        trow.addWidget(self.tap_btn)
+        rl.addLayout(trow)
+        h = QLabel("Time signature")
+        h.setObjectName("heading")
+        rl.addWidget(h)
+        tsrow = QHBoxLayout()
+        tsrow.setSpacing(D.px(4))
+        self.ts_btns: dict[tuple[int, int], ToggleButton] = {}
+        for beats, unit in loopermod.TIME_SIGNATURES:
+            b = ToggleButton(f"{beats}/{unit}", False, kind="flat")
+            b.setFixedHeight(D.px(36))
+            b.clicked.connect(lambda _=False, bb=beats, uu=unit: self._ts(bb, uu))
+            self.ts_btns[(beats, unit)] = b
+            tsrow.addWidget(b)
+        rl.addLayout(tsrow)
+        h = QLabel("Bars")
+        h.setObjectName("heading")
+        rl.addWidget(h)
+        mrow = QHBoxLayout()
+        mrow.setSpacing(D.px(4))
+        self.m_btns: dict[int, ToggleButton] = {}
+        for n in loopermod.MEASURE_CHOICES:
+            b = ToggleButton(str(n), False, kind="flat")
+            b.setFixedHeight(D.px(36))
+            b.clicked.connect(lambda _=False, nn=n: self._measures(nn))
+            self.m_btns[n] = b
+            mrow.addWidget(b)
+        rl.addLayout(mrow)
+        h = QLabel("Options")
+        h.setObjectName("heading")
+        rl.addWidget(h)
+        orow = QHBoxLayout()
+        orow.setSpacing(D.px(4))
+        self.opt_btns: dict[str, ToggleButton] = {}
+        for key, label in (("metronome", "Click rec"), ("play_click", "Click play"), ("count_in", "Count-in"), ("overdub", "Overdub")):
+            b = ToggleButton(label, False, kind="flat")
+            b.setFixedHeight(D.px(36))
+            b.clicked.connect(lambda _=False, k=key: self._flip(k))
+            self.opt_btns[key] = b
+            orow.addWidget(b)
+        rl.addLayout(orow)
+        h = QLabel("Control pad  (starts / stops, hits are not played)")
+        h.setObjectName("heading")
+        rl.addWidget(h)
+        prow = QHBoxLayout()
+        prow.setSpacing(D.px(6))
+        self.pad_lbl = QLabel("none")
+        self.pad_lbl.setObjectName("stat")
+        prow.addWidget(self.pad_lbl, 1)
+        prow.addWidget(flat("Set pad", self.lp.capture_control_pad))
+        prow.addWidget(flat("None", self.lp.clear_control_pad))
+        rl.addLayout(prow)
+        rl.addStretch(1)
+        foot = QHBoxLayout()
+        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=100))
+        foot.addStretch(1)
+        self.click_lbl = QLabel("")
+        self.click_lbl.setObjectName("stat")
+        foot.addWidget(self.click_lbl)
+        rl.addLayout(foot)
+        root.addWidget(right, 9)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(50)
+        self._timer.timeout.connect(self.refresh)
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self.refresh()
+        self._timer.start()
+
+    def hideEvent(self, e) -> None:
+        self._timer.stop()
+        super().hideEvent(e)
+
+    # ---- controls ----------------------------------------------------------
+    def _play_stop(self) -> None:
+        if self.lp.state.running or self.lp.state == loopermod.LoopState.ARMED:
+            self.lp.stop()
+        else:
+            self.lp.play()
+
+    def _bpm(self, d: int) -> None:
+        if self.lp.has_loop:
+            self.win.toast("Clear the loop to change the tempo")
+            return
+        self.lp.set_bpm(self.lp.cfg.bpm + d)
+        self.refresh()
+
+    def _tap(self) -> None:
+        if self.lp.has_loop:
+            self.win.toast("Clear the loop to change the tempo")
+            return
+        bpm = self.lp.tap()
+        if bpm:
+            self.refresh()
+
+    def _ts(self, beats: int, unit: int) -> None:
+        if not self.lp.set_time_signature(beats, unit):
+            self.win.toast("Clear the loop to change the time signature")
+        self.refresh()
+
+    def _measures(self, n: int) -> None:
+        if not self.lp.set_measures(n):
+            self.win.toast("Clear the loop to change the number of bars")
+        self.refresh()
+
+    def _flip(self, key: str) -> None:
+        self.lp.set_option(key, not getattr(self.lp.cfg, key))
+        self.refresh()
+
+    # ---- display -----------------------------------------------------------
+    def refresh(self) -> None:
+        lp = self.lp
+        cfg = lp.cfg
+        st = lp.state
+        bar, beat, frac = lp.position()
+        self.lamps.set_state(cfg.beats_per_bar, beat, frac, st.running)
+        names = {loopermod.LoopState.IDLE: "Ready", loopermod.LoopState.ARMED: "Armed · hit a pad",
+                 loopermod.LoopState.COUNT_IN: "Count-in", loopermod.LoopState.RECORDING: "● Recording",
+                 loopermod.LoopState.PLAYING: "▶ Playing", loopermod.LoopState.STOPPED: "Stopped · loop kept"}
+        self.state_lbl.setText(names.get(st, str(st)))
+        if st == loopermod.LoopState.COUNT_IN:
+            self.bar_lbl.setText(f"count-in  ·  {beat}")
+        elif st.running:
+            self.bar_lbl.setText(f"bar {bar} of {cfg.measures}  ·  beat {beat}" + (f"  ·  loop {lp.cycle + 1}" if st == loopermod.LoopState.PLAYING else ""))
+        else:
+            self.bar_lbl.setText(f"{cfg.measures} bar{'s' if cfg.measures != 1 else ''} of {cfg.beats_per_bar}/{cfg.beat_unit} at {cfg.bpm:g} BPM"
+                                 + ("  ·  loop ready" if lp.has_loop else ""))
+        self.play_btn.setText("■ Stop" if (st.running or st == loopermod.LoopState.ARMED) else "▶ Play")
+        self.play_btn.setEnabled(st.running or st == loopermod.LoopState.ARMED or lp.has_loop)
+        self.arm_btn.setEnabled(not st.running)
+        self.rec_btn.setEnabled(not st.running)
+        self.clear_btn.setEnabled(lp.has_loop or st == loopermod.LoopState.ARMED)
+        live = lp.score if (st.running and lp.score.hits) else (lp.take_score if lp.take_score and lp.take_score.hits else None)
+        if live is not None:
+            self.score_lbl.setText(f"Timing {live.score}%")
+            bias = live.bias_ms
+            side = "late" if bias > 2 else ("early" if bias < -2 else "on the grid")
+            grid = "eighths" if cfg.grid == 2 else ("sixteenths" if cfg.grid == 4 else "beats")
+            self.score_sub.setText(f"{live.hits} hits · average {live.spread_ms:.0f} ms off the {grid} · "
+                                   f"{abs(bias):.0f} ms {side}" + ("  (last take)" if live is lp.take_score else ""))
+        else:
+            self.score_lbl.setText("Timing score appears here")
+            self.score_sub.setText(lp.message or "Hits are compared with the beat grid while you record and play along.")
+        self.bpm_lbl.setText(f"{cfg.bpm:g}")
+        for key, b in self.ts_btns.items():
+            b.set_on(key == (cfg.beats_per_bar, cfg.beat_unit))
+        for n, b in self.m_btns.items():
+            b.set_on(n == cfg.measures)
+        for key, b in self.opt_btns.items():
+            b.set_on(bool(getattr(cfg, key)))
+        note = cfg.control_note
+        self.pad_lbl.setText(f"note {note} ({note_name(note)})" if note is not None else ("hit a pad…" if lp._capture_pad else "none"))
+        click = self.win.click
+        self.click_lbl.setText("click: " + ("on" if click.running else ("ready" if click.available else "silent: " + (click.error or "no fluidsynth"))))
+
+
 def _clear_layout(lay) -> None:
     while lay.count():
         item = lay.takeAt(0)
@@ -1334,6 +1621,8 @@ class MainWindow(QMainWindow):
 
         self.updates = updates.UpdateChecker(self)
         self.router = MidiRouter(settings, self)
+        self.click = clickmod.ClickEngine()
+        self.looper = loopermod.Looper(self.router, self.click, settings)
         self.engine = EngineManager(settings, self)
         self.engine.status_changed.connect(self.on_engine_status)
         self.engine.sinks_changed.connect(self.on_sinks)
@@ -1380,10 +1669,12 @@ class MainWindow(QMainWindow):
         self.fx_page = FXPage(self)
         self.monitor_page = MonitorPage(self)
         self.settings_page = SettingsPage(self)
+        self.looper_page = LooperPage(self)
         self.pages.addWidget(self.kits_page)
         self.pages.addWidget(self.fx_page)
         self.pages.addWidget(self.monitor_page)
         self.pages.addWidget(self.settings_page)
+        self.pages.addWidget(self.looper_page)
         self.toast_lbl = QLabel("", self)
         self.toast_lbl.setObjectName("toast")
         self.toast_lbl.hide()
@@ -1496,10 +1787,12 @@ class MainWindow(QMainWindow):
         h.addWidget(self.slider)
         h.addWidget(self.vol_up)
         h.addWidget(self.vol_lbl)
-        self.fx_btn = mk_button("FX: off", "big", lambda: self.show_page("fx"), width=150)
+        self.fx_btn = mk_button("FX: off", "big", lambda: self.show_page("fx"), width=124)
         h.addWidget(self.fx_btn)
-        self.mon_btn = mk_button("Monitor", "big", lambda: self.show_page("monitor"), width=110)
+        self.mon_btn = mk_button("Monitor", "big", lambda: self.show_page("monitor"), width=96)
         h.addWidget(self.mon_btn)
+        self.loop_btn = mk_button("Loop", "big", lambda: self.show_page("looper"), width=84)
+        h.addWidget(self.loop_btn)
         h.addStretch(1)
         gear = mk_button("⚙", "big", lambda: self.show_page("settings"), width=60)
         gear.setStyleSheet(f"font-size: {D.px(24)}px;")
@@ -1628,7 +1921,7 @@ class MainWindow(QMainWindow):
 
     # ---- navigation --------------------------------------------------------
     def show_page(self, name: str) -> None:
-        idx = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3}[name]
+        idx = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3, "looper": 4}[name]
         self.pages.setCurrentIndex(idx)
         self.mon_btn.setText("‹ Kits" if name != "kits" else "Monitor")
         try:
@@ -1815,7 +2108,17 @@ class MainWindow(QMainWindow):
             label = named[3:] if named.startswith("fx-") else named
         self.fx_btn.setText("FX: off" if label == "off" else "FX: " + label[:12])
 
+    def _refresh_loop_button(self) -> None:
+        running = self.looper.state.running
+        want = "accent" if running else "big"
+        if self.loop_btn.property("kind") != want:
+            self.loop_btn.setProperty("kind", want)
+            self.loop_btn.style().unpolish(self.loop_btn)
+            self.loop_btn.style().polish(self.loop_btn)
+        self.loop_btn.setText("● Loop" if self.looper.state == loopermod.LoopState.RECORDING else ("▶ Loop" if running else "Loop"))
+
     def update_stats(self) -> None:
+        self._refresh_loop_button()
         if psutil is None:
             return
         vm = psutil.virtual_memory()
@@ -1956,6 +2259,7 @@ class MainWindow(QMainWindow):
     # ---- Qt events ---------------------------------------------------------
     def closeEvent(self, e) -> None:
         self.stop_startup_sound()
+        self.looper.shutdown()
         self.engine.shutdown()
         self.router.stop()
         super().closeEvent(e)
