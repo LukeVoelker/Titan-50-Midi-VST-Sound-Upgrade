@@ -108,7 +108,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
     CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2 libcurl4 libcurl4t64 libasound2 libasound2t64
            libx11-6 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
            libglib2.0-0 libglib2.0-0t64 libcairo2 libpango-1.0-0 libpangoft2-1.0-0 libfontconfig1 libpng16-16 libpng16-16t64 zlib1g"
-    PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2
+    PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2 jalv
              setbfree zynaddsubfx-lv2 amsynth helm synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
         KIOSK="cage qt6-wayland libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 xwayland"

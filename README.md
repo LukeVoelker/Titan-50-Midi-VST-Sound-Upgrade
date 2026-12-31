@@ -34,6 +34,8 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
   drop a sample library, a plugin or NAM captures in and the presets appear by themselves.
 * **Settings → Update** pulls the newest version from GitHub, reinstalls and restarts; or `git push nuc main` from the PC.
 * **Looper** with metronome and a timing score: record 1-8 bars from the pads or keys, loop them, play over them.
+* **★ Favourites**: your live set across the three libraries, in your order, picked by the Titan's kit buttons.
+* **Tuner** in the guitar pane (x42 Tuna through jalv, fed from the guitar interface).
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
 * Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
@@ -51,6 +53,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 ![SoundJam splash](docs/screenshots/splash.png)
 ![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
 ![Guitar rig](docs/screenshots/guitar.png) ![Looper](docs/screenshots/looper.png)
+![Favourites](docs/screenshots/live.png) ![Tuner](docs/screenshots/tuner.png)
 ![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
 ## Hardware notes (drivers)
@@ -211,7 +214,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency.
+* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, status, RAM, CPU, latency.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
 * Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **Loop** (the looper), **⚙ Settings**,
@@ -224,6 +227,21 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
+
+## ★ Favourites (your live set)
+
+Every preset button has a star corner; tap it (or the ☆ button under the list) and the preset joins the **★** tab,
+which shows your favourites from all three libraries in your order (list view, move up / down). Selecting one from
+there loads it without jumping to its library. **MIDI program change** picks them hands-free: program 1 is the first
+favourite, 2 the second, and so on, which is what the Titan's kit buttons (and a keyboard's program buttons) send.
+The toast says which number a preset got. Switch that off with *Prog→★* in Settings if you want program changes to
+reach the engine instead.
+
+## Tuner
+
+Guitar page → **Tuner** in the side panel: the x42 *Tuna* pitch tracker runs in `jalv`, linked straight from the
+guitar interface (in parallel with the rig, so you can keep the amp on), and the panel shows the note, the cents
+needle (green within 5 cents), the frequency and the nearest string. **Done tuning** gives the panel back to the rig.
 
 ## Looper
 
