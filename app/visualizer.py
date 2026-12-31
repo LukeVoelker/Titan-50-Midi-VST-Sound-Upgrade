@@ -665,6 +665,11 @@ class ChainVisualizer(QWidget):
         self.ui_btn.setFixedHeight(36)
         self.ui_btn.hide()
         lay.addWidget(self.ui_btn)
+        self.tuner_btn = QPushButton("Tuner")
+        self.tuner_btn.setProperty("kind", "small")
+        self.tuner_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tuner_btn.setFixedHeight(36)
+        lay.addWidget(self.tuner_btn)
 
     @classmethod
     def guess_kind(cls, name: str) -> str:
@@ -823,7 +828,7 @@ class ChainVisualizer(QWidget):
         title_h = max(26, int(h * 0.11))
         p.drawText(QRectF(12, 6, w - 24, title_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._title)
         rows = self._blocks or [("guitar", "Guitar in"), ("fx", "..."), ("out", "Out")]
-        reserved = (self.ui_btn.height() + 14) if self.ui_btn.isVisible() else 0
+        reserved = (self.ui_btn.height() + 8 if self.ui_btn.isVisible() else 0) + self.tuner_btn.height() + 14
         status_h = max(34, int(h * 0.15))
         top = 8 + title_h
         bottom = h - reserved - status_h

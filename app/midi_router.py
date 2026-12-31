@@ -262,6 +262,7 @@ class MidiRouter(QObject):
         self._event_listeners: list[Callable[[str, int, int], None]] = []
         self._output_listeners: list[Callable[[list[int], float], None]] = []   # every message sent to the engine
         self.intercept: Callable[[list[int], float], bool] | None = None      # looks at raw input first; True = swallow
+        self.program_hook: Callable[[int, int], bool] | None = None            # fn(program, channel): True = handled
         self._active_out: dict[int, int] = {}       # input note -> output note currently sounding
         self._hh_pos = 0
         self._hh_prev_pos = 0
@@ -610,6 +611,13 @@ class MidiRouter(QObject):
         if st == 0xC0:
             if "program" in t.drop:
                 return
+            if self.program_hook is not None and len(msg) > 1:
+                try:
+                    if self.program_hook(msg[1], ch):
+                        self._events.append(MonitorEvent(now, "pc", ch + 1, msg[1], 0, None, None, out_ch + 1))
+                        return
+                except Exception:
+                    pass
             self._send([0xC0 | out_ch] + msg[1:2])
             self._events.append(MonitorEvent(now, "pc", ch + 1, msg[1] if len(msg) > 1 else 0, 0, None, None, out_ch + 1))
             return
