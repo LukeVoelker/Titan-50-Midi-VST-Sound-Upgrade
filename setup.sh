@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  SoundJam installer - Ubuntu Server 24.04 (recommended; Carla 2.5.8 + PipeWire 1.0) / 22.04 / Debian 12, x86_64
+#  SoundJam installer - Ubuntu Server 24.04 or newer (26.04 tested; Carla 2.5.x + PipeWire) / Debian 12, x86_64
 #
 #  Turns a minimal install into a boot-to-UI drum / keys / guitar brain:
 #    * PipeWire (+ JACK shim, WirePlumber) tuned for 48 kHz / 128 samples
@@ -80,8 +80,11 @@ for grp in audio video input render plugdev dialout tty; do
 done
 
 # ----------------------------------------------------------------------------- packages
-pkg_available() {     # installable here? (apt-cache show says yes to virtual names like libasound2 on 24.04; policy does not)
-    apt-cache policy "$1" 2>/dev/null | grep -q '^  Candidate: [^(]'
+pkg_available() {     # installable here? apt-cache show says yes to virtual names (libasound2 on 24.04); policy does not.
+    # No pipe into grep -q here: with pipefail, grep closing the pipe early turns every answer into "no".
+    local out
+    out="$(apt-cache policy -- "$1" 2>/dev/null)" || return 1
+    [[ "$out" =~ Candidate:[[:space:]]*[^[:space:]\(] ]]
 }
 filter_pkgs() {       # drop names this distro does not have, warn about them
     local out=()
@@ -178,7 +181,8 @@ install_sfizz() {
     build="$src/build"; mkdir -p "$build"
     jobs="$(nproc)"; mem_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo)"
     [ "${mem_kb:-0}" -lt 6000000 ] && [ "$jobs" -gt 2 ] && jobs=2      # 4 GB box: two compilers at a time
-    if (cd "$build" && cmake .. -DCMAKE_BUILD_TYPE=Release -DSFIZZ_JACK=ON -DSFIZZ_RENDER=OFF -DSFIZZ_SHARED=OFF \
+    # -include cstdint: sfizz 1.2.3 and its bundled abseil predate GCC 13+, which no longer pulls <cstdint> in for them
+    if (cd "$build" && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-include cstdint" -DSFIZZ_JACK=ON -DSFIZZ_RENDER=OFF -DSFIZZ_SHARED=OFF \
             -DSFIZZ_TESTS=OFF -DSFIZZ_BENCHMARKS=OFF -DSFIZZ_DEMOS=OFF -DSFIZZ_DEVTOOLS=OFF -DSFIZZ_USE_SNDFILE=OFF \
             >"$cache/sfizz-cmake.log" 2>&1 \
         && cmake --build . --target sfizz_jack -j "$jobs" >"$cache/sfizz-build.log" 2>&1); then
