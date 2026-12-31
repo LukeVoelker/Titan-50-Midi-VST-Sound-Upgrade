@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Root helper for SoundJam touch calibration (installed to /usr/local/bin, allowed via sudoers).
+#   soundjam-touchcal "a b c d e f"     write the libinput calibration matrix and re-add touch devices
+#   soundjam-touchcal reset             back to identity
+set -euo pipefail
+RULE=/etc/udev/rules.d/99-soundjam-touch.rules
+MATRIX="${1:-}"
+[ "$MATRIX" = "reset" ] && MATRIX="1 0 0 0 1 0"
+if ! [[ "$MATRIX" =~ ^-?[0-9.]+( -?[0-9.]+){5}$ ]]; then
+    echo "usage: $0 \"a b c d e f\" | reset" >&2
+    exit 2
+fi
+cat > "$RULE" <<EOF
+# written by soundjam-touchcal - touch screen calibration (libinput, normalised coordinates)
+ENV{ID_INPUT_TOUCHSCREEN}=="1", ENV{LIBINPUT_CALIBRATION_MATRIX}="$MATRIX"
+# some HDMI touch panels enumerate as a tablet/mouse: treat them as a touchscreen too
+ENV{ID_INPUT_TABLET}=="1", ENV{LIBINPUT_CALIBRATION_MATRIX}="$MATRIX"
+EOF
+udevadm control --reload
+# re-add input devices so the compositor picks the new property up immediately
+udevadm trigger --subsystem-match=input --action=remove || true
+sleep 0.3
+udevadm trigger --subsystem-match=input --action=add
+udevadm settle --timeout=5 || true
+echo "calibration matrix set to: $MATRIX"

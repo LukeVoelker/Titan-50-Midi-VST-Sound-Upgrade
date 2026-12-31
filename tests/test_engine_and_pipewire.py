@@ -9,9 +9,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 os.environ.setdefault("SOUNDJAM_DEMO", "1")
 os.environ.setdefault("SOUNDJAM_CONFIG_DIR", tempfile.mkdtemp(prefix="soundjam-test-"))
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
-_app = QCoreApplication.instance() or QCoreApplication([])
+_app = QApplication.instance() or QApplication([])
 
 import config  # noqa: E402
 import engine_manager as em  # noqa: E402
@@ -216,6 +217,30 @@ class KitsFile(unittest.TestCase):
         self.assertEqual(piano["type"], "keys")
         self.assertEqual(piano["midi_map"]["program"], 0)
         self.assertTrue(all(k["type"] == "drums" for k in kits if k["engine"] == "drumgizmo"))
+
+    def test_availability_and_download_hints(self):
+        kits = config.load_kits()
+        gm = next(k for k in kits if k["name"] == "GM Studio Kit")
+        sal = next(k for k in kits if k["name"] == "Salamander Kit")
+        tron = next(k for k in kits if k["name"] == "Mellotron Flute")
+        avl = next(k for k in kits if k["name"] == "AVL Black Pearl")
+        self.assertEqual(sal["available"], False)
+        self.assertIn("soundjam kits --drums", sal["missing_hint"])
+        self.assertIn("soundjam kits --mellotron", tron["missing_hint"])
+        self.assertTrue(avl["available"])                     # LV2 URI cannot be checked here
+        self.assertEqual(gm["available"], os.path.exists("/usr/share/sounds/sf2/FluidR3_GM.sf2"))
+        omni = next(k for k in kits if k["name"] == "Omnichord Strum")
+        self.assertTrue(omni["available"], omni["missing_hint"])   # bundled SFZ resolves relative to the repo
+
+    def test_save_kit_order(self):
+        kits = [k for k in config.load_kits() if k["type"] == "keys"]
+        ids = [k["id"] for k in kits]
+        new_order = ids[::-1]
+        self.assertTrue(config.save_kit_order("keys", new_order))
+        again = [k["id"] for k in config.load_kits() if k["type"] == "keys"]
+        self.assertEqual(again, new_order)
+        self.assertTrue(config.save_kit_order("keys", ids))
+        self.assertEqual([k["id"] for k in config.load_kits() if k["type"] == "keys"], ids)
 
     def test_settings_roundtrip(self):
         s = config.load_settings()

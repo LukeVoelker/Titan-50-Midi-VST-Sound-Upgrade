@@ -249,8 +249,17 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
 
 
 def active_fx_name(kit: dict | None, settings: dict) -> str:
-    """The preset's own chain wins; otherwise the global master FX selection."""
-    fx = (kit or {}).get("fx") or settings.get("master_fx") or ""
+    """
+    The preset's own chain wins; otherwise the master FX: either the generated
+    echo+reverb chain ("master", see fxchain.py) or a named fx-* chain.
+    """
+    fx = (kit or {}).get("fx")
+    if not fx:
+        fx = settings.get("master_fx") or ""
+        if str(fx).lower() in ("", "off", "none"):
+            m = settings.get("master") or {}
+            if m.get("echo", "off") != "off" or m.get("reverb", "off") != "off":
+                fx = "master"
     return "" if str(fx).lower() in ("", "off", "none") else str(fx)
 
 
@@ -794,11 +803,15 @@ class EngineManager(QObject):
 
     # ---- linking -----------------------------------------------------------
     def _resolve_sink(self, graph: pw.Graph) -> tuple[pw.Node | None, str]:
-        pref = str(self.settings.get("audio_output", "titan"))
+        pref = str(self.settings.get("audio_output", "analog"))
         patterns = self.settings.get("sink_patterns", {})
         pattern = patterns.get(pref)
+        sink = None
         if pattern:
-            sink = graph.find_sink(pattern)
+            for pat in (pattern if isinstance(pattern, list) else [pattern]):
+                sink = graph.find_sink(pat)
+                if sink is not None:
+                    break
         else:
             sink = next((n for n in graph.sinks() if n.name == pref), None) or graph.find_sink(re.escape(pref))
         if sink is not None:

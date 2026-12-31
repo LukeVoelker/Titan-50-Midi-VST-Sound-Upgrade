@@ -9,13 +9,13 @@ SoundJam - fullscreen touch UI for a standalone instrument brain
     python3 main.py --size 1024x600  pretend the screen has another size
 
 Screens
-    Kits      grid of preset buttons + live visualiser (drum pads / piano / chain)
-    FX        master effects chain for everything (tape echo, delays, reverbs...)
+    Kits      preset grid or list (+ move up/down) with the live visualiser
+    FX        master effects: echo slot + reverb slot with editable settings
     Monitor   last MIDI events, pad -> note mapping, engine log
-    Settings  audio output, MIDI input, latency, options, restart audio
+    Settings  latency, options, touch calibration, restart audio
 Bars
-    Top       Drums/Keys/Guitar switch, status, RAM, CPU, latency, settings
-    Bottom    volume, output toggle, FX, monitor, power
+    Top       Drums/Keys/Guitar switch, status, RAM, CPU, latency
+    Bottom    volume, FX, monitor, settings, power
 """
 from __future__ import annotations
 
@@ -29,14 +29,17 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Slot  # noqa: E402
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
-    QPushButton, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
+    QListWidgetItem, QMainWindow, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
+import calibration  # noqa: E402
 import config  # noqa: E402
+import fxchain  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
@@ -111,6 +114,7 @@ QLabel#toast {{ font-family: {MONO}; font-size: {p(15)}px; font-weight: bold; co
                border-radius: {p(8)}px; padding: {p(6)}px {p(12)}px; }}
 QLabel#mono {{ font-family: {MONO}; font-size: {p(14)}px; color: {TEXT}; background: #090909;
               border: 1px solid {BORDER}; border-radius: {p(8)}px; padding: {p(8)}px {p(10)}px; }}
+QLabel#value {{ font-family: {MONO}; font-size: {p(14)}px; color: {ACCENT_LIGHT}; }}
 QPushButton {{ background: #161616; border: 2px solid #2e2e2e; border-radius: {p(9)}px;
               padding: {p(4)}px {p(10)}px; min-height: {p(40)}px; font-size: {p(16)}px; color: {TEXT}; }}
 QPushButton:pressed {{ background: {ACCENT}; color: {BG}; border-color: {ACCENT_LIGHT};
@@ -121,6 +125,7 @@ QPushButton[kind="kit"] {{ font-family: {MONO}; font-size: {p(18)}px; font-weigh
 QPushButton[kind="kit"][active="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
 QPushButton[kind="kit"][failed="true"] {{ background: #2e1416; border-color: {DANGER}; }}
 QPushButton[kind="kit"][loading="true"] {{ border-color: {WARN}; }}
+QPushButton[kind="kit"][missing="true"] {{ color: #6f6f6f; border-color: #202020; background: #0f0f0f; }}
 QPushButton[kind="kit"]:pressed {{ background: {ACCENT}; color: {BG}; border-color: {ACCENT_LIGHT};
                                   padding: {p(13)}px {p(11)}px {p(7)}px {p(17)}px; }}
 QPushButton[kind="icon"] {{ min-width: {p(46)}px; max-width: {p(46)}px; font-size: {p(22)}px; padding: 0; }}
@@ -139,9 +144,22 @@ QPushButton[kind="mode"] {{ font-family: {MONO}; min-height: {p(32)}px; max-heig
                            font-size: {p(13)}px; border-radius: {p(7)}px; }}
 QPushButton[kind="mode"][on="true"] {{ background: {ACCENT}; border-color: {ACCENT_LIGHT}; color: {BG}; font-weight: bold; }}
 QPushButton[kind="mode"]:pressed {{ background: {ACCENT_LIGHT}; color: {BG}; }}
-QPushButton[kind="fx"] {{ font-family: {MONO}; min-height: {p(44)}px; font-size: {p(15)}px; font-weight: bold; padding: {p(2)}px {p(6)}px; }}
-QPushButton[kind="fx"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
-QPushButton[kind="fx"]:pressed {{ background: {ACCENT}; color: {BG}; }}
+QComboBox {{ background: #161616; border: 2px solid #2e2e2e; border-radius: {p(9)}px; min-height: {p(44)}px;
+            padding: 0 {p(10)}px; font-family: {MONO}; font-size: {p(16)}px; color: {TEXT}; }}
+QComboBox:on {{ border-color: {ACCENT}; }}
+QComboBox::drop-down {{ width: {p(44)}px; border: none; }}
+QComboBox::down-arrow {{ width: {p(14)}px; height: {p(14)}px; }}
+QComboBox QAbstractItemView {{ background: #141414; color: {TEXT}; border: 2px solid {ACCENT}; outline: none;
+                              selection-background-color: {ACCENT_DIM}; selection-color: {ACCENT_LIGHT};
+                              font-family: {MONO}; font-size: {p(16)}px; }}
+QComboBox QAbstractItemView::item {{ min-height: {p(44)}px; padding: {p(4)}px {p(10)}px; }}
+QListWidget {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: {p(10)}px; outline: none;
+              font-family: {MONO}; font-size: {p(16)}px; }}
+QListWidget::item {{ padding: {p(6)}px {p(12)}px; border-bottom: 1px solid #1c1c1c; }}
+QListWidget::item:selected {{ background: {ACCENT_DIM}; color: {ACCENT_LIGHT}; border-left: {p(5)}px solid {ACCENT}; }}
+QScrollBar:vertical {{ width: {p(18)}px; background: #0e0e0e; border: none; margin: 0; }}
+QScrollBar::handle:vertical {{ background: #3a3a3a; min-height: {p(40)}px; border-radius: {p(8)}px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QSlider::groove:horizontal {{ height: {p(14)}px; background: #1e1e1e; border-radius: {p(7)}px; border: 1px solid {BORDER}; }}
 QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: {p(7)}px; }}
 QSlider::handle:horizontal {{ width: {p(40)}px; height: {p(40)}px; margin: {-p(13)}px 0; background: {TEXT};
@@ -152,7 +170,6 @@ QDialog {{ background: {PANEL}; border: 2px solid {ACCENT}; border-radius: {p(12
 
 
 def refresh_style(w: QWidget) -> None:
-    """Re-evaluate dynamic QSS properties after changing them."""
     w.style().unpolish(w)
     w.style().polish(w)
     w.update()
@@ -200,7 +217,7 @@ class SplashOverlay(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self._pix = QPixmap(SPLASH_FILE) if os.path.exists(SPLASH_FILE) else QPixmap()
-        self.on_ready = None                      # callback when startup completes
+        self.on_ready = None
         self._progress = 0.0
         self._target = 0.0
         self._text = "Starting SoundJam"
@@ -230,7 +247,6 @@ class SplashOverlay(QWidget):
         self.deleteLater()
 
     def _tick(self) -> None:
-        # ease towards the target, with a slow creep so the bar never looks frozen
         if self._progress < self._target:
             self._progress = min(self._target, self._progress + max(0.004, (self._target - self._progress) * 0.12))
         elif self._progress < 0.92 and not self._done:
@@ -252,7 +268,6 @@ class SplashOverlay(QWidget):
             p.setFont(f)
             p.setPen(QPen(QColor(ACCENT)))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "SoundJam")
-        # progress bar over the lower part of the image
         bar_w = int(w * 0.6)
         bar_h = D.px(10)
         x = (w - bar_w) // 2
@@ -277,7 +292,7 @@ class SplashOverlay(QWidget):
 
 
 # --------------------------------------------------------------------------- #
-# kit button with built-in spinner
+# preset browser: grid buttons or a list with move up/down
 # --------------------------------------------------------------------------- #
 
 class KitButton(QPushButton):
@@ -286,8 +301,9 @@ class KitButton(QPushButton):
         self.kit = kit
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setProperty("kind", "kit")
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(D.px(90))
+        # Ignored horizontally: the grid decides the width, long names never widen the page
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(0, D.px(90))
         self.loading = False
         self.angle = 0
         self.set_state("idle")
@@ -297,9 +313,13 @@ class KitButton(QPushButton):
         self.setProperty("active", "true" if state == "active" else "false")
         self.setProperty("failed", "true" if state == "failed" else "false")
         self.setProperty("loading", "true" if self.loading else "false")
+        self.setProperty("missing", "true" if state == "missing" else "false")
         engine = ENGINE_LABELS.get(self.kit["engine"], self.kit["engine"])
         suffix = {"active": "  ●  playing", "loading": "  loading...", "failed": "  ✕ failed"}.get(state, "")
-        self.setText(f"{self.kit['name']}\n{engine}{suffix}")
+        text = f"{self.kit['name']}\n{engine}{suffix}"
+        if state == "missing":
+            text += "\n↓ not downloaded"
+        self.setText(text)
         refresh_style(self)
 
     def paintEvent(self, event) -> None:
@@ -317,15 +337,15 @@ class KitButton(QPushButton):
         p.end()
 
 
-# --------------------------------------------------------------------------- #
-# kit grid with paging
-# --------------------------------------------------------------------------- #
+class KitBrowser(QWidget):
+    """Grid (paged) or list (scroll + move up/down) view of one preset library."""
 
-class KitGrid(QWidget):
-    def __init__(self, on_select, per_page: int = 4, parent=None):
+    def __init__(self, on_select, on_reorder, per_page: int = 4, view: str = "grid", parent=None):
         super().__init__(parent)
         self.on_select = on_select
+        self.on_reorder = on_reorder
         self.per_page = max(2, per_page)
+        self.view = view if view in ("grid", "list") else "grid"
         self.kits: list[dict] = []
         self.page = 0
         self.buttons: dict[str, KitButton] = {}
@@ -342,21 +362,41 @@ class KitGrid(QWidget):
         self.banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.banner.hide()
         root.addWidget(self.banner)
+
+        self.stack = QStackedWidget()
         self.grid_host = QWidget()
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(D.px(8))
-        root.addWidget(self.grid_host, 1)
+        self.stack.addWidget(self.grid_host)
+        self.list = QListWidget()
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setUniformItemSizes(True)
+        QScroller.grabGesture(self.list.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
+        self.list.itemClicked.connect(self._list_clicked)
+        self.stack.addWidget(self.list)
+        root.addWidget(self.stack, 1)
+
         nav = QHBoxLayout()
         nav.setContentsMargins(0, 0, 0, 0)
-        self.prev_btn = mk_button("‹  Prev", slot=lambda: self.goto(self.page - 1), width=120)
-        self.next_btn = mk_button("Next  ›", slot=lambda: self.goto(self.page + 1), width=120)
+        nav.setSpacing(D.px(8))
+        self.prev_btn = mk_button("‹  Prev", slot=lambda: self.goto(self.page - 1), width=110)
+        self.next_btn = mk_button("Next  ›", slot=lambda: self.goto(self.page + 1), width=110)
+        self.up_btn = mk_button("▲ Move up", slot=lambda: self._move(-1), width=130)
+        self.down_btn = mk_button("▼ Move down", slot=lambda: self._move(+1), width=150)
         self.page_lbl = QLabel("")
         self.page_lbl.setObjectName("stat")
         self.page_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.view_btn = mk_button("☰ List", slot=self.toggle_view, width=100)
         nav.addWidget(self.prev_btn)
-        nav.addWidget(self.page_lbl, 1)
         nav.addWidget(self.next_btn)
+        nav.addWidget(self.up_btn)
+        nav.addWidget(self.down_btn)
+        nav.addWidget(self.page_lbl, 1)
+        nav.addWidget(self.view_btn)
         self.nav_host = QWidget()
         self.nav_host.setLayout(nav)
         root.addWidget(self.nav_host)
@@ -365,10 +405,19 @@ class KitGrid(QWidget):
         self.spin.setInterval(40)
         self.spin.timeout.connect(self._spin)
 
+    # ---- data --------------------------------------------------------------
     def set_kits(self, kits: list[dict]) -> None:
-        self.kits = kits
+        self.kits = list(kits)
         self.page = 0
         self._rebuild()
+
+    def set_view(self, view: str) -> None:
+        self.view = view
+        self._rebuild()
+
+    def toggle_view(self) -> None:
+        self.set_view("list" if self.view == "grid" else "grid")
+        self.on_reorder(None)          # lets the window persist the view mode
 
     def goto(self, page: int) -> None:
         pages = max(1, (len(self.kits) + self.per_page - 1) // self.per_page)
@@ -376,6 +425,23 @@ class KitGrid(QWidget):
         self._rebuild()
 
     def _rebuild(self) -> None:
+        self.stack.setCurrentIndex(0 if self.view == "grid" else 1)
+        pages = max(1, (len(self.kits) + self.per_page - 1) // self.per_page)
+        is_grid = self.view == "grid"
+        self.prev_btn.setVisible(is_grid and pages > 1)
+        self.next_btn.setVisible(is_grid and pages > 1)
+        self.up_btn.setVisible(not is_grid)
+        self.down_btn.setVisible(not is_grid)
+        self.view_btn.setText("☰ List" if is_grid else "▦ Grid")
+        if is_grid:
+            self._rebuild_grid()
+            self.page_lbl.setText(f"Page {self.page + 1} / {pages}" if pages > 1 else f"{len(self.kits)} presets")
+        else:
+            self._rebuild_list()
+            self.page_lbl.setText("tap, then move")
+        self._apply_states()
+
+    def _rebuild_grid(self) -> None:
         while self.grid.count():
             item = self.grid.takeAt(0)
             if item.widget():
@@ -399,12 +465,63 @@ class KitGrid(QWidget):
             self.grid.setRowStretch(r, 1)
         for c in range(cols):
             self.grid.setColumnStretch(c, 1)
-        pages = max(1, (len(self.kits) + self.per_page - 1) // self.per_page)
-        self.nav_host.setVisible(pages > 1)
-        self.page_lbl.setText(f"Page {self.page + 1} / {pages}")
         self.prev_btn.setEnabled(self.page > 0)
+        pages = max(1, (len(self.kits) + self.per_page - 1) // self.per_page)
         self.next_btn.setEnabled(self.page < pages - 1)
-        self._apply_states()
+
+    def _rebuild_list(self) -> None:
+        current = self.list.currentItem().data(Qt.ItemDataRole.UserRole) if self.list.currentItem() else None
+        self.list.clear()
+        for kit in self.kits:
+            it = QListWidgetItem(self._item_text(kit))
+            it.setData(Qt.ItemDataRole.UserRole, kit["id"])
+            it.setSizeHint(QSize(0, D.px(54)))
+            self.list.addItem(it)
+            if kit["id"] == current:
+                self.list.setCurrentItem(it)
+
+    def _item_text(self, kit: dict) -> str:
+        engine = ENGINE_LABELS.get(kit["engine"], kit["engine"])
+        state = self._state_of(kit["id"], kit)
+        suffix = {"active": "   ●  playing", "loading": "   loading...", "failed": "   ✕ failed",
+                  "missing": "   ↓ not downloaded"}.get(state, "")
+        return f"{kit['name']}    ·  {engine}{suffix}"
+
+    def _list_clicked(self, item: QListWidgetItem) -> None:
+        kid = item.data(Qt.ItemDataRole.UserRole)
+        kit = next((k for k in self.kits if k["id"] == kid), None)
+        if kit is not None:
+            self.on_select(kit)
+
+    def _move(self, delta: int) -> None:
+        item = self.list.currentItem()
+        if item is None:
+            return
+        kid = item.data(Qt.ItemDataRole.UserRole)
+        idx = next((i for i, k in enumerate(self.kits) if k["id"] == kid), None)
+        if idx is None:
+            return
+        new = idx + delta
+        if not 0 <= new < len(self.kits):
+            return
+        self.kits[idx], self.kits[new] = self.kits[new], self.kits[idx]
+        self._rebuild()
+        self.list.setCurrentRow(new)
+        self.list.scrollToItem(self.list.item(new))
+        self.on_reorder([k["id"] for k in self.kits])
+
+    # ---- states ------------------------------------------------------------
+    def _state_of(self, kid: str, kit: dict | None = None) -> str:
+        if kid == self.loading_id:
+            return "loading"
+        if kid == self.active_id:
+            return "active"
+        if kid == self.failed_id:
+            return "failed"
+        kit = kit or next((k for k in self.kits if k["id"] == kid), None)
+        if kit is not None and not kit.get("available", True):
+            return "missing"
+        return "idle"
 
     def set_states(self, active: str | None, loading: str | None, failed: str | None) -> None:
         self.active_id, self.loading_id, self.failed_id = active, loading, failed
@@ -412,14 +529,18 @@ class KitGrid(QWidget):
 
     def _apply_states(self) -> None:
         for kid, b in self.buttons.items():
-            if kid == self.loading_id:
-                b.set_state("loading")
-            elif kid == self.active_id:
-                b.set_state("active")
-            elif kid == self.failed_id:
-                b.set_state("failed")
-            else:
-                b.set_state("idle")
+            b.set_state(self._state_of(kid, b.kit))
+        if self.view == "list":
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                kid = it.data(Qt.ItemDataRole.UserRole)
+                kit = next((k for k in self.kits if k["id"] == kid), None)
+                if kit is None:
+                    continue
+                it.setText(self._item_text(kit))
+                st = self._state_of(kid, kit)
+                it.setForeground(QColor({"active": ACCENT_LIGHT, "loading": WARN, "failed": DANGER,
+                                         "missing": "#6f6f6f"}.get(st, TEXT)))
         if self.loading_id and not self.spin.isActive():
             self.spin.start()
         elif not self.loading_id:
@@ -481,19 +602,58 @@ class ConfirmDialog(QDialog):
 
 
 # --------------------------------------------------------------------------- #
-# FX page (master effects chain)
+# FX page: echo slot + reverb slot
 # --------------------------------------------------------------------------- #
+
+class FXSlider(QWidget):
+    """label | slider | value, with a scale so sliders can carry floats."""
+
+    def __init__(self, label: str, lo: float, hi: float, step: float, fmt, on_change):
+        super().__init__()
+        self.lo, self.hi, self.step, self.fmt, self.on_change = lo, hi, step, fmt, on_change
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(D.px(8))
+        self.lbl = QLabel(label)
+        self.lbl.setObjectName("stat")
+        self.lbl.setFixedWidth(D.px(74))
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.slider.setRange(0, int(round((hi - lo) / step)))
+        self.slider.valueChanged.connect(self._changed)
+        self.val = QLabel("")
+        self.val.setObjectName("value")
+        self.val.setFixedWidth(D.px(64))
+        self.val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.lbl)
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.val)
+
+    def value(self) -> float:
+        return self.lo + self.slider.value() * self.step
+
+    def set_value(self, v: float) -> None:
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round((float(v) - self.lo) / self.step)))
+        self.slider.blockSignals(False)
+        self.val.setText(self.fmt(self.value()))
+
+    def _changed(self, _v: int) -> None:
+        self.val.setText(self.fmt(self.value()))
+        self.on_change()
+
 
 class FXPage(QWidget):
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
         self.setObjectName("page")
+        self._loading = False
         root = QVBoxLayout(self)
         root.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
         root.setSpacing(D.px(8))
         head = QHBoxLayout()
-        title = QLabel("Master FX")
+        title = QLabel("Master FX  ·  echo → reverb")
         title.setObjectName("heading")
         head.addWidget(title)
         head.addStretch(1)
@@ -501,59 +661,114 @@ class FXPage(QWidget):
         self.note.setObjectName("stat")
         head.addWidget(self.note)
         root.addLayout(head)
-        self.grid_host = QWidget()
-        self.grid = QGridLayout(self.grid_host)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(D.px(8))
-        root.addWidget(self.grid_host, 1)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(D.px(10))
+        echo_panel, el = self._panel("ECHO")
+        self.echo_type = QComboBox()
+        self.echo_type.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for key, label in fxchain.ECHO_TYPES:
+            self.echo_type.addItem(label, key)
+        self.echo_type.currentIndexChanged.connect(lambda _i: self._changed())
+        el.addWidget(self.echo_type)
+        self.echo_time = FXSlider("Time", 40, 1500, 10, lambda v: f"{int(v)} ms", self._changed)
+        self.echo_fb = FXSlider("Feedback", 0, 90, 1, lambda v: f"{int(v)} %", self._changed)
+        self.echo_mix = FXSlider("Mix", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
+        for s in (self.echo_time, self.echo_fb, self.echo_mix):
+            el.addWidget(s)
+        el.addStretch(1)
+        cols.addWidget(echo_panel, 1)
+        rev_panel, rl = self._panel("REVERB")
+        self.rev_type = QComboBox()
+        self.rev_type.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for key, label in fxchain.REVERB_TYPES:
+            self.rev_type.addItem(label, key)
+        self.rev_type.currentIndexChanged.connect(lambda _i: self._changed())
+        rl.addWidget(self.rev_type)
+        self.rev_decay = FXSlider("Decay", 0.2, 10.0, 0.1, lambda v: f"{v:.1f} s", self._changed)
+        self.rev_size = FXSlider("Size", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
+        self.rev_mix = FXSlider("Mix", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
+        for s in (self.rev_decay, self.rev_size, self.rev_mix):
+            rl.addWidget(s)
+        rl.addStretch(1)
+        cols.addWidget(rev_panel, 1)
+        root.addLayout(cols, 1)
+
         foot = QHBoxLayout()
+        foot.setSpacing(D.px(8))
         foot.addWidget(mk_button("‹ Back", None, lambda: win.show_page("kits"), width=110))
-        self.hint = QLabel("")
+        foot.addWidget(mk_button("Both off", None, self._all_off, width=120))
+        self.hint = QLabel("Changes apply a second after you stop moving a slider; the sound keeps playing.")
         self.hint.setObjectName("stat")
         self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         foot.addWidget(self.hint, 1)
         root.addLayout(foot)
-        self.buttons: dict[str, ToggleButton] = {}
+
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(800)
+        self._debounce.timeout.connect(self.apply)
+
+    @staticmethod
+    def _panel(title: str) -> tuple[QFrame, QVBoxLayout]:
+        panel = QFrame()
+        panel.setObjectName("panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(D.px(12), D.px(8), D.px(12), D.px(8))
+        lay.setSpacing(D.px(6))
+        h = QLabel(title)
+        h.setObjectName("heading")
+        lay.addWidget(h)
+        return panel, lay
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
-        self.refresh()
+        self.load()
 
-    def refresh(self) -> None:
-        while self.grid.count():
-            item = self.grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self.buttons.clear()
-        current = str(self.win.settings.get("master_fx", "off"))
-        entries = [("off", "Off (dry)")] + config.list_fx_chains()
-        if len(entries) == 1:
-            self.note.setText("no chains yet: run `soundjam chains` on the device")
-        else:
-            self.note.setText(f"{len(entries) - 1} chains")
-        cols = 4
-        for i, (key, title) in enumerate(entries):
-            b = ToggleButton(title, current == key, kind="fx")
-            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            b.clicked.connect(lambda _=False, k=key: self._pick(k))
-            self.grid.addWidget(b, i // cols, i % cols)
-            self.buttons[key] = b
-        for c in range(cols):
-            self.grid.setColumnStretch(c, 1)
-        for r in range((len(entries) + cols - 1) // cols):
-            self.grid.setRowStretch(r, 1)
+    def load(self) -> None:
+        m = fxchain.master_settings(self.win.settings)
+        self._loading = True
+        self.echo_type.setCurrentIndex(max(0, self.echo_type.findData(m["echo"])))
+        self.rev_type.setCurrentIndex(max(0, self.rev_type.findData(m["reverb"])))
+        self.echo_time.set_value(m["echo_time_ms"])
+        self.echo_fb.set_value(m["echo_feedback"])
+        self.echo_mix.set_value(m["echo_mix"])
+        self.rev_decay.set_value(m["reverb_decay"])
+        self.rev_size.set_value(m["reverb_size"])
+        self.rev_mix.set_value(m["reverb_mix"])
+        self._loading = False
+        self._refresh_note()
+
+    def _refresh_note(self) -> None:
         kit = self.win.engine.current_kit
         if kit and kit.get("fx"):
-            self.hint.setText(f"'{kit['name']}' has its own chain ({kit['fx']}); master FX applies to the other presets.")
+            self.note.setText(f"'{kit['name']}' uses its own chain - master FX applies to the others")
         else:
-            self.hint.setText("Applies to everything you play. Switching takes a second; the sound keeps playing.")
+            self.note.setText("now: " + fxchain.describe_master(self.win.settings))
 
-    def _pick(self, key: str) -> None:
-        self.win.engine.set_master_fx(key)
-        for k, b in self.buttons.items():
-            b.set_on(k == key)
-        self.win.update_top()
-        self.win.toast("FX off" if key == "off" else "FX: " + dict(config.list_fx_chains()).get(key, key))
+    def _changed(self) -> None:
+        if self._loading:
+            return
+        self._debounce.start()
+
+    def _all_off(self) -> None:
+        self.echo_type.setCurrentIndex(0)
+        self.rev_type.setCurrentIndex(0)
+        self._debounce.stop()
+        self.apply()
+
+    def apply(self) -> None:
+        m = {
+            "echo": self.echo_type.currentData(), "echo_time_ms": int(self.echo_time.value()),
+            "echo_feedback": int(self.echo_fb.value()), "echo_mix": int(self.echo_mix.value()),
+            "reverb": self.rev_type.currentData(), "reverb_decay": round(self.rev_decay.value(), 1),
+            "reverb_size": int(self.rev_size.value()), "reverb_mix": int(self.rev_mix.value()),
+        }
+        self.win.settings["master"] = m
+        self.win.settings["master_fx"] = "off"          # the generated chain supersedes named chains
+        config.save_settings(self.win.settings)
+        self.win.apply_master_fx()
+        self._refresh_note()
 
 
 # --------------------------------------------------------------------------- #
@@ -575,7 +790,6 @@ class MonitorPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
         root.setSpacing(D.px(8))
-
         head = QHBoxLayout()
         title = QLabel("MIDI Monitor")
         title.setObjectName("heading")
@@ -757,8 +971,6 @@ class MonitorPage(QWidget):
 # --------------------------------------------------------------------------- #
 
 class SettingsPage(QWidget):
-    """Three compact columns so everything fits 800x480 without scrolling."""
-
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
@@ -770,7 +982,7 @@ class SettingsPage(QWidget):
 
         cols = QHBoxLayout()
         cols.setSpacing(D.px(8))
-        self.sink_panel, self.sink_box = self._panel("Audio output")
+        self.sink_panel, self.sink_box = self._panel("Audio output  (3.5 mm jack)")
         cols.addWidget(self.sink_panel, 1)
         self.midi_panel, self.midi_box = self._panel("MIDI input")
         cols.addWidget(self.midi_panel, 1)
@@ -789,7 +1001,7 @@ class SettingsPage(QWidget):
         for frames in config.LATENCY_CHOICES:
             ms = frames / s.get("sample_rate", 48000) * 1000
             b = ToggleButton(f"{frames}\n{ms:.1f} ms", s["latency_frames"] == frames)
-            b.setMinimumHeight(D.px(54))
+            b.setMinimumHeight(D.px(50))
             b.clicked.connect(lambda _=False, f=frames: self._set_latency(f))
             self.lat_btns[frames] = b
             lrow.addWidget(b)
@@ -803,15 +1015,22 @@ class SettingsPage(QWidget):
         self.autoload.clicked.connect(lambda: self._flip("autoload_last_kit", self.autoload))
         self.cursor = ToggleButton("Hide\ncursor", s.get("hide_cursor", True))
         self.cursor.clicked.connect(lambda: (self._flip("hide_cursor", self.cursor), win.apply_cursor()))
-        self.vis = ToggleButton("Drum\nvisual", s.get("show_visualizer", True))
+        self.vis = ToggleButton("Visual\npanel", s.get("show_visualizer", True))
         self.vis.clicked.connect(lambda: (self._flip("show_visualizer", self.vis), win.apply_visualizer()))
         for b in (self.autoload, self.cursor, self.vis):
-            b.setMinimumHeight(D.px(54))
+            b.setMinimumHeight(D.px(50))
             orow.addWidget(b)
         rl.addLayout(orow)
+        trow = QHBoxLayout()
+        trow.setSpacing(D.px(6))
+        trow.addWidget(mk_button("Calibrate touch", "small", lambda: win.start_calibration(first_run=False)))
+        trow.addWidget(mk_button("Reset touch", "small", win.reset_calibration))
+        rl.addLayout(trow)
         rl.addStretch(1)
         self.carla_save = mk_button("Save plugin state", "small", self._save_plugin)
         self.carla_ui = mk_button("Show plugin UI", "small", self._show_plugin_ui)
+        self.carla_save.setVisible(False)
+        self.carla_ui.setVisible(False)
         rl.addWidget(self.carla_save)
         rl.addWidget(self.carla_ui)
         cols.addWidget(right, 1)
@@ -853,8 +1072,8 @@ class SettingsPage(QWidget):
     def refresh(self) -> None:
         s = self.win.settings
         _clear_layout(self.sink_box)
-        current = s.get("audio_output", "titan")
-        entries = [("titan", "Titan 50 USB (auto)"), ("analog", "3.5 mm / HDMI (auto)")]
+        current = s.get("audio_output", "analog")
+        entries = [("analog", "NUC 3.5 mm / HDMI (auto)"), ("titan", "Titan 50 USB (auto)")]
         for _id, name, desc in self.win.engine.known_sinks()[:2]:
             entries.append((name, (desc or name)[:24]))
         for key, label in entries:
@@ -932,7 +1151,8 @@ class MainWindow(QMainWindow):
         self._slider_busy = False
         self._status_text = ""
         self._preset_sent_for: tuple | None = None
-        self._jingle = None                       # pw-play process for the startup song
+        self._jingle = None
+        self._wizard = None
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(lambda: self.toast_lbl.hide())
@@ -950,19 +1170,22 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
+        # The panel is exactly 800x480: never let a long label grow the window past the screen.
+        lay.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.setMinimumSize(1, 1)
         lay.addWidget(self._build_topbar())
         self.pages = QStackedWidget()
         lay.addWidget(self.pages, 1)
         lay.addWidget(self._build_bottombar())
 
-        # pages
         self.kits_page = QWidget()
         self.kits_page.setObjectName("page")
         kl = QHBoxLayout(self.kits_page)
         kl.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
         kl.setSpacing(D.px(8))
-        self.grid = KitGrid(self.select_kit, settings.get("kits_per_page", 4))
-        kl.addWidget(self.grid, 1)
+        self.browser = KitBrowser(self.select_kit, self.on_reorder, settings.get("kits_per_page", 4),
+                                  settings.get("view_mode", "grid"))
+        kl.addWidget(self.browser, 1)
         self.vis_panel = QFrame()
         self.vis_panel.setObjectName("panel")
         self.vis_panel.setFixedWidth(D.px(225))
@@ -998,7 +1221,6 @@ class MainWindow(QMainWindow):
         if self.splash is not None:
             self.splash.on_ready = self._on_startup_ready
 
-        # timers
         self.stats_timer = QTimer(self)
         self.stats_timer.setInterval(1000)
         self.stats_timer.timeout.connect(self.update_stats)
@@ -1017,7 +1239,6 @@ class MainWindow(QMainWindow):
         self.hh_timer.start()
         if psutil is not None:
             psutil.cpu_percent(None)
-
         QTimer.singleShot(200, self.startup)
 
     # ---- bars --------------------------------------------------------------
@@ -1026,7 +1247,7 @@ class MainWindow(QMainWindow):
         bar.setObjectName("topbar")
         bar.setFixedHeight(D.px(42))
         h = QHBoxLayout(bar)
-        h.setContentsMargins(D.px(10), 0, D.px(6), 0)
+        h.setContentsMargins(D.px(10), 0, D.px(10), 0)
         h.setSpacing(D.px(4))
         logo = QLabel("SoundJam")
         logo.setObjectName("title")
@@ -1059,10 +1280,6 @@ class MainWindow(QMainWindow):
         h.addWidget(self.ram_lbl)
         h.addWidget(self.cpu_lbl)
         h.addWidget(self.lat_lbl)
-        gear = mk_button("⚙", "icon", lambda: self.show_page("settings"))
-        gear.setFixedHeight(D.px(34))
-        gear.setStyleSheet(f"min-height: {D.px(34)}px; font-size: {D.px(20)}px;")
-        h.addWidget(gear)
         return bar
 
     def _build_bottombar(self) -> QFrame:
@@ -1075,7 +1292,7 @@ class MainWindow(QMainWindow):
         self.vol_down = mk_button("−", "icon", lambda: self.nudge_volume(-1))
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
-        self.slider.setFixedWidth(D.px(150))
+        self.slider.setFixedWidth(D.px(170))
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.slider.sliderPressed.connect(lambda: setattr(self, "_slider_busy", True))
         self.slider.sliderReleased.connect(self._slider_released)
@@ -1090,13 +1307,14 @@ class MainWindow(QMainWindow):
         h.addWidget(self.slider)
         h.addWidget(self.vol_up)
         h.addWidget(self.vol_lbl)
-        self.out_btn = mk_button("Out: Titan", "big", self.toggle_output, width=112)
-        h.addWidget(self.out_btn)
-        self.fx_btn = mk_button("FX: off", "big", lambda: self.show_page("fx"), width=118)
+        self.fx_btn = mk_button("FX: off", "big", lambda: self.show_page("fx"), width=150)
         h.addWidget(self.fx_btn)
-        self.mon_btn = mk_button("Monitor", "big", lambda: self.show_page("monitor"), width=104)
+        self.mon_btn = mk_button("Monitor", "big", lambda: self.show_page("monitor"), width=110)
         h.addWidget(self.mon_btn)
         h.addStretch(1)
+        gear = mk_button("⚙", "big", lambda: self.show_page("settings"), width=60)
+        gear.setStyleSheet(f"font-size: {D.px(24)}px;")
+        h.addWidget(gear)
         self.power_btn = mk_button("⏻", "danger", self.power_menu, width=60)
         self.power_btn.setStyleSheet(f"font-size: {D.px(22)}px;")
         h.addWidget(self.power_btn)
@@ -1112,14 +1330,18 @@ class MainWindow(QMainWindow):
         self.sync_volume()
         self.update_top()
         self.engine.health_tick()
+        if fxchain.master_is_on(self.settings):
+            threading.Thread(target=lambda: fxchain.build_master_chain(self.settings), daemon=True).start()
         kit = None
         if self.settings.get("autoload_last_kit", True) and self.settings.get("last_kit"):
             kit = next((k for k in self.kits if k["id"] == self.settings["last_kit"]), None)
-        if kit is not None:
+        if kit is not None and kit.get("available", True):
             self._splash(0.5, f"Loading {kit['name']}")
             QTimer.singleShot(900, lambda: self.select_kit(kit, user_tap=False))
         else:
             QTimer.singleShot(1200, lambda: self._splash(1.0, "Ready"))
+        if self.splash is None:
+            QTimer.singleShot(400, self._maybe_first_calibration)
 
     def _play_startup_sound(self) -> None:
         song = config.find_startup_sound(self.settings)
@@ -1128,11 +1350,15 @@ class MainWindow(QMainWindow):
 
         def run() -> None:
             target = None
-            try:                                   # aim at the preferred output (Titan) if it is there
+            try:
                 graph = pw.dump()
-                pattern = self.settings.get("sink_patterns", {}).get(self.settings.get("audio_output", "titan"))
-                sink = graph.find_sink(pattern) if pattern else None
-                target = sink.id if sink else None
+                pref = self.settings.get("audio_output", "analog")
+                pats = self.settings.get("sink_patterns", {}).get(pref)
+                for pat in ((pats if isinstance(pats, list) else [pats]) if pats else []):
+                    sink = graph.find_sink(pat)
+                    if sink:
+                        target = sink.id
+                        break
             except pw.PipeWireError:
                 pass
             self._jingle = pw.play_file(song, target)
@@ -1140,9 +1366,9 @@ class MainWindow(QMainWindow):
         threading.Thread(target=run, name="jingle", daemon=True).start()
 
     def _on_startup_ready(self) -> None:
-        """Splash finished (first preset playing): let the song ring a moment, then stop it."""
         if self.settings.get("startup_sound_stop_when_ready", True):
             QTimer.singleShot(1500, self.stop_startup_sound)
+        QTimer.singleShot(800, self._maybe_first_calibration)
 
     def stop_startup_sound(self) -> None:
         proc = self._jingle
@@ -1157,8 +1383,42 @@ class MainWindow(QMainWindow):
         if self.splash is not None:
             try:
                 self.splash.set_progress(value, text)
-            except RuntimeError:       # already deleted
+            except RuntimeError:
                 self.splash = None
+
+    # ---- touch calibration ------------------------------------------------
+    def _maybe_first_calibration(self) -> None:
+        if not self.settings.get("touch_calibrated", False):
+            self.start_calibration(first_run=True)
+
+    def start_calibration(self, first_run: bool = False) -> None:
+        if self._wizard is not None:
+            return
+        current = tuple(self.settings.get("touch_matrix") or calibration.IDENTITY)
+        if config.DEMO or not calibration.helper_available():
+            apply_fn = lambda m: (True, "demo")      # noqa: E731 - nothing to write to on a dev box
+        else:
+            apply_fn = calibration.apply_system_matrix
+        self.show_page("kits")
+        self._wizard = calibration.CalibrationWizard(self, current=current, apply_fn=apply_fn, first_run=first_run)
+        self._wizard.finished.connect(self._calibration_done)
+        self._wizard.setGeometry(self.rect())
+
+    def _calibration_done(self, matrix) -> None:
+        self._wizard = None
+        self.settings["touch_calibrated"] = True
+        if matrix is not None:
+            self.settings["touch_matrix"] = list(matrix)
+            self.toast("Touch calibration saved")
+        config.save_settings(self.settings)
+
+    def reset_calibration(self) -> None:
+        if not config.DEMO and calibration.helper_available():
+            calibration.clear_system_matrix()
+        self.settings["touch_matrix"] = list(calibration.IDENTITY)
+        self.settings["touch_calibrated"] = True
+        config.save_settings(self.settings)
+        self.toast("Touch calibration reset")
 
     def apply_cursor(self) -> None:
         app = QApplication.instance()
@@ -1191,7 +1451,7 @@ class MainWindow(QMainWindow):
         self.toast_lbl.raise_()
         self._toast_timer.start(ms)
 
-    # ---- modes -------------------------------------------------------------
+    # ---- modes / presets ---------------------------------------------------
     def set_mode(self, mode: str) -> None:
         if mode not in config.PRESET_TYPES:
             return
@@ -1202,7 +1462,7 @@ class MainWindow(QMainWindow):
     def apply_mode(self, save: bool = True) -> None:
         for key, b in self.mode_btns.items():
             b.set_on(key == self.mode)
-        self.grid.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode])
+        self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode])
         self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}[self.mode])
         self.router.set_demo_mode(self.mode)
         self.settings["mode"] = self.mode
@@ -1210,16 +1470,30 @@ class MainWindow(QMainWindow):
             config.save_settings(self.settings)
         self.on_engine_status(self.status)
 
-    # ---- kit handling ------------------------------------------------------
+    def on_reorder(self, ordered_ids) -> None:
+        self.settings["view_mode"] = self.browser.view
+        if ordered_ids:
+            rank = {kid: i for i, kid in enumerate(ordered_ids)}
+            same = [k for k in self.kits if k.get("type", "drums") == self.mode]
+            others = [k for k in self.kits if k.get("type", "drums") != self.mode]
+            same.sort(key=lambda k: rank.get(k["id"], len(rank)))
+            self.kits = others + same
+            if not config.save_kit_order(self.mode, ordered_ids):
+                self.toast("Could not save the order")
+        config.save_settings(self.settings)
+
     def select_kit(self, kit: dict, user_tap: bool = True) -> None:
         if self.status.state.busy and self.status.kit_id == kit["id"]:
+            return
+        if not kit.get("available", True):
+            self.toast(kit.get("missing_hint") or "not installed", 4000)
             return
         if user_tap and self.settings.get("startup_sound_stop_on_tap", False):
             self.stop_startup_sound()
         self.router.all_notes_off()
         self.router.set_map(kit.get("midi_map"))
         self.visualizer.set_visual_map(kit.get("visual_map"))
-        self.grid.show_banner("")
+        self.browser.show_banner("")
         if kit.get("type", "drums") != self.mode:
             self.mode = kit.get("type", "drums")
             self.apply_mode()
@@ -1233,6 +1507,16 @@ class MainWindow(QMainWindow):
         self.apply_mode(save=False)
         self.toast(f"{len(self.kits)} presets loaded")
         self.show_page("kits")
+
+    def apply_master_fx(self) -> None:
+        """Rebuild master.carxp from settings and swap it in (or out) live."""
+        def run() -> None:
+            path, note = fxchain.build_master_chain(self.settings)
+            if path is None and fxchain.master_is_on(self.settings) and note not in ("off", ""):
+                log.warning("master fx: %s", note)
+            self.engine.set_master_fx("master" if path is not None else "off")
+        threading.Thread(target=run, name="master-fx", daemon=True).start()
+        self.update_top()
 
     @Slot(object)
     def on_engine_status(self, st: EngineStatus) -> None:
@@ -1249,14 +1533,14 @@ class MainWindow(QMainWindow):
         loading = st.kit_id if st.state.busy else None
         active = st.kit_id if st.state == EngineState.RUNNING else None
         failed = st.kit_id if st.state == EngineState.FAILED else None
-        self.grid.set_states(active, loading, failed)
+        self.browser.set_states(active, loading, failed)
         self._update_chain_panel(st)
         if st.state == EngineState.FAILED:
-            self.grid.show_banner(f"✕ {st.kit_name}: {st.detail}")
+            self.browser.show_banner(f"✕ {st.kit_name}: {st.detail}")
         elif st.state == EngineState.RUNNING and st.warning:
-            self.grid.show_banner(f"⚠ {st.warning}")
+            self.browser.show_banner(f"⚠ {st.warning}")
         else:
-            self.grid.show_banner("")
+            self.browser.show_banner("")
         self.update_top()
         if self.pages.currentIndex() == 3:
             self.settings_page.refresh()
@@ -1276,8 +1560,7 @@ class MainWindow(QMainWindow):
         elif path:
             found = config.find_chain(path)
             blocks = ChainVisualizer.blocks_from_carxp(str(found)) if found else []
-        master = str(self.settings.get("master_fx", "off"))
-        fx = kit.get("fx") or (master if master != "off" else None)
+        fx = kit.get("fx") or ("master" if fxchain.master_is_on(self.settings) else None)
         if fx:
             chain = config.find_chain(str(fx))
             if chain:
@@ -1312,12 +1595,11 @@ class MainWindow(QMainWindow):
         frames = self.settings.get("latency_frames", 128)
         ms = frames / self.settings.get("sample_rate", 48000) * 1000
         self.lat_lbl.setText(f"{frames}·{ms:.1f}ms")
-        pref = self.settings.get("audio_output", "titan")
-        self.out_btn.setText({"titan": "Out: Titan", "analog": "Out: 3.5mm"}.get(pref, "Out: custom"))
-        fx = str(self.settings.get("master_fx", "off"))
-        titles = dict(config.list_fx_chains())
-        short = titles.get(fx, fx[3:] if fx.startswith("fx-") else fx)
-        self.fx_btn.setText("FX: off" if fx == "off" else "FX: " + short[:9])
+        label = fxchain.describe_master(self.settings)
+        named = str(self.settings.get("master_fx", "off"))
+        if label == "off" and named not in ("off", "", "master"):
+            label = named[3:] if named.startswith("fx-") else named
+        self.fx_btn.setText("FX: off" if label == "off" else "FX: " + label[:12])
 
     def update_stats(self) -> None:
         if psutil is None:
@@ -1352,13 +1634,6 @@ class MainWindow(QMainWindow):
         self.slider.setValue(v)
 
     # ---- actions -----------------------------------------------------------
-    def toggle_output(self) -> None:
-        pref = self.settings.get("audio_output", "titan")
-        new = "analog" if pref == "titan" else "titan"
-        self.engine.set_audio_output(new)
-        self.update_top()
-        self.toast("Output: " + ("NUC 3.5 mm jack" if new == "analog" else "Titan 50 USB audio"))
-
     def restart_audio(self) -> None:
         res = ConfirmDialog.ask(self, "Restart audio?",
                                 "Stops the sampler, restarts PipeWire and reloads the preset.\n"
@@ -1391,12 +1666,13 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self.update_top()
-        if self.splash is not None:
-            try:
-                self.splash.setGeometry(self.rect())
-                self.splash.raise_()
-            except RuntimeError:
-                self.splash = None
+        for overlay in (self.splash, self._wizard):
+            if overlay is not None:
+                try:
+                    overlay.setGeometry(self.rect())
+                    overlay.raise_()
+                except RuntimeError:
+                    pass
         if self.toast_lbl.isVisible():
             self.toast_lbl.move((self.width() - self.toast_lbl.width()) // 2, D.px(50))
 
@@ -1463,15 +1739,19 @@ def main() -> int:
         QTimer.singleShot(600, lambda: win.grab().save(base + "-splash.png"))
 
         def shoot_all():
+            if win._wizard is not None:
+                win.grab().save(base + "-calibration.png")
+                win._wizard._finish(None)
             win.grab().save(base + ".png")
-            win.show_page("fx")
-            QTimer.singleShot(400, lambda: (win.grab().save(base + "-fx.png"), win.show_page("monitor"),
-                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-monitor.png"), win.show_page("settings"),
-                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-settings.png"),
-                                                                                                            print("minimum size:", win.minimumSizeHint().width(),
-                                                                                                                  win.minimumSizeHint().height()),
-                                                                                                            app.quit()))))))
-        QTimer.singleShot(4500, shoot_all)
+            win.browser.set_view("list")
+            QTimer.singleShot(300, lambda: (win.grab().save(base + "-list.png"), win.browser.set_view("grid"), win.show_page("fx"),
+                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-fx.png"), win.show_page("monitor"),
+                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-monitor.png"), win.show_page("settings"),
+                                                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-settings.png"),
+                                                                                                                                            print("minimum size:", win.minimumSizeHint().width(),
+                                                                                                                                                  win.minimumSizeHint().height()),
+                                                                                                                                            app.quit()))))))))
+        QTimer.singleShot(5000, shoot_all)
     return app.exec()
 
 

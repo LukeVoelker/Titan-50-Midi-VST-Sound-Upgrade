@@ -53,13 +53,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "latency_frames": 128,          # 64 / 128 / 256 (see LATENCY_CHOICES)
     "sample_rate": 48000,
     "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
-    # "titan" / "analog" or an explicit PipeWire node.name
-    "audio_output": "titan",
+    # Fixed on the NUC's 3.5 mm jack ("analog"); "titan" or an explicit PipeWire
+    # node.name are still accepted in settings.json for other setups.
+    "audio_output": "analog",
     "sink_patterns": {
-        # Regular expressions matched (case-insensitively) against the sink's
-        # node.name / node.description / node.nick.
+        # Regular expressions (case-insensitive) against node.name / description /
+        # nick; a list is tried in order.
         "titan": r"simmons|titan",
-        "analog": r"alsa_output\.pci-.*(analog|hdmi)",
+        "analog": [r"alsa_output\.pci-.*analog", r"alsa_output\.pci-", r"alsa_output\.(?!usb)"],
     },
     "fallback_to_default_sink": True,   # if the preferred sink is absent, use the default one
     "master_fx": "off",                 # global effects chain name (fx-*.carxp) or "off"
@@ -90,6 +91,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "last_kit": None,
     "hide_cursor": True,
     "kits_per_page": 4,
+    "view_mode": "grid",            # "grid" | "list" preset browser
     "show_visualizer": True,
 }
 
@@ -214,7 +216,72 @@ def _normalise_kit(raw: dict, index: int, default_type: str = "drums") -> dict |
     kit.setdefault("midi_map", {})
     kit.setdefault("env", {})
     kit["id"] = kit.get("id") or slugify(kit["name"])
+    kit["available"], kit["missing_hint"] = preset_availability(kit)
     return kit
+
+
+DOWNLOAD_HINTS = (
+    ("sforzatron", "soundjam kits --mellotron"),
+    ("salamandergrand", "soundjam kits --piano"),
+    ("jrhodes", "soundjam kits --rhodes"),
+    ("salamander", "soundjam kits --drums"),
+    ("drskit", "soundjam kits --drumgizmo"),
+    ("crocell", "soundjam kits --crocell"),
+)
+
+
+def preset_availability(kit: dict) -> tuple[bool, str]:
+    """Is the preset's file on disk? Returns (available, hint-for-the-user)."""
+    engine = kit.get("engine")
+    if engine == "custom":
+        return True, ""
+    path = expand_path(kit.get("path"))
+    if not path:
+        return False, "no path"
+    if "://" in path or path.startswith("urn:"):
+        return True, ""                       # LV2 URI: the engine reports a missing plugin
+    import glob as _glob
+    if engine == "carla-rack":
+        if (path.lower().endswith(".carxp") and os.path.exists(path)) or find_chain(path) is not None:
+            return True, ""
+        return False, "chain not generated yet: soundjam chains"
+    if any(ch in path for ch in "*?["):
+        if _glob.glob(path):
+            return True, ""
+    elif os.path.exists(path):
+        return True, ""
+    low = path.lower().replace("\\", "/")
+    for key, hint in DOWNLOAD_HINTS:
+        if key in low:
+            return False, "not downloaded: " + hint
+    return False, "file not found"
+
+
+def save_kit_order(preset_type: str, ordered_ids: list[str]) -> bool:
+    """Persist a new order of one library (drums/keys/guitar) into kits.json."""
+    path = ensure_user_kits_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except Exception as exc:
+        log.error("kits.json unreadable: %s", exc)
+        return False
+    if not isinstance(doc, dict):
+        return False
+    key = {"drums": "kits", "keys": "keys", "guitar": "guitar"}[preset_type]
+    entries = doc.get(key) or []
+    rank = {kid: i for i, kid in enumerate(ordered_ids)}
+
+    def ident(raw: dict) -> str:
+        return raw.get("id") or slugify(raw.get("name", ""))
+    entries.sort(key=lambda raw: rank.get(ident(raw), len(rank)))
+    doc[key] = entries
+    try:
+        _atomic_write_json(path, doc)
+        return True
+    except OSError as exc:
+        log.error("could not write kits.json: %s", exc)
+        return False
 
 
 def load_kits() -> list[dict]:

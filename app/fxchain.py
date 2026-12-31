@@ -1,0 +1,259 @@
+"""
+SoundJam - master effects chain builder.
+
+The master FX is two slots in series, echo -> reverb, each chosen from a type
+list and tuned with a few settings. From that we write a Carla rack project
+(~/.config/soundjam/chains/master.carxp) using whichever LV2 plugins are
+installed, and the engine manager runs it headless after the sound engine.
+
+Parameters are written by LV2 *symbol*, which Carla matches by name on load,
+so a symbol a plugin does not have is simply ignored.
+
+settings["master"] = {
+    "echo": "off" | "tape" | "digital" | "slapback" | "pingpong",
+    "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25,
+    "reverb": "off" | "spring" | "room" | "plate" | "hall" | "cathedral" | "ambience",
+    "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 25,
+}
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from config import CHAINS_DIR
+
+log = logging.getLogger("soundjam.fx")
+
+ECHO_TYPES = [("off", "Off"), ("tape", "Tape Echo"), ("digital", "Digital Delay"),
+              ("slapback", "Slapback"), ("pingpong", "Ping-Pong")]
+REVERB_TYPES = [("off", "Off"), ("spring", "Spring"), ("room", "Room"), ("plate", "Plate"),
+                ("hall", "Hall"), ("cathedral", "Cathedral"), ("ambience", "Ambience")]
+
+DEFAULT_MASTER = {
+    "echo": "off", "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25,
+    "reverb": "off", "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 25,
+}
+
+CALF_DELAY = r"calf\.sourceforge\.net/plugins/VintageDelay$"
+CALF_REVERB = r"calf\.sourceforge\.net/plugins/Reverb$"
+DF_HALL, DF_ROOM, DF_PLATE, DF_EARLY = r"urn:dragonfly:hall", r"urn:dragonfly:room", r"urn:dragonfly:plate", r"urn:dragonfly:early"
+GX_DELAY = r"gx_digital_delay|gx_delay_stereo|gx_tubedelay|gx_echo_stereo"
+GX_REVERB = r"gx_zita_rev1|gx_reverb_stereo"
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+# --------------------------------------------------------------------------- #
+# installed plugins (lv2ls, cached)
+# --------------------------------------------------------------------------- #
+
+def installed_uris(refresh: bool = False) -> list[str]:
+    """LV2 URIs on this machine; SOUNDJAM_LV2_URIS=<file> overrides (tests / other hosts)."""
+    override = os.environ.get("SOUNDJAM_LV2_URIS")
+    if override and os.path.exists(override):
+        return [ln.strip() for ln in Path(override).read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    cache = CHAINS_DIR / "lv2-uris.txt"
+    try:
+        if not refresh and cache.exists() and time.time() - cache.stat().st_mtime < 86400:
+            return [ln.strip() for ln in cache.read_text().splitlines() if ln.strip()]
+    except OSError:
+        pass
+    try:
+        res = subprocess.run(["lv2ls"], capture_output=True, text=True, timeout=60)
+        uris = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        uris = []
+    if uris:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text("\n".join(uris) + "\n")
+        except OSError:
+            pass
+    return uris
+
+
+def pick(patterns: list[str], uris: list[str]) -> str | None:
+    for pat in patterns:
+        rx = re.compile(pat, re.IGNORECASE)
+        for u in uris:
+            if rx.search(u):
+                return u
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# slot -> (uri, name, {symbol: value})
+# --------------------------------------------------------------------------- #
+
+def echo_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
+    kind = str(m.get("echo", "off"))
+    if kind == "off":
+        return None
+    ms = float(m.get("echo_time_ms", 380))
+    fb = clamp(float(m.get("echo_feedback", 35)), 0, 95) / 100.0
+    mix = clamp(float(m.get("echo_mix", 25)), 0, 100) / 100.0
+    if kind == "slapback":
+        ms, fb = clamp(ms, 60, 160) if ms <= 160 else 110.0, min(fb, 0.15)
+    ms = clamp(ms, 40, 1500)
+    uri = pick([CALF_DELAY], uris)
+    if uri:
+        # Calf Vintage Delay is tempo based: delay = time_l * (60/bpm) * (4/subdiv) seconds.
+        # Pick the smallest note count whose bpm lands inside 30..300.
+        params: dict = {}
+        for time_l in (1, 2, 4, 8):
+            bpm = time_l * 15000.0 / ms          # subdiv = 16 -> one sixteenth per time_l
+            if 30 <= bpm <= 300:
+                params = {"bpm": round(bpm, 2), "subdiv": 16, "time_l": time_l, "time_r": time_l}
+                break
+        if not params:
+            params = {"bpm": 30, "subdiv": 16, "time_l": 8, "time_r": 8}
+        params.update({"feedback": round(fb, 3), "amount": round(mix * 1.5, 3), "dry": 1.0,
+                       "medium": 2 if kind == "tape" else 0,
+                       "mix_mode": 1 if kind == "pingpong" else 0, "width": 1.0})
+        return uri, ECHO_LABEL[kind], params
+    uri = pick([GX_DELAY, r"mda.*Delay$", r"zam.*ZamDelay"], uris)
+    if uri:
+        return uri, ECHO_LABEL[kind], {}          # no known symbols: plugin defaults
+    return None
+
+
+def reverb_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
+    kind = str(m.get("reverb", "off"))
+    if kind == "off":
+        return None
+    decay = clamp(float(m.get("reverb_decay", 2.0)), 0.2, 10.0)
+    size = clamp(float(m.get("reverb_size", 50)), 0, 100)
+    mix = clamp(float(m.get("reverb_mix", 25)), 0, 100)
+    label = REVERB_LABEL[kind]
+    # Dragonfly family first: consistent symbols
+    if kind in ("hall", "cathedral"):
+        uri = pick([DF_HALL], uris)
+        if uri:
+            base = {"hall": (24, 40), "cathedral": (40, 60)}[kind]
+            sz = base[0] + (base[1] - base[0]) * size / 100.0
+            if kind == "cathedral":
+                decay = max(decay, 4.0)
+            return uri, label, {"dry_level": 100, "early_level": round(mix * 0.5, 1), "late_level": round(mix, 1),
+                                "size": round(sz, 1), "decay": round(decay, 2), "width": 100, "predelay": 10}
+    if kind in ("room", "spring"):
+        uri = pick([DF_ROOM], uris)
+        if uri:
+            sz = 8 + 24 * size / 100.0
+            params = {"dry_level": 100, "early_level": round(mix * 0.6, 1), "late_level": round(mix * 0.9, 1),
+                      "size": round(sz, 1), "decay": round(min(decay, 4.0), 2), "width": 100, "predelay": 5}
+            if kind == "spring":            # bright, boingy, short tail
+                params.update({"decay": round(min(decay, 2.0), 2), "early_level": round(mix, 1),
+                               "late_level": round(mix * 0.6, 1), "spin": 6, "wander": 25, "high_cut": 9000})
+            return uri, label, params
+    if kind == "plate":
+        uri = pick([DF_PLATE], uris)
+        if uri:
+            return uri, label, {"dry_level": 100, "wet_level": round(mix, 1), "algorithm": 1, "width": 100,
+                                "decay": round(decay, 2), "predelay": 5, "dampen": 10000}
+    if kind == "ambience":
+        uri = pick([DF_EARLY], uris)
+        if uri:
+            return uri, label, {"dry_level": 100, "wet_level": round(mix, 1), "width": 100}
+    # fallbacks: Calf Reverb (has decay/size/amount), then Guitarix (defaults)
+    uri = pick([CALF_REVERB], uris)
+    if uri:
+        rs = {"ambience": 0, "spring": 1, "room": 1, "plate": 2, "hall": 3, "cathedral": 5}[kind]
+        return uri, label, {"decay_time": round(decay, 2), "room_size": rs, "amount": round(mix / 100.0 * 1.5, 3),
+                            "dry": 1.0, "hf_damp": 5000 if kind != "spring" else 3000}
+    uri = pick([GX_REVERB, DF_HALL, DF_ROOM, DF_PLATE], uris)
+    if uri:
+        return uri, label, {}
+    return None
+
+
+ECHO_LABEL = dict(ECHO_TYPES)
+REVERB_LABEL = dict(REVERB_TYPES)
+
+
+# --------------------------------------------------------------------------- #
+# project file
+# --------------------------------------------------------------------------- #
+
+HEADER = """<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE CARLA-PROJECT>
+<CARLA-PROJECT VERSION='2.5'>
+ <EngineSettings>
+  <ForceStereo>true</ForceStereo>
+  <PreferPluginBridges>false</PreferPluginBridges>
+  <PreferUiBridges>false</PreferUiBridges>
+  <UIsAlwaysOnTop>false</UIsAlwaysOnTop>
+  <MaxParameters>200</MaxParameters>
+  <UIBridgesTimeout>4000</UIBridgesTimeout>
+ </EngineSettings>
+"""
+FOOTER = "</CARLA-PROJECT>\n"
+
+
+def plugin_xml(uri: str, name: str, params: dict) -> str:
+    out = [f"\n <!-- {escape(name)} -->", " <Plugin>", "  <Info>", "   <Type>LV2</Type>",
+           f"   <Name>{escape(name)}</Name>", f"   <URI>{escape(uri)}</URI>", "  </Info>", "  <Data>",
+           "   <Active>Yes</Active>", "   <ControlChannel>1</ControlChannel>"]
+    for i, (sym, val) in enumerate(params.items()):
+        out += ["   <Parameter>", f"    <Index>{i}</Index>", f"    <Name>{escape(sym)}</Name>",
+                f"    <Symbol>{escape(sym)}</Symbol>", f"    <Value>{val}</Value>", "   </Parameter>"]
+    out += ["  </Data>", " </Plugin>"]
+    return "\n".join(out) + "\n"
+
+
+def master_settings(settings: dict) -> dict:
+    m = dict(DEFAULT_MASTER)
+    m.update(settings.get("master") or {})
+    return m
+
+
+def master_is_on(settings: dict) -> bool:
+    m = master_settings(settings)
+    return m.get("echo", "off") != "off" or m.get("reverb", "off") != "off"
+
+
+def describe_master(settings: dict) -> str:
+    """Short label for the FX button: 'Tape + Hall', 'Hall', 'off'."""
+    m = master_settings(settings)
+    parts = []
+    if m.get("echo", "off") != "off":
+        parts.append(ECHO_LABEL.get(m["echo"], m["echo"]).replace(" Echo", "").replace(" Delay", ""))
+    if m.get("reverb", "off") != "off":
+        parts.append(REVERB_LABEL.get(m["reverb"], m["reverb"]))
+    return " + ".join(parts) if parts else "off"
+
+
+def build_master_chain(settings: dict, out_dir: Path | None = None, uris: list[str] | None = None) -> tuple[Path | None, str]:
+    """
+    Write master.carxp for the current echo/reverb settings.
+    Returns (path or None, note) - None when both slots are off or no plugin is installed.
+    """
+    m = master_settings(settings)
+    if not master_is_on(settings):
+        return None, "off"
+    uris = installed_uris() if uris is None else uris
+    stages = []
+    notes = []
+    for slot in (echo_plugin, reverb_plugin):
+        res = slot(m, uris)
+        if res is None:
+            kind = m.get("echo" if slot is echo_plugin else "reverb", "off")
+            if kind != "off":
+                notes.append(f"no plugin for {kind}")
+            continue
+        stages.append(res)
+    if not stages:
+        return None, "; ".join(notes) or "no plugins installed"
+    xml = HEADER + "".join(plugin_xml(u, n, p) for u, n, p in stages) + FOOTER
+    folder = out_dir or CHAINS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "master.carxp"
+    path.write_text(xml, encoding="utf-8")
+    return path, "; ".join(notes)

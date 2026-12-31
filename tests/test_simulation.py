@@ -26,9 +26,10 @@ os.environ["SOUNDJAM_SIM_ENGINES"] = os.path.join(SIM, "fake_engine.py")
 os.environ["SOUNDJAM_CONFIG_DIR"] = tempfile.mkdtemp(prefix="soundjam-simcfg-")
 os.environ.pop("SOUNDJAM_DEMO", None)
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
-_app = QCoreApplication.instance() or QCoreApplication([])
+_app = QApplication.instance() or QApplication([])
 
 import config  # noqa: E402
 import engine_manager as em  # noqa: E402
@@ -79,6 +80,7 @@ def settings(**over):
     """Fresh defaults for every test (and reset the settings file so nothing leaks)."""
     s = config.deep_merge(config.DEFAULT_SETTINGS, {})
     s["engine_load_timeout_s"] = 6
+    s["audio_output"] = "titan"          # the simulation's "stage" uses the Titan as output
     s.update(over)
     config.save_settings(s)
     return s

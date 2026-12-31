@@ -128,6 +128,10 @@ chmod +x "$INSTALL_DIR"/kiosk/soundjam-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$I
 chown -R "$SOUNDJAM_USER:$SOUNDJAM_USER" "$INSTALL_DIR"
 ln -sf "$INSTALL_DIR/kiosk/soundjam-kiosk" /usr/local/bin/soundjam-kiosk
 ln -sf "$INSTALL_DIR/scripts/soundjam" /usr/local/bin/soundjam
+# touch calibration: the UI calls this root helper through sudo (no password) to write the udev matrix
+install -m 755 "$SRC_DIR/kiosk/soundjam-touchcal" /usr/local/bin/soundjam-touchcal
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal\n' "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam-touchcal
+chmod 440 /etc/sudoers.d/soundjam-touchcal
 
 # PySide6: apt first, pip venv as fallback
 if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; then

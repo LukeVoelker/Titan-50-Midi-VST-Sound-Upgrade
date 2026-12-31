@@ -24,8 +24,14 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **Keys**: GM piano/organ/strings/synth presets from the bundled soundfont (no downloads),
   SFZ instruments (Salamander piano, Rhodes…), LV2 synths (setBfree, ZynAddSubFX, amsynth, Helm…).
 * **Guitar**: pedal/amp/cab/reverb chains built from Guitarix, Calf, Dragonfly LV2 plugins.
-* **Master FX** on everything: the FX button switches tape echo, delays, spring/room/plate/hall
-  reverbs, chorus, shimmer... live, for drums, keys and guitar alike (a preset can also carry its own `"fx"`).
+* **Master FX** on everything: an **Echo** slot (tape, digital, slapback, ping-pong; time / feedback / mix)
+  into a **Reverb** slot (spring, room, plate, hall, cathedral, ambience; decay / size / mix), both editable
+  from the FX page and hot-swapped while you play. A preset can still carry its own `"fx"` chain.
+* **Touch calibration** wizard on first start (four targets, keep-or-revert safety timer), re-runnable from
+  Settings; the result is written to a udev rule so it survives reboots.
+* Presets that need a download show as "not downloaded" with the command to fetch them, instead of failing.
+* Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
+* Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
   (synthesised with sfizz oscillators, or your own samples via `soundjam sfz <folder>`).
 * **Boot splash** with the SoundJam logo and a loading bar (Plymouth at boot, in-app while audio starts),
@@ -91,12 +97,12 @@ add a preset with `"engine": "sfizz"`). More DrumGizmo kits: <https://drumgizmo.
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency, ⚙ Settings.
+* Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / +, **Out: Titan ↔ 3.5 mm**, **FX** (master effects chain),
-  **Monitor**, **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts
-  PipeWire and reloads the preset) lives in Settings.
+* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **⚙ Settings**,
+  **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts PipeWire and
+  reloads the preset) and **Calibrate touch** live in Settings.
 * Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
   − / + to pick what it should play, **Save**), engine log, test note.
 * Settings: audio output, MIDI input (all devices merged by default), latency 64 / 128 / 256
@@ -170,7 +176,10 @@ go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d
 | `app/midi_router.py` | python-rtmidi; virtual `SoundJam_MIDI_Out`; merges all hardware inputs; per-preset remap, velocity curve, hi-hat CC4 logic, chokes, transpose, program change; monitor ring buffer |
 | `app/engine_manager.py` | spawns engine (+fx), waits for its PipeWire ports by PID, `pw-link` patching (MIDI, audio in, engine→fx→sink), SIGTERM→SIGKILL kill & swap, crash auto-restart (3/min), hot-plug relink, hot-swap of same-engine presets |
 | `app/pipewire.py` | `pw-dump` graph model, `pw-link`, `wpctl` volume/default sink, `pw-metadata` quantum, stack restart |
-| `app/visualizer.py` | drum pads / piano keys / chain blocks |
+| `app/visualizer.py` | 3D-ish drum kit / piano keys with chord names / chain blocks |
+| `app/fxchain.py` | master FX builder: echo + reverb slots -> Carla rack project with parameters by LV2 symbol |
+| `app/calibration.py` | touch calibration math + wizard (libinput matrix via the `soundjam-touchcal` root helper) |
+| `app/theory.py` | note names and chord recognition |
 | `app/config.py` | settings + kits.json loading, chain lookup |
 | `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files |
 | `systemd/` | `soundjam-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
