@@ -11,13 +11,14 @@ a 30 fps QTimer that only repaints when something changed.
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from midi_router import note_name
 from theory import chord_name, note_list, pitch_name
@@ -47,6 +48,7 @@ class Pad:
     r: float             # relative radius (fraction of panel width)
     notes: set[int]
     kind: str = "drum"   # drum | cymbal | hihat | kick
+    z: int = 0           # draw order (back to front)
     energy: float = 0.0
     t_hit: float = 0.0
     last_vel: int = 0
@@ -54,15 +56,17 @@ class Pad:
 
 
 DEFAULT_PADS: list[Pad] = [
-    Pad("crash", "Crash", 0.21, 0.17, 0.115, {49, 55, 52, 57}, "cymbal"),
-    Pad("ride", "Ride", 0.77, 0.21, 0.125, {51, 53, 59}, "cymbal"),
-    Pad("tom1", "Tom 1", 0.41, 0.30, 0.09, {48, 50}),
-    Pad("tom2", "Tom 2", 0.60, 0.30, 0.09, {45, 47}),
-    Pad("hihat", "Hi-Hat", 0.16, 0.50, 0.105, {42, 44, 46, 22, 26, 23, 21, 85, 86}, "hihat"),
-    Pad("snare", "Snare", 0.35, 0.58, 0.115, {38, 40, 37, 39}),
-    Pad("floor", "Floor", 0.71, 0.60, 0.12, {41, 43}),
-    Pad("kick", "Kick", 0.50, 0.80, 0.14, {35, 36}, "kick"),
+    Pad("crash", "Crash", 0.20, 0.22, 0.12, {49, 55, 52, 57}, "cymbal", 0),
+    Pad("ride", "Ride", 0.80, 0.26, 0.13, {51, 53, 59}, "cymbal", 1),
+    Pad("hihat", "Hi-Hat", 0.15, 0.50, 0.105, {42, 44, 46, 22, 26, 23, 21, 85, 86}, "hihat", 2),
+    Pad("kick", "Kick", 0.50, 0.66, 0.17, {35, 36}, "kick", 3),
+    Pad("tom1", "Tom 1", 0.40, 0.42, 0.10, {48, 50}, "drum", 4),
+    Pad("tom2", "Tom 2", 0.60, 0.42, 0.10, {45, 47}, "drum", 5),
+    Pad("floor", "Floor", 0.78, 0.64, 0.125, {41, 43}, "drum", 6),
+    Pad("snare", "Snare", 0.29, 0.63, 0.115, {38, 40, 37, 39}, "drum", 7),
 ]
+STAND = QColor("#5c5c5c")
+STAND_DARK = QColor("#2e2e2e")
 
 
 def _mix(a: QColor, b: QColor, t: float) -> QColor:
@@ -84,7 +88,7 @@ class DrumVisualizer(QWidget):
         super().__init__(parent)
         self.setMinimumSize(200, 200)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        self._pads = [Pad(p.key, p.label, p.cx, p.cy, p.r, set(p.notes), p.kind) for p in DEFAULT_PADS]
+        self._pads = [Pad(p.key, p.label, p.cx, p.cy, p.r, set(p.notes), p.kind, p.z) for p in DEFAULT_PADS]
         self._note_to_pad: dict[int, Pad] = {}
         self._rebuild_index()
         self._queue: deque[tuple[int, int]] = deque(maxlen=256)
@@ -161,11 +165,13 @@ class DrumVisualizer(QWidget):
         floor.setColorAt(1.0, QColor("#171717"))
         p.fillRect(kit_rect, floor)
 
-        for pad in sorted(self._pads, key=lambda q: q.cy):      # back row first
-            cx = kit_rect.left() + pad.cx * kw
-            cy = kit_rect.top() + pad.cy * kh
-            r = pad.r * min(kw, kh * 1.25)
-            self._draw_pad(p, pad, QPointF(cx, cy), r)
+        scale = min(kw, kh * 1.25)
+        pos = {pad.key: (QPointF(kit_rect.left() + pad.cx * kw, kit_rect.top() + pad.cy * kh), pad.r * scale)
+               for pad in self._pads}
+        self._draw_hardware(p, pos, kit_rect)
+        for pad in sorted(self._pads, key=lambda q: q.z):       # back to front
+            c, r = pos[pad.key]
+            self._draw_pad(p, pad, c, r)
 
         # header: last hit
         f = QFont(self.font())
@@ -214,6 +220,54 @@ class DrumVisualizer(QWidget):
         state = "closed" if self._hh_pos >= 100 else ("half" if self._hh_pos >= 60 else "open")
         p.drawText(QRectF(w - 110, h - footer_h + 4, 96, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, state)
         p.end()
+
+    # -- the rug and the stands (everything the pieces sit on) ----------------
+    def _draw_hardware(self, p: QPainter, pos: dict, kit_rect: QRectF) -> None:
+        floor_y = kit_rect.bottom() - 6
+        rug = QRadialGradient(QPointF(kit_rect.center().x(), kit_rect.bottom() - kit_rect.height() * 0.14), kit_rect.width() * 0.55)
+        rug.setColorAt(0.0, QColor("#232323"))
+        rug.setColorAt(1.0, QColor("#111111"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(rug)
+        p.drawEllipse(QPointF(kit_rect.center().x(), kit_rect.bottom() - kit_rect.height() * 0.16),
+                      kit_rect.width() * 0.5, kit_rect.height() * 0.17)
+
+        def leg(x1: float, y1: float, x2: float, y2: float, w: float = 2.2) -> None:
+            p.setPen(QPen(STAND_DARK, w + 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+            p.setPen(QPen(STAND, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+
+        def tripod(x: float, y: float, spread: float) -> None:
+            for dx in (-spread, 0.0, spread):
+                leg(x, y - spread * 0.9, x + dx, y, 1.8)
+
+        # cymbal stands: a boom from the cymbal's centre down to a tripod on the floor
+        for key, dx in (("crash", 10.0), ("ride", -10.0), ("hihat", 0.0)):
+            if key not in pos:
+                continue
+            c, r = pos[key]
+            foot_x = c.x() + dx
+            leg(c.x(), c.y(), foot_x, floor_y)
+            tripod(foot_x, floor_y, r * 0.45)
+        # snare stand
+        if "snare" in pos:
+            c, r = pos["snare"]
+            leg(c.x(), c.y() + r * 0.5, c.x(), floor_y, 2.4)
+            tripod(c.x(), floor_y, r * 0.4)
+        # floor tom legs
+        if "floor" in pos:
+            c, r = pos["floor"]
+            for dx in (-0.7, 0.0, 0.7):
+                leg(c.x() + dx * r, c.y() + r * 0.5, c.x() + dx * r * 1.15, floor_y, 1.8)
+        # rack toms hang from a holder on the kick
+        if "kick" in pos:
+            kc, kr = pos["kick"]
+            for key in ("tom1", "tom2"):
+                if key in pos:
+                    c, r = pos[key]
+                    leg(c.x(), c.y() + r * self.TILT * 0.4, c.x() + (kc.x() - c.x()) * 0.35, kc.y() - kr * 0.55, 2.2)
+            leg(kc.x() - kr * 0.25, kc.y() - kr * 0.75, kc.x() + kr * 0.25, kc.y() - kr * 0.75, 2.6)
 
     # -- individual pieces ---------------------------------------------------
     def _draw_pad(self, p: QPainter, pad: Pad, c: QPointF, r: float) -> None:
@@ -559,25 +613,77 @@ class KeyboardVisualizer(QWidget):
 # --------------------------------------------------------------------------- #
 
 class ChainVisualizer(QWidget):
-    """Guitar / effects: the signal path as blocks plus the routing status."""
+    """Guitar / effects: the signal path drawn as a pedalboard (guitar -> pedals -> head -> cab -> FX -> out)."""
+
+    KIND_WORDS = (
+        ("cab", r"\bcab|cabinet|\bir\b|impulse|speaker|\d+x1[02]\b|greenback|v30|celestion"),
+        ("amp", r"\bamp\b|\bhead\b|combo|jcm|plexi|marshall|fender|\bvox\b|ac30|mesa|boogie|orange|bogner|dumble|"
+                r"matchless|ampeg|hiwatt|soldano|friedman|peavey|5150|rectifier|twin|deluxe|bassman|tweed|princeton|"
+                r"supro|laney|engl|diezel|svt|jca|blackstar"),
+        ("reverb", r"reverb|\bverb\b|\bhall\b|plate|spring|\broom\b|cathedral|ambien"),
+        ("echo", r"delay|echo|tape|slap|ping"),
+        ("pedal", r"comp|gate|\beq\b|boost|drive|\bod\b|\bts\d|screamer|fuzz|dist|chorus|flang|phas|trem|wah|pitch|"
+                  r"vibrato|octav|whammy|pedal|muff|\brat\b|klon|centaur|tube|preamp|capture|nam\b"),
+        ("guitar", r"guitar in|^input$|^in$"),
+        ("midi", r"midi"),
+        ("out", r"^out$|output|main out"),
+        ("plugin", r"tone3000|plugin|vst|lv2|clap|carla|omni-84|decent"),
+    )
+    KIND_FILL = {"pedal": "#173117", "amp": "#33250f", "cab": "#242424", "echo": "#1a2230", "reverb": "#1e1a30",
+                 "fx": "#1c1c1c", "plugin": "#1c1c1c", "guitar": "#1c1c1c", "midi": "#1c1c1c", "out": "#1c1c1c"}
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setMinimumSize(200, 200)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self._title = "Signal chain"
-        self._blocks: list[str] = []
+        self._blocks: list[tuple[str, str]] = []
         self._status = "Load a chain preset"
+        self._note = ""
         self._ok = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.addStretch(1)
+        self.ui_btn = QPushButton("Open plugin window")
+        self.ui_btn.setProperty("kind", "small")
+        self.ui_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.ui_btn.setFixedHeight(36)
+        self.ui_btn.hide()
+        lay.addWidget(self.ui_btn)
 
-    def set_chain(self, title: str, blocks: list[str], source_label: str = "Guitar in") -> None:
+    @classmethod
+    def guess_kind(cls, name: str) -> str:
+        low = name.lower()
+        for kind, rx in cls.KIND_WORDS:
+            if re.search(rx, low):
+                return kind
+        return "fx"
+
+    def set_chain(self, title: str, blocks: list, source_label: str = "Guitar in", note: str = "") -> None:
         self._title = title
-        self._blocks = [source_label] + list(blocks) + ["Out"]
+        self._note = note
+        src_kind = "midi" if "midi" in source_label.lower() else "guitar"
+        rows: list[tuple[str, str]] = [(src_kind, source_label)]
+        for b in blocks:
+            if isinstance(b, (tuple, list)) and len(b) == 2:
+                rows.append((str(b[0]), str(b[1])))
+            else:
+                rows.append((self.guess_kind(str(b)), str(b)))
+        rows.append(("out", "Out"))
+        self._blocks = rows
         self.update()
 
     def set_status(self, text: str, ok: bool) -> None:
         self._status = text
         self._ok = ok
+        self.update()
+
+    def set_plugin_button(self, label: str | None) -> None:
+        if label:
+            self.ui_btn.setText(label)
+            self.ui_btn.show()
+        else:
+            self.ui_btn.hide()
         self.update()
 
     @staticmethod
@@ -598,6 +704,97 @@ class ChainVisualizer(QWidget):
             names.append(name[:18])
         return names
 
+    # ---- icons -------------------------------------------------------------
+    def _icon(self, p: QPainter, kind: str, box: QRectF, lit: bool) -> None:
+        s = box.height()
+        cx, cy = box.center().x(), box.center().y()
+        ink = QColor(ACCENT if lit else "#cfcfc0")
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if kind == "pedal":
+            body = QRectF(cx - s * 0.28, cy - s * 0.42, s * 0.56, s * 0.84)
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#1f3d1f"))
+            p.drawRoundedRect(body, 3, 3)
+            p.setBrush(QColor("#0c0c0c"))
+            p.drawEllipse(QPointF(cx, cy - s * 0.18), s * 0.12, s * 0.12)       # knob
+            p.setBrush(QColor("#9a9a90"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy + s * 0.22), s * 0.1, s * 0.1)         # footswitch
+            p.setBrush(QColor(ACCENT_HOT) if lit else QColor("#6a2b2b"))
+            p.drawEllipse(QPointF(cx + s * 0.17, cy - s * 0.3), s * 0.04, s * 0.04)   # LED
+        elif kind == "amp":
+            body = QRectF(cx - s * 0.44, cy - s * 0.26, s * 0.88, s * 0.52)
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#3a2c12"))
+            p.drawRoundedRect(body, 3, 3)
+            p.setPen(QPen(ink, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx - s * 0.14, cy - s * 0.4, s * 0.28, s * 0.22), 0, 180 * 16)      # handle
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(BRASS_LIGHT)
+            for dx in (-0.26, -0.09, 0.09, 0.26):
+                p.drawEllipse(QPointF(cx + dx * s, cy - s * 0.08), s * 0.05, s * 0.05)           # knobs
+            p.setBrush(QColor("#111111"))
+            p.drawRect(QRectF(cx - s * 0.36, cy + s * 0.06, s * 0.72, s * 0.1))                   # grille strip
+        elif kind == "cab":
+            body = QRectF(cx - s * 0.4, cy - s * 0.4, s * 0.8, s * 0.8)
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#262626"))
+            p.drawRoundedRect(body, 3, 3)
+            p.setPen(QPen(BRASS_DARK, 1.2))
+            p.setBrush(QColor("#0e0e0e"))
+            p.drawEllipse(QPointF(cx, cy), s * 0.3, s * 0.3)
+            p.setBrush(BRASS)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy), s * 0.11, s * 0.11)
+        elif kind in ("echo", "reverb", "fx"):
+            p.setPen(QPen(ink, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            if kind == "echo":
+                for i, hgt in enumerate((0.7, 0.5, 0.32, 0.18)):
+                    x = cx - s * 0.33 + i * s * 0.22
+                    p.drawLine(QPointF(x, cy + s * hgt / 2), QPointF(x, cy - s * hgt / 2))
+            else:
+                pts = [QPointF(cx - s * 0.4 + t * s * 0.8, cy + math.sin(t * math.pi * 3) * s * 0.3 * (1 - t * 0.6))
+                       for t in (k / 24 for k in range(25))]
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPolyline(pts)
+        elif kind == "guitar":
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#3a2c22"))
+            p.drawEllipse(QPointF(cx - s * 0.1, cy + s * 0.14), s * 0.24, s * 0.2)
+            p.drawEllipse(QPointF(cx - s * 0.02, cy - s * 0.08), s * 0.19, s * 0.16)
+            p.setPen(QPen(ink, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx + s * 0.05, cy - s * 0.14), QPointF(cx + s * 0.42, cy - s * 0.42))
+        elif kind == "midi":
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#1c1c1c"))
+            p.drawEllipse(QPointF(cx, cy), s * 0.36, s * 0.36)
+            p.setBrush(ink)
+            p.setPen(Qt.PenStyle.NoPen)
+            for ang in (-60, -30, 0, 30, 60):
+                a = math.radians(ang - 90)
+                p.drawEllipse(QPointF(cx + math.cos(a) * s * 0.22, cy + math.sin(a) * s * 0.22), s * 0.045, s * 0.045)
+        elif kind == "plugin":
+            body = QRectF(cx - s * 0.42, cy - s * 0.32, s * 0.84, s * 0.64)
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#1c1c1c"))
+            p.drawRoundedRect(body, 3, 3)
+            p.drawLine(QPointF(body.left(), body.top() + s * 0.16), QPointF(body.right(), body.top() + s * 0.16))
+            p.setPen(QPen(ink, 1.4))
+            for i in range(3):
+                x = body.left() + s * 0.14 + i * s * 0.22
+                p.drawLine(QPointF(x, body.bottom() - s * 0.1), QPointF(x, body.top() + s * 0.3 + i * s * 0.08))
+        else:   # out: a speaker
+            p.setPen(QPen(ink, 1.6))
+            p.setBrush(QColor("#1c1c1c"))
+            p.drawRect(QRectF(cx - s * 0.36, cy - s * 0.14, s * 0.18, s * 0.28))
+            cone = QPolygonF([QPointF(cx - s * 0.18, cy - s * 0.14), QPointF(cx + s * 0.02, cy - s * 0.34),
+                              QPointF(cx + s * 0.02, cy + s * 0.34), QPointF(cx - s * 0.18, cy + s * 0.14)])
+            p.drawPolygon(cone)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for k in (0.2, 0.34):
+                p.drawArc(QRectF(cx + s * 0.02 - k * s, cy - k * s, 2 * k * s, 2 * k * s), -45 * 16, 90 * 16)
+
     def paintEvent(self, _event) -> None:
         w, h = self.width(), self.height()
         p = QPainter(self)
@@ -608,40 +805,50 @@ class ChainVisualizer(QWidget):
         f.setBold(True)
         p.setFont(f)
         p.setPen(QPen(TEXT))
-        p.drawText(QRectF(12, 6, w - 24, int(h * 0.12)), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._title)
-        blocks = self._blocks or ["Guitar in", "...", "Out"]
-        top = int(h * 0.16)
-        bottom = int(h * 0.82)
-        n = len(blocks)
-        gap = 6
-        bh = min(34, max(18, (bottom - top - gap * (n - 1)) / n))
+        title_h = max(26, int(h * 0.11))
+        p.drawText(QRectF(12, 6, w - 24, title_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._title)
+        rows = self._blocks or [("guitar", "Guitar in"), ("fx", "..."), ("out", "Out")]
+        reserved = (self.ui_btn.height() + 14) if self.ui_btn.isVisible() else 0
+        status_h = max(34, int(h * 0.15))
+        top = 8 + title_h
+        bottom = h - reserved - status_h
+        n = len(rows)
+        gap = 5
+        bh = min(34.0, max(16.0, (bottom - top - gap * (n - 1)) / n))
         f2 = QFont(self.font())
-        f2.setPixelSize(max(10, int(bh * 0.5)))
+        f2.setPixelSize(max(10, min(14, int(bh * 0.5))))
         p.setFont(f2)
-        y = top
-        for i, name in enumerate(blocks):
+        y = float(top)
+        cx = 14 + bh * 0.5 + 6
+        for i, (kind, name) in enumerate(rows):
             r = QRectF(14, y, w - 28, bh)
             is_end = i in (0, n - 1)
+            lit = self._ok and (is_end or kind in ("pedal", "amp", "cab", "echo", "reverb", "fx", "plugin"))
             g = QLinearGradient(0, r.top(), 0, r.bottom())
-            g.setColorAt(0.0, _mix(QColor("#2a2a2a"), ACCENT, 0.3 if (is_end and self._ok) else 0.0))
-            g.setColorAt(1.0, _mix(QColor("#161616"), ACCENT, 0.2 if (is_end and self._ok) else 0.0))
+            base = QColor(self.KIND_FILL.get(kind, "#1c1c1c"))
+            g.setColorAt(0.0, _mix(base.lighter(135), ACCENT, 0.25 if (is_end and self._ok) else 0.0))
+            g.setColorAt(1.0, _mix(base, ACCENT, 0.15 if (is_end and self._ok) else 0.0))
             p.setPen(QPen(ACCENT if (is_end and self._ok) else PAD_RING, 1.5))
             p.setBrush(g)
             p.drawRoundedRect(r, 7, 7)
+            self._icon(p, kind, QRectF(r.left() + 6, r.top() + 2, bh - 4, bh - 4), lit)
+            p.setFont(f2)
             p.setPen(QPen(TEXT if not is_end or self._ok else DIM))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, name)
-            if i < n - 1:
-                p.setPen(QPen(PAD_RING, 2))
-                cx = w / 2
+            fm = p.fontMetrics()
+            label = fm.elidedText(name, Qt.TextElideMode.ElideRight, int(r.width() - bh - 16))
+            p.drawText(QRectF(r.left() + bh + 8, r.top(), r.width() - bh - 12, bh),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
+            if i < n - 1:                                        # the cable to the next box
+                p.setPen(QPen(QColor("#4a4a4a"), 2.2))
                 p.drawLine(QPointF(cx, y + bh), QPointF(cx, y + bh + gap))
             y += bh + gap
         f3 = QFont(self.font())
-        f3.setPixelSize(max(10, int(w / 18)))
+        f3.setPixelSize(max(10, min(13, int(w / 18))))
         p.setFont(f3)
         p.setPen(QPen(ACCENT if self._ok else QColor("#ffb4a2")))
-        p.drawText(QRectF(12, int(h * 0.84), w - 24, int(h * 0.14)),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, self._status)
+        text = self._status if not self._note else f"{self._status}\n{self._note}"
+        p.drawText(QRectF(12, bottom + 2, w - 24, status_h - 2),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         p.end()
-
 
 __all__ = ["DrumVisualizer", "KeyboardVisualizer", "ChainVisualizer", "pitch_name", "math"]

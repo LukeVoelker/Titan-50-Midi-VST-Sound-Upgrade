@@ -49,7 +49,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 
 ![SoundJam splash](docs/screenshots/splash.png)
 ![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
-![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
+![Guitar rig](docs/screenshots/guitar.png) ![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
 ## Hardware notes (drivers)
 
@@ -333,7 +333,8 @@ go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d
 | `app/midi_router.py` | python-rtmidi; virtual `SoundJam_MIDI_Out`; merges all hardware inputs; per-preset remap, velocity curve, hi-hat CC4 logic, chokes, transpose, program change; monitor ring buffer |
 | `app/engine_manager.py` | spawns engine (+fx), waits for its PipeWire ports by PID, `pw-link` patching (MIDI, audio in, engine→fx→sink), SIGTERM→SIGKILL kill & swap, crash auto-restart (3/min), hot-plug relink, hot-swap of same-engine presets |
 | `app/pipewire.py` | `pw-dump` graph model, `pw-link`, `wpctl` volume/default sink, `pw-metadata` quantum, stack restart |
-| `app/visualizer.py` | 3D-ish drum kit / piano keys with chord names / chain blocks |
+| `app/visualizer.py` | drum kit on its stands / piano keys with chord names / the guitar signal path (pedal, head, cab, FX icons) |
+| `app/tone3000.py` | TONE3000 rig format (JUCE value-tree binary): read/write `.t3kpreset`, pull the pedal → head → cab chain out of a saved plugin state |
 | `app/fxchain.py` | master FX builder: echo + reverb slots -> Carla rack project with parameters by LV2 symbol |
 | `app/calibration.py` | touch calibration math + wizard (libinput matrix via the `soundjam-touchcal` root helper) |
 | `app/theory.py` | note names and chord recognition |

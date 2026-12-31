@@ -29,8 +29,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QTextCursor  # noqa: E402
+from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
     QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
@@ -41,6 +41,7 @@ import calibration  # noqa: E402
 import config  # noqa: E402
 import fxchain  # noqa: E402
 import library  # noqa: E402
+import tone3000  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
@@ -198,6 +199,45 @@ def mk_button(text: str, kind: str | None = None, slot=None, width: int | None =
     if slot:
         b.clicked.connect(slot)
     return b
+
+
+class SpeakerIcon(QWidget):
+    """The volume label: a speaker whose sound waves follow the level (none when muted)."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._level = 70
+        self.setFixedSize(D.px(34), D.px(54))
+
+    def set_level(self, level: int) -> None:
+        level = max(0, min(100, int(level)))
+        if level != self._level:
+            self._level = level
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        s = min(w, h * 0.6)
+        cx, cy = w * 0.42, h / 2
+        ink = QColor(DIM if self._level == 0 else TEXT)
+        p.setPen(QPen(ink, 1.6))
+        p.setBrush(QColor(ink))
+        p.drawRect(QRectF(cx - s * 0.42, cy - s * 0.16, s * 0.2, s * 0.32))
+        cone = QPolygonF([QPointF(cx - s * 0.22, cy - s * 0.16), QPointF(cx + s * 0.02, cy - s * 0.4),
+                          QPointF(cx + s * 0.02, cy + s * 0.4), QPointF(cx - s * 0.22, cy + s * 0.16)])
+        p.drawPolygon(cone)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        waves = 0 if self._level == 0 else (1 if self._level < 34 else (2 if self._level < 67 else 3))
+        for k, radius in enumerate((0.2, 0.36, 0.52)):
+            p.setPen(QPen(QColor(ACCENT) if k < waves else QColor("#333333"), 1.8))
+            p.drawArc(QRectF(cx + s * 0.02 - radius * s, cy - radius * s, 2 * radius * s, 2 * radius * s), -40 * 16, 80 * 16)
+        if self._level == 0:
+            p.setPen(QPen(QColor(DANGER), 2))
+            p.drawLine(QPointF(cx + s * 0.1, cy - s * 0.2), QPointF(cx + s * 0.5, cy + s * 0.2))
+            p.drawLine(QPointF(cx + s * 0.5, cy - s * 0.2), QPointF(cx + s * 0.1, cy + s * 0.2))
+        p.end()
 
 
 class ToggleButton(QPushButton):
@@ -1313,6 +1353,7 @@ class MainWindow(QMainWindow):
         self.visualizer = DrumVisualizer()
         self.keys_visualizer = KeyboardVisualizer()
         self.chain_visualizer = ChainVisualizer()
+        self.chain_visualizer.ui_btn.clicked.connect(self.open_plugin_window)
         self.vis_stack.addWidget(self.visualizer)
         self.vis_stack.addWidget(self.keys_visualizer)
         self.vis_stack.addWidget(self.chain_visualizer)
@@ -1426,6 +1467,8 @@ class MainWindow(QMainWindow):
         self.vol_lbl.setFixedWidth(D.px(44))
         for b in (self.vol_down, self.vol_up):
             b.setMinimumHeight(D.px(54))
+        self.vol_icon = SpeakerIcon()
+        h.addWidget(self.vol_icon)
         h.addWidget(self.vol_down)
         h.addWidget(self.slider)
         h.addWidget(self.vol_up)
@@ -1675,21 +1718,31 @@ class MainWindow(QMainWindow):
         kit = self.engine.current_kit
         if kit is None:
             self.chain_visualizer.set_status(MODE_IDLE["guitar"], False)
+            self.chain_visualizer.set_plugin_button(None)
             return
-        blocks: list[str] = []
-        path = config.expand_path(kit.get("path")) if kit.get("engine") == "carla-rack" else None
+        blocks: list = []
+        note = ""
+        engine = kit.get("engine")
+        path = config.expand_path(kit.get("path")) if engine == "carla-rack" else None
         if path and os.path.exists(path):
             blocks = ChainVisualizer.blocks_from_carxp(path)
         elif path:
             found = config.find_chain(path)
             blocks = ChainVisualizer.blocks_from_carxp(str(found)) if found else []
+        elif engine == "carla":
+            if "tone3000" in (str(kit.get("path", "")) + kit["name"]).lower():
+                blocks, note = tone3000.rig_for_kit(kit)          # pedal -> head -> cab from the saved rig
+            else:
+                blocks = [("plugin", kit["name"])]
         fx = kit.get("fx") or ("master" if fxchain.master_is_on(self.settings) else None)
         if fx:
             chain = config.find_chain(str(fx))
             if chain:
                 blocks += ChainVisualizer.blocks_from_carxp(str(chain))
         src = "Guitar in" if kit.get("audio_in") else ("MIDI in" if kit.get("type") != "guitar" else "Input")
-        self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src)
+        self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src, note)
+        short = kit["name"].split(" NAM")[0].split(":")[0][:14]
+        self.chain_visualizer.set_plugin_button(f"Open {short} window" if engine == "carla" else None)
         if st.state == EngineState.RUNNING:
             self.chain_visualizer.set_status(st.warning or f"Playing {st.detail}", not st.warning)
         else:
@@ -1741,9 +1794,11 @@ class MainWindow(QMainWindow):
         self.slider.setValue(int(round(vol * 100)))
         self.slider.blockSignals(False)
         self.vol_lbl.setText("MUTE" if muted else f"{int(round(vol * 100))}%")
+        self.vol_icon.set_level(0 if muted else self.slider.value())
 
     def _slider_changed(self, value: int) -> None:
         self.vol_lbl.setText(f"{value}%")
+        self.vol_icon.set_level(self.slider.value())
         if not self._slider_busy:
             pw.set_volume(value / 100.0)
 
@@ -1790,6 +1845,17 @@ class MainWindow(QMainWindow):
                            4: "No USB stick with Drums / Keys / Guitar / Plugins folders found.",
                            -1: "Import failed - the log above says why."},
                           on_done=lambda code: self.library.rescan() if code == 0 else None)
+
+    def open_plugin_window(self) -> None:
+        """The plugin's own window (TONE3000 rig builder, Decent Sampler browser) over the kiosk UI."""
+        kit = self.engine.current_kit
+        if kit is None or kit.get("engine") != "carla":
+            return
+        if config.DEMO or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            self.toast("(demo) the plugin window opens on the device; close it to come back")
+            return
+        self.engine.start_kit(kit, show_ui=True)
+        self.toast(f"Opening {kit['name']}… close its window to come back; Settings → Save state keeps the rig")
 
     def rescan_library(self) -> None:
         self.toast("Scanning the library…")
