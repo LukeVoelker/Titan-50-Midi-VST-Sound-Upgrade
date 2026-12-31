@@ -1687,6 +1687,9 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def on_engine_status(self, st: EngineStatus) -> None:
         self.status = st
+        title = st.kit_name or "" if st.state != EngineState.IDLE else ""
+        self.visualizer.set_title(title)
+        self.keys_visualizer.set_title(title)
         if st.state == EngineState.RUNNING and st.kit_id and (st.kit_id, st.pid) != self._preset_sent_for:
             kit = next((k for k in self.kits if k["id"] == st.kit_id), None)
             if kit is not None:
@@ -1715,9 +1718,15 @@ class MainWindow(QMainWindow):
         self._splash(0.45, "Audio ready")
 
     def _update_chain_panel(self, st: EngineStatus) -> None:
+        """The guitar pane always shows a guitar path: the running rig, or the generic one while another preset plays."""
         kit = self.engine.current_kit
-        if kit is None:
-            self.chain_visualizer.set_status(MODE_IDLE["guitar"], False)
+        if kit is None or kit.get("type") != "guitar":
+            generic = [("pedal", "Pedals"), ("amp", "Amp head"), ("cab", "Cabinet"), ("fx", "Echo · Reverb")]
+            self.chain_visualizer.set_chain("Guitar", generic, "Guitar in", "")
+            if kit is None:
+                self.chain_visualizer.set_status(MODE_IDLE["guitar"], False)
+            else:
+                self.chain_visualizer.set_status(f"{kit['name']} is playing · tap a pedal chain or rig", False)
             self.chain_visualizer.set_plugin_button(None)
             return
         blocks: list = []
@@ -1758,7 +1767,8 @@ class MainWindow(QMainWindow):
         if st.state == EngineState.IDLE:
             txt = MODE_IDLE.get(self.mode, "Tap a preset")
         elif st.state == EngineState.RUNNING:
-            txt = f"{st.kit_name} · {engine} {st.detail}"
+            # the preset name lives in the side panel; the top bar only has room for it when that panel is off
+            txt = f"{engine} {st.detail}" if self.settings.get("show_visualizer", True) else f"{st.kit_name} · {engine} {st.detail}"
         elif st.state == EngineState.FAILED:
             txt = f"{st.kit_name} · {engine} · failed"
         else:

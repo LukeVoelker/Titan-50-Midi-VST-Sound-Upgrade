@@ -168,7 +168,10 @@ copy finishes, a message on the screen says what was added, and deleting a folde
 | `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Plugin UI*), chain them, *Save state* |
 | `Plugins/` | a Linux plugin folder or zip (vendor `install.sh`, or bare `.vst3` / `.clap` / `.lv2` / `.so`) | installed for SoundJam; presets that need it (Omni-84, TONE3000, Decent Sampler) light up |
 
-Zips are unpacked first. Loose files in `Drums/` or `Keys/` are ignored (put them in a folder). Mac/Windows junk
+Zips are unpacked first, including a zip inside a zip (Pianobook downloads often wrap the kit archive with a demo
+video). A second copy of the same samples under another folder name is skipped, and a kit that comes as both an
+"EX" and a "GM" mapping keeps the GM one (the Titan speaks GM). Kits that ship their own `.sfz` are used as they
+are. Loose files in `Drums/` or `Keys/` are ignored (put them in a folder). Mac/Windows junk
 (`__MACOSX`, `.DS_Store`, `Thumbs.db`) is skipped. `soundjam library --list` shows what was imported,
 `soundjam library --force` imports everything again after you edited a library by hand.
 

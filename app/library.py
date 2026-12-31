@@ -275,8 +275,53 @@ def unpack(archive: Path, log_fn=log.info) -> Path | None:
         log_fn(f"  unpack failed for {archive.name}: {exc}")
         shutil.rmtree(tmp, ignore_errors=True)
         return None
+    # one level of zips inside the zip (a download that wraps the real kit archive plus a demo video)
+    for inner in sorted(q for q in tmp.rglob("*") if q.is_file() and q.name.lower().endswith(ARCHIVE_SUFFIXES)
+                        and len(q.relative_to(tmp).parts) <= 3 and not is_ignored(q.name)):
+        inner_dest = archive_dest(inner)
+        if inner_dest.exists():
+            continue
+        log_fn(f"  unpacking {inner.name} found inside {archive.name}")
+        low = inner.name.lower()
+        try:
+            inner_dest.mkdir(parents=True)
+            if low.endswith(".zip"):
+                with zipfile.ZipFile(inner) as z:
+                    z.extractall(inner_dest)
+            elif low.endswith((".tar.gz", ".tgz")):
+                with tarfile.open(inner) as t:
+                    t.extractall(inner_dest, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(inner_dest)
+            elif shutil.which("7z"):
+                subprocess.run(["7z", "x", "-y", f"-o{inner_dest}", str(inner)], check=True, capture_output=True, timeout=1800)
+            else:
+                shutil.rmtree(inner_dest, ignore_errors=True)
+                continue
+            inner.unlink()
+        except Exception as exc:  # noqa: BLE001
+            log_fn(f"  inner unpack failed for {inner.name}: {exc}")
+            shutil.rmtree(inner_dest, ignore_errors=True)
     os.replace(tmp, dest)
     return dest
+
+
+AUDIO_SUFFIXES = (".wav", ".flac", ".aif", ".aiff", ".ogg")
+
+
+def sample_fingerprint(folder: Path) -> str:
+    """Hash of (file name, size) of every sample: the same kit unpacked twice under different folder names matches."""
+    h = hashlib.sha1()
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = sorted(d for d in dirnames if not is_ignored(d))
+        for fn in sorted(filenames):
+            if fn.lower().endswith(AUDIO_SUFFIXES) and not is_ignored(fn):
+                try:
+                    size = (Path(dirpath) / fn).stat().st_size
+                except OSError:
+                    continue
+                h.update(f"{fn.lower()}|{size}\n".encode("utf-8", "surrogateescape"))
+                n += 1
+    return f"{n}:{h.hexdigest()[:16]}" if n else ""
 
 
 def import_entry(e: Entry, *, kits_file: Path, log_fn=log.info, run=subprocess.run) -> dict:
@@ -367,8 +412,16 @@ def sync(root: Path, *, kits_file: Path | None = None, state_file: Path | None =
     results: list[dict] = []
     for e in todo:
         log_fn(f"library: {e.key}")
+        fp = sample_fingerprint(e.path) if (e.kind in ("Drums", "Keys") and not e.is_file) else ""
+        twin = next((k for k, rec in state.items() if fp and rec.get("fp") == fp and k != e.key and k in entries
+                     and rec.get("result") in ("ok", "duplicate")), None)
         try:
-            res = import_entry(e, kits_file=kits_file, log_fn=log_fn, run=run)
+            if twin:
+                res = {"result": "duplicate", "summary": f"{e.name}: same samples as {twin.split('/', 1)[1]}, skipped"}
+            else:
+                res = import_entry(e, kits_file=kits_file, log_fn=log_fn, run=run)
+            if fp:
+                res["fp"] = fp
         except SystemExit as exc:
             res = {"result": "error", "summary": f"{e.name}: {exc}"}
         except Exception as exc:  # noqa: BLE001
@@ -510,7 +563,7 @@ if Signal is not None:
                                                      previous=self._prev, previous_time=self._prev_time, force=force)
                     self._prev, self._prev_time = snap, t
                     self.last_results = results
-                    ok = [r["summary"] for r in results if r["result"] in ("ok", "extracted", "removed")]
+                    ok = [r["summary"] for r in results if r["result"] in ("ok", "extracted", "removed", "duplicate")]
                     bad = [r["summary"] for r in results if r["result"] in ("error", "empty")]
                     if ok:
                         self.imported.emit(ok)

@@ -65,8 +65,6 @@ DEFAULT_PADS: list[Pad] = [
     Pad("floor", "Floor", 0.78, 0.64, 0.125, {41, 43}, "drum", 6),
     Pad("snare", "Snare", 0.29, 0.63, 0.115, {38, 40, 37, 39}, "drum", 7),
 ]
-STAND = QColor("#5c5c5c")
-STAND_DARK = QColor("#2e2e2e")
 
 
 def _mix(a: QColor, b: QColor, t: float) -> QColor:
@@ -95,12 +93,19 @@ class DrumVisualizer(QWidget):
         self._last: tuple[str, int, int] | None = None
         self._last_t = 0.0
         self._hh_pos = 0
+        self._title = ""
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
     # ---- configuration -----------------------------------------------------
+    def set_title(self, text: str) -> None:
+        """The kit name, shown above the kit."""
+        if text != self._title:
+            self._title = text
+            self.update()
+
     def set_visual_map(self, mapping: dict | None) -> None:
         for p in self._pads:
             p.notes = set(next(d.notes for d in DEFAULT_PADS if d.key == p.key))
@@ -155,7 +160,7 @@ class DrumVisualizer(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.fillRect(self.rect(), BG)
         compact = w <= 300
-        header_h = 56 if compact else 64
+        header_h = (56 if compact else 64) + (18 if self._title else 0)
         footer_h = 44 if compact else 54
         kit_rect = QRectF(6, header_h, w - 12, h - header_h - footer_h)
         kw, kh = kit_rect.width(), kit_rect.height()
@@ -173,7 +178,17 @@ class DrumVisualizer(QWidget):
             c, r = pos[pad.key]
             self._draw_pad(p, pad, c, r)
 
-        # header: last hit
+        # header: kit name, then the last hit
+        top = 8
+        if self._title:
+            ft = QFont(self.font())
+            ft.setPixelSize(13 if compact else 15)
+            ft.setBold(True)
+            p.setFont(ft)
+            p.setPen(QPen(TEXT))
+            p.drawText(QRectF(14, 4, w - 28, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, w - 28))
+            top = 24
         f = QFont(self.font())
         f.setPixelSize(18 if compact else 22)
         f.setBold(True)
@@ -183,15 +198,15 @@ class DrumVisualizer(QWidget):
             label, note, vel = self._last
             nm = note_name(note)
             title = label if (label != nm and not label.startswith("note")) else (nm or label)
-            p.drawText(QRectF(14, 8, w - 28, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+            p.drawText(QRectF(14, top, w - 28, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             f2 = QFont(self.font())
             f2.setPixelSize(13 if compact else 17)
             p.setFont(f2)
             p.setPen(QPen(DIM))
-            p.drawText(QRectF(14, 34, w - 28, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            p.drawText(QRectF(14, top + 26, w - 28, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        f"note {note}   velocity {vel}")
             bw = min(136.0, w * 0.34)
-            bar = QRectF(w - bw - 12, 16, bw, 12)
+            bar = QRectF(w - bw - 12, top + 8, bw, 12)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(PAD_BASE)
             p.drawRoundedRect(bar, 6, 6)
@@ -200,7 +215,8 @@ class DrumVisualizer(QWidget):
             p.setBrush(ACCENT_HOT if vel >= 110 else ACCENT)
             p.drawRoundedRect(fill, 6, 6)
         else:
-            p.drawText(QRectF(14, 8, w - 28, 48), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Hit a pad")
+            p.setPen(QPen(DIM if self._title else TEXT))
+            p.drawText(QRectF(14, top, w - 28, 48 - (top - 8)), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Hit a pad")
 
         # footer: hi-hat pedal
         p.setPen(QPen(DIM))
@@ -221,9 +237,8 @@ class DrumVisualizer(QWidget):
         p.drawText(QRectF(w - 110, h - footer_h + 4, 96, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, state)
         p.end()
 
-    # -- the rug and the stands (everything the pieces sit on) ----------------
+    # -- the rug the kit stands on ---------------------------------------------
     def _draw_hardware(self, p: QPainter, pos: dict, kit_rect: QRectF) -> None:
-        floor_y = kit_rect.bottom() - 6
         rug = QRadialGradient(QPointF(kit_rect.center().x(), kit_rect.bottom() - kit_rect.height() * 0.14), kit_rect.width() * 0.55)
         rug.setColorAt(0.0, QColor("#232323"))
         rug.setColorAt(1.0, QColor("#111111"))
@@ -231,43 +246,6 @@ class DrumVisualizer(QWidget):
         p.setBrush(rug)
         p.drawEllipse(QPointF(kit_rect.center().x(), kit_rect.bottom() - kit_rect.height() * 0.16),
                       kit_rect.width() * 0.5, kit_rect.height() * 0.17)
-
-        def leg(x1: float, y1: float, x2: float, y2: float, w: float = 2.2) -> None:
-            p.setPen(QPen(STAND_DARK, w + 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-            p.setPen(QPen(STAND, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-
-        def tripod(x: float, y: float, spread: float) -> None:
-            for dx in (-spread, 0.0, spread):
-                leg(x, y - spread * 0.9, x + dx, y, 1.8)
-
-        # cymbal stands: a boom from the cymbal's centre down to a tripod on the floor
-        for key, dx in (("crash", 10.0), ("ride", -10.0), ("hihat", 0.0)):
-            if key not in pos:
-                continue
-            c, r = pos[key]
-            foot_x = c.x() + dx
-            leg(c.x(), c.y(), foot_x, floor_y)
-            tripod(foot_x, floor_y, r * 0.45)
-        # snare stand
-        if "snare" in pos:
-            c, r = pos["snare"]
-            leg(c.x(), c.y() + r * 0.5, c.x(), floor_y, 2.4)
-            tripod(c.x(), floor_y, r * 0.4)
-        # floor tom legs
-        if "floor" in pos:
-            c, r = pos["floor"]
-            for dx in (-0.7, 0.0, 0.7):
-                leg(c.x() + dx * r, c.y() + r * 0.5, c.x() + dx * r * 1.15, floor_y, 1.8)
-        # rack toms hang from a holder on the kick
-        if "kick" in pos:
-            kc, kr = pos["kick"]
-            for key in ("tom1", "tom2"):
-                if key in pos:
-                    c, r = pos[key]
-                    leg(c.x(), c.y() + r * self.TILT * 0.4, c.x() + (kc.x() - c.x()) * 0.35, kc.y() - kr * 0.55, 2.2)
-            leg(kc.x() - kr * 0.25, kc.y() - kr * 0.75, kc.x() + kr * 0.25, kc.y() - kr * 0.75, 2.6)
 
     # -- individual pieces ---------------------------------------------------
     def _draw_pad(self, p: QPainter, pad: Pad, c: QPointF, r: float) -> None:
@@ -414,10 +392,17 @@ class KeyboardVisualizer(QWidget):
         self._bend = 8192
         self._chord = ""
         self._chord_t = 0.0
+        self._title = ""
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def set_title(self, text: str) -> None:
+        """The preset name, shown above the keys (the top bar has no room for it)."""
+        if text != self._title:
+            self._title = text
+            self.update()
 
     def midi_event(self, kind: str, a: int, b: int) -> None:
         self._queue.append((kind, a, b))
@@ -520,12 +505,42 @@ class KeyboardVisualizer(QWidget):
             p.setBrush(g)
             p.drawRoundedRect(r, 2, 2)
 
-        # header: chord + notes
+        # header: preset name, then chord + notes
+        title_h = 0
+        if self._title:
+            ft = QFont(self.font())
+            ft.setPixelSize(max(13, int(w / 14)))
+            ft.setBold(True)
+            p.setFont(ft)
+            fm = p.fontMetrics()
+            lines = []
+            words = self._title.split()
+            cur = ""
+            for word in words:                       # wrap to two lines, elide the rest
+                trial = (cur + " " + word).strip()
+                if fm.horizontalAdvance(trial) <= w - 20 or not cur:
+                    cur = trial
+                else:
+                    lines.append(cur)
+                    cur = word
+            lines.append(cur)
+            if len(lines) > 2:
+                lines = lines[:2]
+                lines[1] = fm.elidedText(" ".join(lines[1:] + words[len(" ".join(lines).split()):]), Qt.TextElideMode.ElideRight, w - 20)
+            line_h = fm.height() + 1
+            p.setPen(QPen(TEXT))
+            for i, ln in enumerate(lines):
+                p.drawText(QRectF(10, 6 + i * line_h, w - 20, line_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                           fm.elidedText(ln, Qt.TextElideMode.ElideRight, w - 20))
+            title_h = line_h * len(lines) + 4
+            p.setPen(QPen(QColor("#2a2a2a"), 1))
+            p.drawLine(QPointF(10, 6 + title_h), QPointF(w - 10, 6 + title_h))
+            title_h += 4
         f = QFont(self.font())
         f.setPixelSize(max(16, int(w / 7.5)))
         f.setBold(True)
         p.setFont(f)
-        head = QRectF(10, 6, w - 20, keys_top - 20)
+        head = QRectF(10, 6 + title_h, w - 20, max(30, keys_top - 20 - title_h))
         if self._held:
             p.setPen(QPen(ACCENT))
             p.drawText(QRectF(head.left(), head.top(), head.width(), head.height() * 0.5),
@@ -552,7 +567,7 @@ class KeyboardVisualizer(QWidget):
         if self._last:
             vel = self._last[1]
             bwid = min(120.0, w * 0.3)
-            bar = QRectF(w - bwid - 10, 12, bwid, 10)
+            bar = QRectF(w - bwid - 10, head.top() + 6, bwid, 10)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(PAD_BASE)
             p.drawRoundedRect(bar, 5, 5)

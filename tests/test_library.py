@@ -167,6 +167,37 @@ class Importing(Base):
         results, _, _, waiting = self.two_pass()                       # zip + folder both remembered
         self.assertEqual((results, waiting), ([], 0))
 
+    def test_zip_inside_zip_is_unpacked_too(self):
+        src = Path(self.tmp.name) / "src" / "Kit"
+        for n in ("C2", "C3", "C4"):
+            wav(src / f"{n}.wav")
+        inner = Path(self.tmp.name) / "Kit DrumKit.zip"
+        with zipfile.ZipFile(inner, "w") as zf:
+            for p in src.rglob("*.wav"):
+                zf.write(p, f"Kit/{p.name}")
+        outer = self.root / "Keys" / "1234_Kit_download.zip"
+        with zipfile.ZipFile(outer, "w") as zf:
+            zf.write(inner, "Kit DrumKit.zip")
+            zf.writestr("ReadMe.txt", "hello")
+            zf.writestr("Kit demo.mp4", b"\x00" * 10)
+        os.utime(outer, (OLD, OLD))
+        results, *_ = self.two_pass()
+        self.assertEqual([r["result"] for r in results], ["extracted"])
+        unpacked = self.root / "Keys" / "1234_Kit_download"
+        self.assertTrue((unpacked / "Kit DrumKit" / "Kit" / "C3.wav").exists(), list(unpacked.rglob("*")))
+        self.assertFalse((unpacked / "Kit DrumKit.zip").exists(), "the inner zip is removed after unpacking")
+
+    def test_second_copy_of_the_same_samples_is_skipped(self):
+        self.pad(name="Arctic Pad")
+        self.pad(name="3862_ArcticPad_enzalla_20211023-110648")
+        results, *_ = self.two_pass()
+        by = {r["key"]: r["result"] for r in results}
+        self.assertEqual(by["Keys/3862_ArcticPad_enzalla_20211023-110648"], "ok")     # alphabetical: imported first
+        self.assertEqual(by["Keys/Arctic Pad"], "duplicate", results)
+        self.assertEqual(len(self.kits_doc()["keys"]), 1)
+        state = library.load_state(self.state)
+        self.assertEqual(state["Keys/Arctic Pad"]["fp"], state["Keys/3862_ArcticPad_enzalla_20211023-110648"]["fp"])
+
     def test_plugin_folder_runs_the_vendor_installer(self):
         d = self.root / "Plugins" / "Omni-84-2.2.0"
         d.mkdir()

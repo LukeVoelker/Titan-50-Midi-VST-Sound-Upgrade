@@ -84,14 +84,34 @@ def slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("'", "").replace("\u2019", "")).strip("-") or "library"
 
 
-def clean_name(folder: Path) -> str:
-    n = folder.name
+GENERIC_DIR_RX = re.compile(r"^(gm|ex|sfz|exs|exs24|kontakt|logic|samples?|programs?|instruments?|presets?|audio|wavs?|"
+                            r"multisamples?)(?:[ _-]+(versions?|format|files?|folder|kit|mapping))?$", re.I)
+
+
+def clean_text(n: str) -> str:
     n = re.sub(r"^\d{3,6}[_ -]+", "", n)                                   # Pianobook download ids "3832_"
     n = re.sub(r"[_ -]\d{8}-\d{6}$", "", n)                                # timestamps
     n = re.sub(r"(?i)[_ -]*\b(kontakt( ?\d)?|pianobook|decent ?sampler|sfz|samples|library)\b[_ -]*", " ", n)
     n = n.replace("_", " ")
-    n = re.sub(r"\s+", " ", n).strip(" -")
-    return n or folder.name
+    return re.sub(r"\s+", " ", n).strip(" -")
+
+
+def clean_name(folder: Path, root: Path | None = None) -> str:
+    """
+    A readable library name. Folders called "GM Versions", "SFZ Format", "Samples"... take the name of the
+    first real folder above them (never above the import root), with a GM / EX tag kept.
+    """
+    n = folder.name.strip()
+    if GENERIC_DIR_RX.match(n):
+        m = re.match(r"^(gm|ex)\b", n, re.I)
+        tag = m.group(1).upper() if m else ""
+        p = folder.parent
+        while GENERIC_DIR_RX.match(p.name.strip()) and (root is None or p != root) and p != p.parent:
+            p = p.parent
+        base = clean_text(p.name)
+        if base:
+            return f"{base} {tag}".strip()
+    return clean_text(n) or folder.name
 
 
 def tidy_path(p: Path) -> str:
@@ -634,10 +654,18 @@ def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path
         log(f"  plugin bundle (install with: soundjam kits --vendor \"{p}\"): {p.name}")
     seen_prints: dict[tuple, Path] = {}
     entries: list[tuple[str, dict]] = []
-    libs.sort(key=lambda d: (clean_name(d).lower(), len(str(d)), str(d)))   # alphabetical; duplicates: shortest path first
+    def gm_first(d: Path) -> int:   # the same kit in a GM and an EX mapping: keep the GM one (the Titan speaks GM)
+        words = str(d) + " " + " ".join(q.stem for q in d.glob("*.sfz"))
+        return 0 if re.search(r"\bgm\b", words, re.I) else 1
+    libs.sort(key=lambda d: (gm_first(d), clean_name(d, root).lower(), len(str(d)), str(d)))   # duplicates: shortest path first
+    all_names = {clean_name(d, root) for d in libs}
     for lib in libs:
         files = audio_files(lib)
-        name = clean_name(lib)
+        name = clean_name(lib, root)
+        m = re.match(r"^(.*\S)[ _-]+EX$", name, re.I)
+        if m and f"{m.group(1)} GM" in all_names:
+            log(f"  skip {name}: EX mapping of a kit that also comes in GM")
+            continue
         fp = fingerprint(lib)
         if fp in seen_prints:
             log(f"  skip {lib.name}: same samples as {seen_prints[fp].name}")
@@ -670,8 +698,14 @@ def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path
                 pname = name if len(list(lib_for_sfz.rglob("*.dspreset"))) == 1 else f"{name}: {preset.stem}"
                 made.append((pname, out, {"from": preset.name}))
         elif kind_src == "sfz":
-            for sfz in sorted(p for p in lib_for_sfz.rglob("*.sfz") if not is_junk(p)):
-                pname = name if len(list(lib_for_sfz.rglob("*.sfz"))) == 1 else f"{name}: {sfz.stem}"
+            sfzs = sorted(p for p in lib_for_sfz.rglob("*.sfz") if not is_junk(p))
+            for sfz in sfzs:
+                stem = clean_text(sfz.stem)
+                if len(sfzs) == 1:
+                    # a single SFZ usually carries the better name ("Aircraft Mallet GM.sfz" inside "GM Versions/")
+                    pname = stem if (GENERIC_DIR_RX.match(lib.name.strip()) or len(stem) > len(name)) else name
+                else:
+                    pname = f"{name}: {stem}"
                 made.append((pname, sfz, {"from": "existing sfz"}))
         elif kind_src == "drums":
             lib_files, dropped = drop_variant_copies(lib_for_sfz, lib_files, set(mic_folders(lib_for_sfz, lib_files)))

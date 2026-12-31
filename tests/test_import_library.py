@@ -294,14 +294,41 @@ class EndToEnd(unittest.TestCase):
 
 
 @unittest.skipUnless(USER_LIBS.exists(), "the user's library folder is only on the dev PC")
+class GenericFolders(unittest.TestCase):
+    def test_gm_version_in_generic_folders_gets_the_brand_name_and_beats_ex(self):
+        root = Path(tempfile.mkdtemp(prefix="impgen-"))
+        for ver in ("EX Versions", "GM Versions"):
+            d = root / "Drums" / "Brand Kit" / "SFZ Format" / ver
+            for n in ("k1", "s1", "h1"):
+                wav(d / "Samples" / f"{n}.wav")
+            (d / f"Brand Kit {ver[:2]}.sfz").write_text("<region> sample=Samples/k1.wav key=36\n", encoding="utf-8")
+        wav(root / "Keys" / "Pad Thing" / "Samples" / "C3.wav")
+        wav(root / "Keys" / "Pad Thing" / "Samples" / "G3.wav")
+        out = root / "out"
+        entries = imp.import_root(root, mode="out", out_dir=out, dest_drums=out / "d", dest_keys=out / "k",
+                                  kits_file=None, hint="h", dry_run=False, log=lambda *_: None)
+        names = sorted(e["name"] for _, e in entries)
+        self.assertEqual(names, ["Brand Kit GM", "Pad Thing"])          # EX = same samples, skipped; "Samples" is not a name
+        self.assertEqual(imp.clean_name(root / "Drums" / "Brand Kit" / "SFZ Format" / "EX Versions", root), "Brand Kit EX")
+        self.assertEqual(imp.clean_name(root / "Keys" / "Pad Thing" / "Samples", root), "Pad Thing")
+        self.assertEqual(imp.clean_name(root / "Keys" / "Pad Thing" / "Samples", root / "Keys" / "Pad Thing"), "Pad Thing")
+
+
 class RealLibraries(unittest.TestCase):
     def test_every_generated_sfz_points_at_existing_samples(self):
         out = Path(tempfile.mkdtemp(prefix="impreal-"))
         entries = imp.import_root(USER_LIBS, mode="out", out_dir=out, dest_drums=out / "d", dest_keys=out / "k",
                                   kits_file=None, hint="h", dry_run=False, log=lambda *_: None)
         names = sorted(e["name"] for _, e in entries)
-        self.assertEqual(names, ["Arctic Pad: Digitone Fjord", "Arctic Pad: Op1 Antartide", "DK Cassette Drums",
-                                 "Lorenzo's Drums V1", "Matt's Fender Rhodes", "Spooky Organ", "Steinway Grand"])
+        for must in ("Arctic Pad: Digitone Fjord", "Arctic Pad: Op1 Antartide", "DK Cassette Drums",
+                     "Lorenzo's Drums V1", "Matt's Fender Rhodes", "Spooky Organ", "Steinway Grand"):
+            self.assertIn(must, names)
+        self.assertEqual(len(names), len(set(names)), "preset names must be unique")
+        for n in names:
+            self.assertFalse(imp.GENERIC_DIR_RX.match(n), f"generic preset name {n!r}")
+        if (USER_LIBS / "Drums" / "Larry Seyer Acoustic Drums Aircraft Mallet").exists():
+            self.assertIn("Larry Seyer Acoustic Drums Aircraft Mallet GM", names)
+            self.assertNotIn("Larry Seyer Acoustic Drums Aircraft Mallet EX", names, "same samples as GM: skipped")
         for sfz in out.rglob("*.sfz"):
             self.assertEqual(check_samples(sfz), [], sfz.name)
 
