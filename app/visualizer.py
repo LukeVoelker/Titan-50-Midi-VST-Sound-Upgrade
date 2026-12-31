@@ -56,8 +56,8 @@ class Pad:
 
 
 DEFAULT_PADS: list[Pad] = [
-    Pad("crash", "Crash", 0.20, 0.22, 0.12, {49, 55, 52, 57}, "cymbal", 0),
-    Pad("ride", "Ride", 0.80, 0.26, 0.13, {51, 53, 59}, "cymbal", 1),
+    Pad("crash", "Crash", 0.21, 0.30, 0.12, {49, 55, 52, 57}, "cymbal", 0),
+    Pad("ride", "Ride", 0.80, 0.34, 0.13, {51, 53, 59}, "cymbal", 1),
     Pad("hihat", "Hi-Hat", 0.15, 0.50, 0.105, {42, 44, 46, 22, 26, 23, 21, 85, 86}, "hihat", 2),
     Pad("kick", "Kick", 0.50, 0.66, 0.17, {35, 36}, "kick", 3),
     Pad("tom1", "Tom 1", 0.40, 0.42, 0.10, {48, 50}, "drum", 4),
