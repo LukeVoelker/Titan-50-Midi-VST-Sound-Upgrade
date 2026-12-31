@@ -72,13 +72,13 @@ If touches are mirrored or rotated, uncomment one line in
 
 ## Install on the NUC, step by step
 
-Target: **Ubuntu Server 24.04 LTS** on the Intel NUC (Debian 12 has no Carla package; Ubuntu ships Carla 2.5.8 with
-VST3 and PipeWire 1.0). The install wipes whatever is on the NUC now (PrimeOS, Windows, anything). You need: a monitor
+Target: **Ubuntu Server LTS, 24.04 or newer** on the Intel NUC (26.04 is what ubuntu.com offers today and what this was
+installed with; Debian 12 has no Carla package, Ubuntu ships Carla 2.5.x with VST3 and a current PipeWire). The install wipes whatever is on the NUC now (PrimeOS, Windows, anything). You need: a monitor
 or the XIITA panel on HDMI, a USB keyboard, an Ethernet cable to your router (Wi-Fi works too), a USB stick of 4 GB or
 more for the installer, and either a second stick or the network for your sound libraries.
 
 ### 1. Make the installer stick (on Windows)
-1. Download **Ubuntu Server 24.04 LTS** from <https://ubuntu.com/download/server> (one `.iso` file, about 3 GB).
+1. Download **Ubuntu Server** (the LTS the page offers) from <https://ubuntu.com/download/server> (one `.iso`, about 3 GB).
 2. Download **Rufus** from <https://rufus.ie> (the portable `.exe`, nothing to install). Plug the stick in and start
    Rufus: *Device* = the stick, *Boot selection* → **SELECT** → the Ubuntu `.iso`, *Partition scheme* **MBR**,
    *Target system* **BIOS or UEFI** (boots whichever way the NUC's firmware is set), **START**. Choose
