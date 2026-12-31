@@ -30,6 +30,9 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **Touch calibration** wizard on first start (four targets, keep-or-revert safety timer), re-runnable from
   Settings; the result is written to a udev rule so it survives reboots.
 * Presets that need a download show as "not downloaded" with the command to fetch them, instead of failing.
+* **The SoundJam Library**: four folders on the device (`\\soundjam\SoundJam` from Windows, or a USB stick) -
+  drop a sample library, a plugin or NAM captures in and the presets appear by themselves.
+* **Settings → Update** pulls the newest version from GitHub, reinstalls and restarts; or `git push nuc main` from the PC.
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
 * Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
@@ -62,23 +65,128 @@ If touches are mirrored or rotated, uncomment one line in
 `/etc/udev/rules.d/99-soundjam-touch.rules`. If the panel shows no picture at boot
 (bad EDID), re-run `sudo ./setup.sh --skip-apt --video-mode 800x480@60`.
 
-## Install (Debian 12 / Ubuntu Server 22.04+)
+## Install on the NUC, step by step
+
+Target: **Ubuntu Server 24.04 LTS** on the Intel NUC (Debian 12 has no Carla package; Ubuntu ships Carla 2.5.8 with
+VST3 and PipeWire 1.0). The install wipes whatever is on the NUC now (PrimeOS, Windows, anything). You need: a monitor
+or the XIITA panel on HDMI, a USB keyboard, an Ethernet cable to your router (Wi-Fi works too), a USB stick of 4 GB or
+more for the installer, and either a second stick or the network for your sound libraries.
+
+### 1. Make the installer stick (on Windows)
+1. Download **Ubuntu Server 24.04 LTS** from <https://ubuntu.com/download/server> (one `.iso` file, about 3 GB).
+2. Download **Rufus** from <https://rufus.ie> (the portable `.exe`, nothing to install). Plug the stick in and start
+   Rufus: *Device* = the stick, *Boot selection* → **SELECT** → the Ubuntu `.iso`, *Partition scheme* **MBR**,
+   *Target system* **BIOS or UEFI** (boots whichever way the NUC's firmware is set), **START**. Choose
+   "Write in ISO Image mode" if asked. Wait for READY, then eject the stick.
+
+### 2. Install Ubuntu (about 10 minutes; keyboard only: arrows, Tab, Enter, Space ticks a box)
+1. NUC off. Plug in the stick, the keyboard, the monitor and the Ethernet cable. Power on and tap **F10** until the
+   boot menu appears; pick the USB stick (the entry starting with "UEFI:" if there are two). No menu? **F2** → *Boot*
+   → enable *UEFI Boot* and *Boot USB Devices First*, save (F10), retry.
+2. *Try or Install Ubuntu Server* → language **English** → keyboard **English (US)** → *Type of installation*:
+   **Ubuntu Server** (not "minimized") → Done.
+3. *Network*: Ethernet already shows an address, Done. Wi-Fi instead: choose the `wl…` device → *Edit Wifi* → pick the
+   network, type its password, Done.
+4. *Proxy*: leave empty. *Mirror*: leave it. *Storage*: **Use an entire disk**, Done, then **Continue** on the
+   "destructive action" warning (this is the step that erases PrimeOS).
+5. *Profile*: Your name `Luke` · Your server's name **`soundjam`** · username **`luke`** · a password you will remember.
+   (Everything below assumes `luke` and `soundjam`; other names work, substitute them.)
+6. *Ubuntu Pro*: Skip for now. *SSH*: tick **Install OpenSSH server**, leave "Import SSH identity" on No.
+   *Featured snaps*: tick nothing, Done.
+7. Wait for "Install complete!", choose **Reboot Now**, pull the stick out when asked, press Enter.
+8. Handy for an appliance: F2 at power-on → *Power* → *After Power Failure* → **Power On**, so the NUC starts
+   whenever it gets power.
+
+### 3. Install SoundJam (20-30 minutes, mostly waiting)
+Log in at `soundjam login:` with `luke` and your password, then type these lines one at a time (Enter after each;
+`sudo` asks for the same password once):
 
 ```bash
-sudo apt install git
-git clone <this repo> SoundJam && cd SoundJam
-sudo ./setup.sh                      # add --x11 for Openbox instead of Cage
+sudo apt update && sudo apt install -y git
+git clone https://github.com/LukeVoelker/Titan-50-Midi-VST-Sound-Upgrade.git SoundJam
+cd SoundJam
+sudo ./setup.sh
 sudo reboot
 ```
 
-`setup.sh` installs PipeWire (+JACK shim, WirePlumber), the engines, Carla and the LV2
-plugin collections, PySide6, Cage, real-time limits, the CPU governor service, earlyoom,
-kernel tuning (`threadirqs`, USB autosuspend off, quiet 1-second boot), generates the
-effect/guitar chains from the installed plugins, and enables `soundjam-kiosk.service`.
-Everything is idempotent; re-run it after a `git pull` (or use `soundjam update`).
+* `git clone` asking for a GitHub username means the repository is private: make it public (GitHub → the
+  repository → *Settings* → *General* → *Danger Zone* → *Change visibility*), or use the deploy key under *Updating*.
+* `setup.sh` installs the packages, **builds the sfizz sampler from source** (3-10 minutes; neither Ubuntu nor
+  Debian packages it), creates the SoundJam Library folder and its network share, enables SSH and prints a summary
+  with the addresses. Running it again is always safe.
+* If the library stick from step 4 is plugged in while `setup.sh` runs, its folders are copied in right away.
 
-Out of the box, **GM Studio Kit** and all **Keys** presets work with no downloads
-(FluidR3 GM soundfont). Free sample libraries:
+After the reboot connect the XIITA panel (HDMI + USB) and the Titan 50. SoundJam comes up on the panel with the
+touch calibration screen; *GM Studio Kit* plays with nothing else installed.
+
+### 4. Put your sounds and plugins on it
+`vendor/` in this folder on the PC already holds everything in the right shape: `Drums/`, `Keys/`, `Guitar/` (the NAM
+captures) and `Plugins/` (Omni-84, TONE3000, Decent Sampler), about 1.7 GB. Either:
+
+* **USB stick**: copy those four folders onto a stick (straight into its root, or inside a folder called `SoundJam`).
+  Plug it into the NUC and tap **Settings → Import USB stick** (or run `soundjam usb`). The copy takes a few minutes;
+  the presets appear by themselves about a minute after it finishes.
+* **From Windows Explorer**: type `\\soundjam\SoundJam` in the address bar (user `luke`, password `soundjam` unless
+  you ran setup with `--smb-password`). You see the same four folders: drag the contents of `vendor\Drums` into
+  `Drums`, and so on. Same result, no stick.
+
+Adding anything later works the same way, see *The SoundJam Library* below.
+
+### 5. Talk to it from the PC
+PowerShell on Windows: `ssh luke@soundjam.local` (same password). Useful there: `soundjam status`, `soundjam logs`,
+`soundjam hw` (what Linux sees on USB), `soundjam library --list`, `soundjam update`. If `soundjam.local` does not
+resolve, use the address shown bottom right on the Settings page.
+
+## Updating SoundJam
+
+Changes made on the PC are committed to git and pushed to GitHub. Then, on the device, either:
+
+* **Settings → Update** on the touch screen (or `soundjam update` over SSH): pulls the newest version, re-runs
+  `setup.sh`, restarts the screen. One to three minutes; the sound stops while it restarts. "Already up to date"
+  means there was nothing new. The log is `/var/log/soundjam-update.log`.
+* **Push straight from the PC** on the same network, no GitHub involved. Once:
+  `git remote add nuc ssh://luke@soundjam.local/home/luke/SoundJam`, then every time: `git push nuc main`.
+  The NUC redeploys itself in the background (the checkout accepts pushes with `receive.denyCurrentBranch=updateInstead`
+  and a `post-receive` hook, both written by setup.sh).
+
+Private GitHub repository: on the NUC run
+`ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 && cat ~/.ssh/id_ed25519.pub`, add the printed line under GitHub →
+repository → *Settings* → *Deploy keys*, then
+`git -C ~/SoundJam remote set-url origin git@github.com:LukeVoelker/Titan-50-Midi-VST-Sound-Upgrade.git`.
+Update works as above from then on.
+
+## The SoundJam Library: drop a folder in, get a preset
+
+`~/soundjam-library` on the device (shared as `\\soundjam\SoundJam`) holds four folders. The running app watches them
+(`app/library.py`; setup and `soundjam library` sweep them too): whatever appears is imported about a minute after the
+copy finishes, a message on the screen says what was added, and deleting a folder removes its presets again.
+
+| folder | drop in | you get |
+|---|---|---|
+| `Drums/` | one folder (or `.zip`) per kit: Kontakt / Logic / Pianobook / plain WAV folders | a GM-mapped SFZ drum kit (kick 36, snare 38, hats with pedal choke…) played by sfizz |
+| `Keys/` | one folder (or `.zip`) per instrument: pitched samples, a Decent Sampler library, an SFZ | instrument preset(s) with velocity layers, round robins, release samples |
+| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Plugin UI*), chain them, *Save state* |
+| `Plugins/` | a Linux plugin folder or zip (vendor `install.sh`, or bare `.vst3` / `.clap` / `.lv2` / `.so`) | installed for SoundJam; presets that need it (Omni-84, TONE3000, Decent Sampler) light up |
+
+Zips are unpacked first. Loose files in `Drums/` or `Keys/` are ignored (put them in a folder). Mac/Windows junk
+(`__MACOSX`, `.DS_Store`, `Thumbs.db`) is skipped. `soundjam library --list` shows what was imported,
+`soundjam library --force` imports everything again after you edited a library by hand.
+
+Behind it, `scripts/import-library.py` (also usable by hand: `soundjam import <folder>`) reads the instrument from the
+WAV names, so Kontakt-only and Logic-only libraries play without Kontakt or Logic:
+
+| library layout | what it becomes |
+|---|---|
+| `.dspreset` (Decent Sampler) | converted with `ds2sfz` |
+| `.sfz` | used as is |
+| drum kit: `Kick f RR1.wav`, `CassetteDrums_Snare_L3_RR2.wav`, `Overhead Mic/Hat (OH)/RR2/Hat mf RR2.wav` | GM-mapped kit (kick 36, snare 38, cross-stick 37, hats 42/44/46 with pedal choke, toms 50-41, crashes 49/57, ride 51/53/59, splash 55); dynamics become velocity layers, RR alternate, mic folders are layered, hi-hat openness levels follow the pedal CC4 |
+| pitched: `Steinway_C#4_Dyn2_RR1.wav`, `A#2-mf.wav`, `TB_Op1_Antartide_C3_FRK.wav` | multisample with velocity layers / round robins; `*Release*` files become release samples; several instruments in one folder are split (Arctic Pad: Digitone Fjord / Op1 Antartide); names with pad/drone/texture loop |
+| anything else | one sample per key from C2 |
+
+Duplicate sample folders (`__Samples NO NR`) and duplicate library copies are skipped.
+
+### Free kits from the internet
+Out of the box **GM Studio Kit** and all GM **Keys** presets work (FluidR3 soundfont). Bigger free libraries:
 
 ```bash
 soundjam kits --drums        # Salamander Drumkit (SFZ, 350 MB)
@@ -88,12 +196,8 @@ soundjam kits --rhodes       # jRhodes3c (SFZ, 200 MB)
 soundjam kits --mellotron    # Plogue sforzatron Mellotron tapes (SFZ+FLAC, 140 MB)
 ```
 
-Any folder of samples becomes an instrument: `soundjam sfz ~/instruments/my-omnichord` reads the
-pitch from file names (C3.wav, F#4.flac, rr1/rr2 round robins, pp/mf/ff layers) and writes an SFZ;
-`soundjam ds2sfz <folder>` converts Decent Sampler / Pianobook libraries.
-
-More SFZ instruments: <https://sfzinstruments.github.io> (clone into `~/instruments`,
-add a preset with `"engine": "sfizz"`). More DrumGizmo kits: <https://drumgizmo.org/wiki/doku.php?id=kits>.
+More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `Keys/`). More DrumGizmo kits:
+<https://drumgizmo.org/wiki/doku.php?id=kits>.
 
 ## Using it
 
@@ -156,9 +260,9 @@ real Suzuki Omnichord OM-84, sampled: 84 chords, SonicStrings strum plate, keybo
 rhythm box, with its "Space" spring/tape convolution. It ships as a native Linux VST3 plus a 135 MB
 sample pack and a per-user `install.sh`. SoundJam runs it headless through Carla:
 
-1. Copy the downloaded `Omni-84-2.2.0/` folder (or zip) into `vendor/` of the source tree before
-   `setup.sh` (it is installed automatically), or later: `soundjam kits --omni84 [/path/to/folder]`
-   (also searches `~/Downloads`, `/media/*`, `/mnt/*`). See `vendor/README.md`.
+1. Drop the downloaded `Omni-84-2.2.0/` folder (or zip) into the Library's `Plugins/` folder (it is installed
+   automatically), or into `vendor/Plugins/` of the source tree before `setup.sh`; by hand:
+   `soundjam kits --omni84 [/path/to/folder]` (also searches `~/Downloads`, `/media/*`, `/mnt/*`). See `vendor/README.md`.
 2. Presets appear in **Keys**: *Omni-84 Chords*, *Chords (Looped)*, *SonicStrings*, *AutoStrum*,
    *Keyboard*, *Bass*; and in **Drums**: *Omni-84 Rhythm Box* (Titan pads mapped to its kick / snare /
    hi-hat / clave keys).
@@ -184,45 +288,22 @@ If a preset ever comes up silent: Settings → *Show plugin UI* (X11 session) le
 the plugin's window, *Save plugin state* keeps it, *Reset plugin state* goes back to the generated one.
 Everything else (echo/reverb master FX, chord display, list view) works as with any other keys sound.
 
-### Your own sample libraries: `soundjam import`
-
-Pianobook, Kontakt-only and Logic (EXS24) libraries are just folders of WAV files with the
-instrument encoded in the names. `soundjam import <folder>` turns a whole folder of them into
-presets without Kontakt or Logic:
-
-```
-soundjam import "/mnt/usb/Audio Plugins"      # copies into ~/drumkits + ~/instruments, writes SFZ, adds presets
-scripts/import-library.py DIR --list          # dry run
-scripts/import-library.py DIR --out /tmp/x --no-kits   # SFZ only, samples stay put
-```
-
-| library layout | what it becomes |
-|---|---|
-| `.dspreset` (Decent Sampler) | converted with `ds2sfz` |
-| `.sfz` | used as is |
-| drum kit: `Kick f RR1.wav`, `CassetteDrums_Snare_L3_RR2.wav`, `Overhead Mic/Hat (OH)/RR2/Hat mf RR2.wav` | GM-mapped kit (kick 36, snare 38, cross-stick 37, hats 42/44/46 with pedal choke, toms 50-41, crashes 49/57, ride 51/53/59, splash 55); dynamics become velocity layers, RR alternate, mic folders are layered, hi-hat openness levels follow the pedal CC4 |
-| pitched: `Steinway_C#4_Dyn2_RR1.wav`, `A#2-mf.wav`, `TB_Op1_Antartide_C3_FRK.wav` | multisample with velocity layers / round robins; `*Release*` files become release samples; several instruments in one folder are split (Arctic Pad: Digitone Fjord / Op1 Antartide); names with pad/drone/texture loop |
-| anything else | one sample per key from C2 |
-
-Duplicate sample folders (`__Samples NO NR`) and duplicate library copies are skipped. On the NUC
-put the folders into `vendor/libraries/` before `setup.sh`, or plug in the USB stick and run
-`soundjam import`. Presets that are listed but not imported yet show "↓ not downloaded: soundjam
-import ...".
-
 ### Guitar: TONE3000 NAM amps, and Decent Sampler
 
-**TONE3000** (free, <https://www.tone3000.com>) is a Neural Amp Modeler player with thousands of
-captured amps and nine factory rigs; its Linux build installs through `vendor/` (`soundjam kits
---tone3000`). The guitar preset *TONE3000 NAM Rig* runs it as an LV2 plugin fed from the guitar
-interface, with the master echo/reverb after it. First time: Settings → *Show plugin UI*, pick a rig,
-*Save plugin state*; from then on it loads that rig headless. (Its rig files are JUCE binary
-`.t3kpreset` blobs; once one saved state exists on the NUC the other factory rigs can be generated
-as presets from it.)
+**TONE3000** (free, <https://www.tone3000.com>) is a Neural Amp Modeler player: its Linux build installs through the
+Library's `Plugins/` folder (`soundjam kits --tone3000` by hand). Inside it you **chain blocks**: pedal captures →
+amp head → cabinet IR, each with its own EQ, plus a stereo split (the factory rigs *Dual Orange Merge*, *Stereo
+Crunch Verb* are such chains). Your own `.nam` captures and IR `.wav` files live in the Library's `Guitar/` folder;
+open them from the plugin window. The guitar preset *TONE3000 NAM Rig* runs it as an LV2 plugin fed from the guitar
+interface, with the master echo/reverb after it. First time: Settings → *Plugin UI*, build or pick a rig, *Save state*;
+from then on it loads that rig headless. Its presets are JUCE value-tree blobs (`T3KH` header, `ChainSnapshot` →
+`ChainBlock` type nam/ir with the model embedded); once one saved plugin state exists on the NUC, presets per pedal
+or rig can be generated from the `.nam` files in `Guitar/`.
 
-**Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library and the Decent
-Sampler edition of Omni-84) installs the same way (`soundjam kits --decentsampler`). The keys preset
-*Decent Sampler* needs its window once to open a library (*Show plugin UI*, then *Save plugin
-state*). For headless use prefer `soundjam import`, which converts `.dspreset` libraries to SFZ.
+**Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library) installs the same way
+(`soundjam kits --decentsampler`). The keys preset *Decent Sampler* needs its window once to open a library
+(*Plugin UI*, then *Save state*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
+converted to SFZ and play on sfizz.
 
 ### Chains (effects + guitar rigs)
 
@@ -257,9 +338,10 @@ go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d
 | `app/calibration.py` | touch calibration math + wizard (libinput matrix via the `soundjam-touchcal` root helper) |
 | `app/theory.py` | note names and chord recognition |
 | `app/config.py` | settings + kits.json loading, chain lookup |
-| `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files |
+| `app/library.py` | the SoundJam Library: watches Drums/Keys/Guitar/Plugins, imports / installs / removes, CLI `soundjam library` |
+| `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files, root helpers `soundjam-touchcal`, `soundjam-update`, `soundjam-usb` (sudo without password for the kiosk user) |
 | `systemd/` | `soundjam-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
-| `config/` | PipeWire/WirePlumber drop-ins, limits, sysctl, udev touch template, earlyoom, polkit |
+| `config/` | PipeWire/WirePlumber drop-ins, limits, sysctl, udev touch template, earlyoom, polkit, Samba share |
 | `scripts/` | `make-chains.py`, `get-kits.sh`, `hw-check.sh`, `run-tests.sh`, `soundjam` helper |
 | `tests/` | unit tests, performance checks and an end-to-end simulation (`tests/sim/`: fake `pw-dump`/`pw-link`/`wpctl` + fake engines) |
 
@@ -277,3 +359,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | plugin UI pops over the kiosk | only happens with Settings → Show plugin UI; restart the preset to hide it |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
 | want a shell | Ctrl+Alt+F2 (keyboard) or SSH; `soundjam logs` |
+| Update says it failed | no network, or a private GitHub repository without a deploy key: `cat /var/log/soundjam-update.log`; `git push nuc main` from the PC works offline from GitHub |
+| a folder dropped into the Library does nothing | wait a minute after the copy finished (half-copied folders are left alone); `soundjam library --list` shows its state; loose files are ignored, it must be a folder or zip |
+| `\\soundjam\SoundJam` not found from Windows | try `\\soundjam.local\SoundJam` or the IP from Settings; user is `luke`, password `soundjam` (change: `sudo smbpasswd luke`) |
+| SFZ presets say "not installed" | the sfizz build failed during setup: `sudo ./setup.sh --skip-apt` builds it again (log in `/var/cache/soundjam/`) |

@@ -1,7 +1,8 @@
 {
   "_doc": [
     "SoundJam kit list. Copied to ~/.config/soundjam/kits.json on first run - edit THAT copy,",
-    "then tap Settings -> 'Reload kits.json' (or restart) to pick up changes.",
+    "then tap Settings -> 'Reload' (or restart) to pick up changes. Folders dropped into the SoundJam Library",
+    "(~/soundjam-library/Drums|Keys|Guitar|Plugins, shared as \\\\<host>\\SoundJam) are added here automatically (app/library.py).",
     "Two libraries: \"kits\" (Drums mode) and \"keys\" (Keys mode). Add \"type\": \"keys\" to a kit entry to move it.",
     "",
     "Fields per kit:",
@@ -341,8 +342,8 @@
       "plugin_format": "vst3",
       "path": "~/.vst3/DecentSampler.vst3",
       "extra_args": [],
-      "hint": "soundjam kits --decentsampler  (Decent_Sampler-*-Linux-Static folder in vendor/ or ~/Downloads)",
-      "note": "first time: Settings -> Show plugin UI, open a library, then Save plugin state",
+      "hint": "soundjam kits --decentsampler  (Decent_Sampler-*-Linux-Static folder in the Library's Plugins folder, vendor/Plugins or ~/Downloads)",
+      "note": "first time: Settings -> Plugin UI, open a library (Pianobook .dspreset libraries dropped into Library/Keys play on sfizz without this), then Save state",
       "midi_map": {
         "force_channel": 1
       }
@@ -773,8 +774,8 @@
       "requires": "~/.lv2/TONE3000.lv2",
       "audio_in": "guitar",
       "extra_args": [],
-      "hint": "soundjam kits --tone3000  (TONE3000-*-linux-x64 folder in vendor/ or ~/Downloads)",
-      "note": "first time: Settings -> Show plugin UI, pick a factory rig (Marshall, Dumble, Matchless...), then Save plugin state"
+      "hint": "soundjam kits --tone3000  (TONE3000-*-linux-x64 folder in the Library's Plugins folder, vendor/Plugins or ~/Downloads)",
+      "note": "first time: Settings -> Plugin UI, pick a factory rig (Marshall, Dumble, Matchless...) or chain your own captures from Library/Guitar (pedal -> head -> cabinet IR), then Save state"
     },
     {
       "name": "Your own chain",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  SoundJam installer - Debian 12 (bookworm) / Ubuntu Server 22.04-24.04, x86_64
+#  SoundJam installer - Ubuntu Server 24.04 (recommended; Carla 2.5.8 + PipeWire 1.0) / 22.04 / Debian 12, x86_64
 #
 #  Turns a minimal install into a boot-to-UI drum / keys / guitar brain:
 #    * PipeWire (+ JACK shim, WirePlumber) tuned for 48 kHz / 128 samples
@@ -17,6 +17,9 @@
 #    --no-kernel-tune   leave GRUB alone (no threadirqs / USB autosuspend off / quiet boot)
 #    --no-splash        skip the Plymouth boot splash (SoundJam logo + loading bar)
 #    --skip-apt         do not run apt (re-run config steps only)
+#    --smb-password PW  password of the network share \\<host>\SoundJam (default "soundjam"; env SOUNDJAM_SMB_PASSWORD)
+#    --no-share         do not install Samba (no \\<host>\SoundJam folder on the network)
+#    --library DIR      where the SoundJam Library lives (default ~/soundjam-library of the SoundJam user)
 #  Re-running is safe: every step is idempotent.
 # =============================================================================
 set -euo pipefail
@@ -30,6 +33,10 @@ VIDEO_MODE=""
 KERNEL_TUNE=1
 SKIP_APT=0
 SPLASH=1
+SMB_PASSWORD="${SOUNDJAM_SMB_PASSWORD:-soundjam}"
+WITH_SHARE=1
+LIBRARY_DIR_OPT="${LIBRARY_DIR:-}"
+SFIZZ_VERSION="${SFIZZ_VERSION:-1.2.3}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,7 +48,10 @@ while [ $# -gt 0 ]; do
         --no-kernel-tune) KERNEL_TUNE=0; shift ;;
         --no-splash) SPLASH=0; shift ;;
         --skip-apt) SKIP_APT=1; shift ;;
-        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+        --smb-password) SMB_PASSWORD="$2"; shift 2 ;;
+        --no-share) WITH_SHARE=0; shift ;;
+        --library) LIBRARY_DIR_OPT="$2"; shift 2 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -85,9 +95,12 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools"
+          usbutils libinput-tools openssh-server avahi-daemon"
+    # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
+    BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
+    SHARE_PKGS="samba wsdd"
     PIPEWIRE="pipewire pipewire-bin pipewire-audio pipewire-alsa pipewire-pulse pipewire-jack wireplumber"
-    ENGINES="sfizz drumgizmo fluidsynth fluid-soundfont-gm"
+    ENGINES="drumgizmo fluidsynth fluid-soundfont-gm"
     PYQT="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
     # JUCE plugins (Omni-84, TONE3000, Decent Sampler) dlopen these even headless; both the Debian 12 and the
     # Ubuntu 24.04 (t64) names are listed, filter_pkgs keeps the ones this release has
@@ -105,7 +118,9 @@ if [ "$SKIP_APT" -eq 0 ]; then
     BASE="$BASE ffmpeg"     # converts a startup song in m4a/aac to flac for pw-play
 
     # shellcheck disable=SC2086
-    PKGS="$(filter_pkgs $BASE $PIPEWIRE $ENGINES $PYQT $KIOSK $POLKIT)"
+    PKGS="$(filter_pkgs $BASE $PIPEWIRE $ENGINES $PYQT $KIOSK $POLKIT $BUILD)"
+    # shellcheck disable=SC2086
+    [ "$WITH_SHARE" -eq 1 ] && PKGS="$PKGS $(filter_pkgs $SHARE_PKGS)"
     if [ "$WITH_CARLA" -eq 1 ]; then
         # shellcheck disable=SC2086
         PKGS="$PKGS $(filter_pkgs $CARLA $PLUGINS)"
@@ -116,6 +131,38 @@ if [ "$SKIP_APT" -eq 0 ]; then
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
     apt-get install -y pipewire-jack >/dev/null 2>&1 || true
 fi
+
+# ----------------------------------------------------------------------------- sfizz (built from source)
+install_sfizz() {
+    local stamp=/usr/local/share/soundjam/sfizz.version cache=/var/cache/soundjam src build jobs mem_kb
+    if command -v sfizz_jack >/dev/null 2>&1 && [ "$(cat "$stamp" 2>/dev/null)" = "$SFIZZ_VERSION" ]; then
+        log "sfizz_jack $SFIZZ_VERSION already installed"; return 0
+    fi
+    log "building sfizz $SFIZZ_VERSION (SFZ sampler; not in the Debian/Ubuntu archives; 3-10 minutes)"
+    mkdir -p "$cache"
+    local tgz="$cache/sfizz-$SFIZZ_VERSION.tar.gz"
+    [ -s "$tgz" ] || curl -L --fail --retry 3 -o "$tgz" \
+        "https://github.com/sfztools/sfizz/releases/download/$SFIZZ_VERSION/sfizz-$SFIZZ_VERSION.tar.gz" \
+        || { rm -f "$tgz"; warn "sfizz download failed (offline?) - SFZ presets will show as not installed; re-run setup.sh later"; return 1; }
+    src="$cache/sfizz-src"; rm -rf "$src"; mkdir -p "$src"
+    tar -xzf "$tgz" -C "$src" --strip-components=1 || { warn "sfizz archive unreadable"; rm -f "$tgz"; return 1; }
+    build="$src/build"; mkdir -p "$build"
+    jobs="$(nproc)"; mem_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo)"
+    [ "${mem_kb:-0}" -lt 6000000 ] && [ "$jobs" -gt 2 ] && jobs=2      # 4 GB box: two compilers at a time
+    if (cd "$build" && cmake .. -DCMAKE_BUILD_TYPE=Release -DSFIZZ_JACK=ON -DSFIZZ_RENDER=OFF -DSFIZZ_SHARED=OFF \
+            -DSFIZZ_TESTS=OFF -DSFIZZ_BENCHMARKS=OFF -DSFIZZ_DEMOS=OFF -DSFIZZ_DEVTOOLS=OFF -DSFIZZ_USE_SNDFILE=OFF \
+            >"$cache/sfizz-cmake.log" 2>&1 \
+        && cmake --build . --target sfizz_jack -j "$jobs" >"$cache/sfizz-build.log" 2>&1); then
+        install -m 755 "$build/clients/sfizz_jack" /usr/local/bin/sfizz_jack
+        mkdir -p /usr/local/share/soundjam && echo "$SFIZZ_VERSION" > "$stamp"
+        rm -rf "$src"
+        log "sfizz_jack $SFIZZ_VERSION installed"
+    else
+        warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log"
+        return 1
+    fi
+}
+install_sfizz || true
 
 # ----------------------------------------------------------------------------- app files
 log "installing SoundJam to $INSTALL_DIR"
@@ -130,10 +177,16 @@ chmod +x "$INSTALL_DIR"/kiosk/soundjam-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$I
 chown -R "$SOUNDJAM_USER:$SOUNDJAM_USER" "$INSTALL_DIR"
 ln -sf "$INSTALL_DIR/kiosk/soundjam-kiosk" /usr/local/bin/soundjam-kiosk
 ln -sf "$INSTALL_DIR/scripts/soundjam" /usr/local/bin/soundjam
-# touch calibration: the UI calls this root helper through sudo (no password) to write the udev matrix
+# root helpers the touch UI calls through sudo without a password: touch calibration (udev matrix),
+# Settings -> Update (git pull + this script + restart), Settings -> Import USB stick
 install -m 755 "$SRC_DIR/kiosk/soundjam-touchcal" /usr/local/bin/soundjam-touchcal
-printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal\n' "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam-touchcal
-chmod 440 /etc/sudoers.d/soundjam-touchcal
+install -m 755 "$SRC_DIR/kiosk/soundjam-update" /usr/local/bin/soundjam-update
+install -m 755 "$SRC_DIR/kiosk/soundjam-usb" /usr/local/bin/soundjam-usb
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb\n' \
+    "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam
+chmod 440 /etc/sudoers.d/soundjam
+rm -f /etc/sudoers.d/soundjam-touchcal
+PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/venv/bin/python3"
 
 # PySide6: apt first, pip venv as fallback
 if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; then
@@ -145,6 +198,7 @@ if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psut
     sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
     sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
 fi
+PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/venv/bin/python3"
 
 # ----------------------------------------------------------------------------- PipeWire JACK shim
 log "enabling the PipeWire JACK library system-wide"
@@ -229,22 +283,27 @@ fi
 [ -f "$HOME_DIR/.config/soundjam/kits.json" ] || install -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" -m 644 \
         "$SRC_DIR/app/kits.json" "$HOME_DIR/.config/soundjam/kits.json"
 
-# ----------------------------------------------------------------------------- vendor plugins
-# Anything dropped into vendor/<Name>/ with the vendor's own per-user install.sh (e.g. the
-# Omni-84 Omnichord plugin, see vendor/README.md) is installed for the SoundJam user.
-for v in "$SRC_DIR"/vendor/*/; do
-    [ -d "$v" ] || continue
-    case "$(basename "$v")" in libraries|README*) continue ;; esac
-    log "installing vendor plugin $(basename "$v")"
-    as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/get-kits.sh" --vendor "${v%/}" \
-        || warn "vendor install failed for $v (re-run: soundjam kits --vendor <folder>)"
+# ----------------------------------------------------------------------------- the SoundJam Library
+# One folder with Drums / Keys / Guitar / Plugins. The app watches it (app/library.py): a folder dropped in
+# becomes a preset, a plugin folder gets installed. Seeded from vendor/ of the source tree and from a USB stick.
+LIBRARY_DIR="${LIBRARY_DIR_OPT:-$HOME_DIR/soundjam-library}"
+log "SoundJam Library: $LIBRARY_DIR  (Drums / Keys / Guitar / Plugins)"
+as_user mkdir -p "$LIBRARY_DIR/Drums" "$LIBRARY_DIR/Keys" "$LIBRARY_DIR/Guitar" "$LIBRARY_DIR/Plugins"
+SEED="rsync -rlt --no-perms --chown=$SOUNDJAM_USER:$SOUNDJAM_USER --exclude=.* --exclude=__MACOSX --exclude=Thumbs.db"
+for k in Drums Keys Guitar Plugins; do
+    [ -d "$SRC_DIR/vendor/$k" ] && $SEED "$SRC_DIR/vendor/$k/" "$LIBRARY_DIR/$k/"
 done
-# Sample libraries (Pianobook / Kontakt / Logic folders) in vendor/libraries/ become SFZ presets
-if [ -d "$SRC_DIR/vendor/libraries" ] && [ -n "$(ls -A "$SRC_DIR/vendor/libraries" 2>/dev/null)" ]; then
-    log "importing sample libraries from vendor/libraries"
-    as_user "$PYBIN" "$INSTALL_DIR/scripts/import-library.py" "$SRC_DIR/vendor/libraries" \
-        --kits "$HOME_DIR/.config/soundjam/kits.json" || warn "library import had errors (re-run: soundjam import <folder>)"
-fi
+for v in "$SRC_DIR"/vendor/*/; do          # older layout: vendor/<Plugin>/ and vendor/libraries/<Library>/
+    [ -d "$v" ] || continue
+    case "$(basename "$v")" in Drums|Keys|Guitar|Plugins|libraries|README*) continue ;; esac
+    $SEED "$v" "$LIBRARY_DIR/Plugins/$(basename "$v")/"
+done
+[ -d "$SRC_DIR/vendor/libraries" ] && $SEED "$SRC_DIR/vendor/libraries/" "$LIBRARY_DIR/Keys/"
+# a USB stick with Drums/Keys/Guitar/Plugins folders plugged in right now is copied in as well
+env SOUNDJAM_LIBRARY_DIR="$LIBRARY_DIR" SUDO_USER="$SOUNDJAM_USER" bash "$SRC_DIR/kiosk/soundjam-usb" --quiet || true
+# install the plugins, build presets for the sample libraries (the running app keeps doing this)
+as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" SOUNDJAM_LIBRARY_DIR="$LIBRARY_DIR" \
+    "$PYBIN" "$INSTALL_DIR/app/library.py" --wait 1 || warn "library import had errors (re-run: soundjam library)"
 # user services start at boot even before the kiosk session is up
 loginctl enable-linger "$SOUNDJAM_USER" >/dev/null 2>&1 || true
 if [ -d "/run/user/$USER_UID" ]; then
@@ -278,6 +337,8 @@ fi
 sed -i -E "s/^BACKEND=.*/BACKEND=$BACKEND/; s|^APP_DIR=.*|APP_DIR=$INSTALL_DIR|" /etc/soundjam/kiosk.conf
 grep -q '^SRC_DIR=' /etc/soundjam/kiosk.conf && sed -i -E "s|^SRC_DIR=.*|SRC_DIR=$SRC_DIR|" /etc/soundjam/kiosk.conf \
     || printf '\n# source checkout used by `soundjam update`\nSRC_DIR=%s\n' "$SRC_DIR" >> /etc/soundjam/kiosk.conf
+grep -q '^LIBRARY_DIR=' /etc/soundjam/kiosk.conf && sed -i -E "s|^LIBRARY_DIR=.*|LIBRARY_DIR=$LIBRARY_DIR|" /etc/soundjam/kiosk.conf \
+    || printf '\n# the SoundJam Library (Drums/Keys/Guitar/Plugins), shared as \\\\<host>\\SoundJam\nLIBRARY_DIR=%s\n' "$LIBRARY_DIR" >> /etc/soundjam/kiosk.conf
 SESSION_TYPE=wayland; [ "$BACKEND" = "openbox" ] && SESSION_TYPE=x11
 sed "s/@SOUNDJAM_USER@/$SOUNDJAM_USER/g; s/@SESSION_TYPE@/$SESSION_TYPE/g" \
     "$SRC_DIR/systemd/soundjam-kiosk.service" > /etc/systemd/system/soundjam-kiosk.service
@@ -289,6 +350,32 @@ systemctl set-default graphical.target >/dev/null 2>&1 || true
 systemctl enable soundjam-kiosk.service >/dev/null
 # plymouth/getty must not fight for tty1
 systemctl disable getty@tty1.service >/dev/null 2>&1 || true
+
+# ----------------------------------------------------------------------------- network: ssh, name, share, git push deploy
+log "ssh + $(hostname).local"
+systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
+if [ "$WITH_SHARE" -eq 1 ] && command -v smbd >/dev/null 2>&1; then
+    log "network share \\\\$(hostname)\\SoundJam -> $LIBRARY_DIR  (user $SOUNDJAM_USER)"
+    [ -f /etc/samba/smb.conf.soundjam-orig ] || cp /etc/samba/smb.conf /etc/samba/smb.conf.soundjam-orig 2>/dev/null || true
+    sed "s|@LIBRARY_DIR@|$LIBRARY_DIR|g; s/@SOUNDJAM_USER@/$SOUNDJAM_USER/g; s/@HOSTNAME@/$(hostname)/g" \
+        "$SRC_DIR/config/smb.conf" > /etc/samba/smb.conf
+    printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd -s -a "$SOUNDJAM_USER" >/dev/null 2>&1 || warn "smbpasswd failed"
+    systemctl enable --now smbd nmbd >/dev/null 2>&1 || systemctl enable --now smb nmb >/dev/null 2>&1 || true
+    systemctl enable --now wsdd >/dev/null 2>&1 || true
+fi
+if [ -d "$SRC_DIR/.git" ]; then
+    # `git push nuc main` from the PC lands here and redeploys (post-receive -> soundjam-update --no-pull)
+    OWNER="$(stat -c %U "$SRC_DIR")"
+    sudo -u "$OWNER" -H git -C "$SRC_DIR" config receive.denyCurrentBranch updateInstead 2>/dev/null || true
+    cat > "$SRC_DIR/.git/hooks/post-receive" <<'HOOKEOF'
+#!/usr/bin/env bash
+# Written by SoundJam setup.sh: after `git push nuc main` from your PC, reinstall and restart the screen.
+echo "SoundJam: deploying the pushed version in the background (log: /var/log/soundjam-update.log)"
+nohup sudo -n /usr/local/bin/soundjam-update --no-pull >/dev/null 2>&1 &
+HOOKEOF
+    chmod 755 "$SRC_DIR/.git/hooks/post-receive"; chown "$OWNER:$OWNER" "$SRC_DIR/.git/hooks/post-receive"
+fi
 
 # ----------------------------------------------------------------------------- optional kits
 if [ "$DOWNLOAD_KITS" -eq 1 ]; then
@@ -302,12 +389,15 @@ cat <<EOF
 $(printf '\033[1;32m')SoundJam installed.$(printf '\033[0m')
 
   App:        $INSTALL_DIR          (user: $SOUNDJAM_USER)
+  Library:    $LIBRARY_DIR   Drums / Keys / Guitar / Plugins - drop folders in, presets appear
+  Share:      \\\\$(hostname)\\SoundJam  (Windows Explorer; user $SOUNDJAM_USER, password: $([ "$WITH_SHARE" -eq 1 ] && echo "$SMB_PASSWORD" || echo "share disabled"))
+  SSH:        ssh $SOUNDJAM_USER@$(hostname).local   $(hostname -I 2>/dev/null | awk '{print "("$1")"}')
   Presets:    $HOME_DIR/.config/soundjam/kits.json
   Chains:     $HOME_DIR/.config/soundjam/chains/   (effects + guitar rigs, generated)
-  Kits:       $HOME_DIR/drumkits/                (scripts/get-kits.sh downloads free ones)
-  Plugins:    vendor/<Name>/install.sh            (Omni-84 etc.: soundjam kits --omni84)
   Kiosk:      systemctl status soundjam-kiosk      | journalctl -u soundjam-kiosk -f
-  Helper:     soundjam status | soundjam logs | soundjam restart | soundjam hw | soundjam test
+  Helper:     soundjam status | logs | restart | hw | test | library | usb | update
+  Update:     Settings -> Update on the screen, or  soundjam update  (git pull + reinstall + restart)
+              or from your PC:  git push nuc main   (nuc = ssh://$SOUNDJAM_USER@$(hostname).local$SRC_DIR)
 
 Next:
   1. Plug in the Titan 50 (USB) and the touch panel, then:   sudo reboot

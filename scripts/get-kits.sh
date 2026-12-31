@@ -6,6 +6,8 @@
 #   scripts/get-kits.sh --tone3000 [FOLDER]      install the TONE3000 NAM amp player (LV2/VST3/CLAP + factory rigs)
 #   scripts/get-kits.sh --decentsampler [FOLDER] install Decent Sampler (VST3/CLAP/VST2 + standalone)
 #   scripts/get-kits.sh --vendor FOLDER|ZIP     install any vendor plugin folder: runs its install.sh, or copies
+#   Plugin folders are looked for in the SoundJam Library (~/soundjam-library/Plugins), vendor/Plugins of the
+#   source tree, ~/Downloads and USB sticks. Dropping a plugin into the Library installs it automatically.
 #                                               *.vst3 / *.clap / *.lv2 / *.so / binaries to ~/.vst3 ~/.clap ~/.lv2 ~/.vst ~/.local/bin
 # Everything lands in ~/drumkits and ~/instruments (paths in kits.json use wildcards, so
 # archive folder names do not have to match exactly).
@@ -109,8 +111,10 @@ is_plugin_dir() {  # <folder>: has a vendor install.sh, or is a bare plugin fold
     return 1
 }
 find_vendor() {  # <name glob>: print the first matching folder or archive in the usual places
-    local pat="$1" base m
-    for base in "${SRC_DIR:-}/vendor" "${APP_DIR:-/opt/soundjam}/vendor" "$HOME/vendor" "$HOME/Downloads" "$HOME" \
+    local pat="$1" base m lib
+    lib="${SOUNDJAM_LIBRARY_DIR:-$( ( . /etc/soundjam/kiosk.conf 2>/dev/null; echo "${LIBRARY_DIR:-}" ) )}"
+    for base in "${lib:-$HOME/soundjam-library}/Plugins" "${SRC_DIR:-}/vendor/Plugins" "${SRC_DIR:-}/vendor" \
+                "${APP_DIR:-/opt/soundjam}/vendor" "$HOME/vendor" "$HOME/Downloads" "$HOME" \
                 /media/*/* /media/* /mnt/* /run/media/*/*; do
         [ -n "$base" ] && [ -d "$base" ] || continue
         for m in "$base"/$pat; do is_plugin_dir "$m" && { echo "$m"; return 0; }; done

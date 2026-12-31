@@ -280,7 +280,7 @@ class Failures(SimBase):
         self.assertTrue(wait_for(lambda: not pid_alive(pid), 4))
 
     def test_crash_triggers_auto_restart(self):
-        os.environ["SIM_CRASH_AFTER"] = "0.8"
+        os.environ["SIM_CRASH_AFTER"] = "2.0"      # after RUNNING even on Windows, where each sim tool is a slow python spawn
         seen = []
         self.engine.status_changed.connect(lambda st: seen.append((st.state, st.detail)))
         self.engine.start_kit(kit())
@@ -374,7 +374,8 @@ class Routing(SimBase):
 
     def test_drumgizmo_multichannel_mixdown(self):
         self.engine.start_kit(kit("DRS", engine="drumgizmo", path="DRSKit.xml"))
-        self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING), self.engine.status.detail)
+        # 16 channels = 16 pw-link calls; each one is a python spawn in the simulator (slow on Windows)
+        self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING, timeout=30), self.engine.status.detail)
         links = pwsim.describe_links(STATE)
         self.assertIn(("DrumGizmo:AmbL", "titan:playback_FL"), links)
         self.assertNotIn(("DrumGizmo:AmbL", "titan:playback_FR"), links)

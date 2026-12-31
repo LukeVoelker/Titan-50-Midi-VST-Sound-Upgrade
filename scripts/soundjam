@@ -12,7 +12,9 @@
 #   soundjam ds2sfz DIR  convert Decent Sampler (.dspreset, Pianobook) libraries to SFZ
 #   soundjam import DIR  import a folder of sample libraries (Kontakt/Logic/Pianobook folders, USB stick): SFZ + presets
 #   soundjam edit        edit the preset list (kits.json) with nano
-#   soundjam update      pull the latest source from git and reinstall
+#   soundjam library     import what is new in the SoundJam Library (~/soundjam-library, \\<host>\SoundJam); --list, --force
+#   soundjam usb         copy Drums/Keys/Guitar/Plugins folders from a USB stick into the Library
+#   soundjam update      pull the latest version from git, reinstall, restart the screen (Settings -> Update does the same)
 set -u
 APP_DIR="${APP_DIR:-/opt/soundjam}"
 [ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
@@ -28,6 +30,7 @@ case "${1:-status}" in
         as_kuser systemctl --user status pipewire wireplumber --no-pager 2>/dev/null | grep -E 'Active:|●' | sed 's/^/  /'
         echo
         echo "  settings: $(cat "$KHOME/.config/soundjam/settings.json" 2>/dev/null | tr -d '\n ' | cut -c1-200)"
+        echo "  network:  $(hostname).local  $(hostname -I 2>/dev/null)  share: \\\\$(hostname)\\SoundJam -> ${LIBRARY_DIR:-$KHOME/soundjam-library}"
         pgrep -a -f 'sfizz_jack|drumgizmo|fluidsynth|carla-bridge|carla-rack' | sed 's/^/  engine: /' || echo "  engine: none running"
         ;;
     logs)   journalctl -u soundjam-kiosk.service -f -n 100 ;;
@@ -46,8 +49,12 @@ case "${1:-status}" in
     import) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/import-library.py" "${@:2}" --kits "$KHOME/.config/soundjam/kits.json" ;;
     edit)   as_kuser "${EDITOR:-nano}" "$KHOME/.config/soundjam/kits.json" ;;
-    update) SRC="${SRC_DIR:-$APP_DIR}"
+    library) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser env SOUNDJAM_LIBRARY_DIR="${LIBRARY_DIR:-}" SRC_DIR="${SRC_DIR:-}" APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/library.py" "${@:2}" ;;
+    usb)    sudo /usr/local/bin/soundjam-usb "${@:2}" ;;
+    update) if [ -x /usr/local/bin/soundjam-update ]; then sudo /usr/local/bin/soundjam-update "${@:2}"; exit $?; fi
+            SRC="${SRC_DIR:-$APP_DIR}"
             [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/soundjam/kiosk.conf)"; exit 1; }
             (cd "$SRC" && git pull --ff-only) && (cd "$SRC" && sudo ./setup.sh --skip-apt --user "$KUSER") ;;
-    *) sed -n '2,16p' "$0" ;;
+    *) sed -n '2,19p' "$0" ;;
 esac

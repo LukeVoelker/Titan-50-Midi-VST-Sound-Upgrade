@@ -621,7 +621,8 @@ def copy_library(lib: Path, dest: Path) -> Path:
 
 
 def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path, dest_keys: Path,
-                kits_file: Path | None, hint: str, dry_run: bool, log=print) -> list[tuple[str, dict]]:
+                kits_file: Path | None, hint: str, dry_run: bool, log=print,
+                force_kind: str | None = None) -> list[tuple[str, dict]]:
     libs, plugins = find_libraries(root)
     if not libs and not plugins:
         if audio_files(root):
@@ -645,7 +646,7 @@ def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path
         kind_src = classify(lib, files)
         size_mb = sum(f.stat().st_size for f in files) / 1e6
         is_drums = kind_src == "drums" or (kind_src in ("dspreset", "sfz", "chromatic") and bool(re.search(r"drum|kit\b|perc", lib.name, re.I)))
-        kind = "drums" if is_drums else "keys"
+        kind = force_kind if force_kind in ("drums", "keys") else ("drums" if is_drums else "keys")
         slug = slugify(name)
         log(f"- {name}  [{kind_src}, {len(files)} samples, {size_mb:.0f} MB] -> {kind}")
         if dry_run:
@@ -717,6 +718,7 @@ def main() -> int:
     ap.add_argument("--kits", help="kits.json to add presets to (default: the SoundJam user config, if it exists)")
     ap.add_argument("--no-kits", action="store_true", help="do not touch kits.json")
     ap.add_argument("--list", action="store_true", help="only show what would be imported")
+    ap.add_argument("--kind", choices=("drums", "keys"), help="file everything under this library whatever the samples look like")
     args = ap.parse_args()
     root = Path(os.path.expanduser(args.folder)).resolve()
     if not root.exists():
@@ -733,7 +735,7 @@ def main() -> int:
     mode_name = "in-place" if args.in_place else ("out" if args.out else "copy")
     entries = import_root(root, mode=mode_name, out_dir=Path(os.path.expanduser(args.out)).resolve() if args.out else None,
                           dest_drums=Path(os.path.expanduser(args.dest_drums)), dest_keys=Path(os.path.expanduser(args.dest_keys)),
-                          kits_file=kits_file, hint=f"soundjam import \"{root}\"", dry_run=args.list)
+                          kits_file=kits_file, hint=f"soundjam import \"{root}\"", dry_run=args.list, force_kind=args.kind)
     if entries and kits_file is None and not args.list:
         print("\nkits.json entries (no kits.json merged; add these yourself or pass --kits):")
         for kind, e in entries:

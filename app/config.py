@@ -93,6 +93,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "kits_per_page": 4,
     "view_mode": "grid",            # "grid" | "list" preset browser
     "show_visualizer": True,
+    # ---- library -----------------------------------------------------------
+    "library_dir": "",              # "" = ~/soundjam-library (Drums/Keys/Guitar/Plugins, shared as \\<host>\SoundJam)
 }
 
 # --------------------------------------------------------------------------- #

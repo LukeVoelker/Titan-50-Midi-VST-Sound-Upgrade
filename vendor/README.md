@@ -1,28 +1,19 @@
-# vendor/ — plugins that are not in the Linux package repositories
+# vendor/ — your sounds and plugins, in the shape the device expects
 
-Drop a vendor's **Linux** plugin folder in here before running `setup.sh` (or copy it to the
-NUC later and run `soundjam kits --vendor <folder>`). Each folder must contain the vendor's
-own per-user `install.sh`; SoundJam runs it as the kiosk user, so the plugin lands in
-`~/.vst3`, `~/.local/bin` and `~/.local/share` of that user. Nothing in here is committed
-to git (only this README), and the folder is not copied to `/opt/soundjam`.
+Nothing in here is committed to git (only this README). The four folders mirror the **SoundJam Library** on the
+device (`~/soundjam-library`, shared on the network as `\\soundjam\SoundJam`): `setup.sh` copies them in on the first
+install, and the same four folders are what you drop things into later, from Windows Explorer or a USB stick.
 
-| Folder | What it is | Presets it unlocks |
+| folder | put in | becomes |
 |---|---|---|
-| `Omni-84-2.2.0/` | Dehli Musikk **Omni-84**, the sampled Suzuki Omnichord OM-84 (free / pay what you want, <https://store.dehlimusikk.no/l/omni-84>, Linux x86-64: VST3 + standalone + 135 MB sample pack) | Keys: Omni-84 Chords, Chords (Looped), SonicStrings, AutoStrum, Keyboard, Bass. Drums: Omni-84 Rhythm Box |
-| `TONE3000-v0.0.14-linux-x64/` | **TONE3000** NAM player (Neural Amp Modeler amps/cabs, free, <https://www.tone3000.com>): LV2 + VST3 + CLAP + 9 factory rigs (Marshall, Dumble, Matchless, Bogner, Orange, Mesa, Ampeg...) | Guitar: TONE3000 NAM Rig (pick the rig once in its window, Save plugin state) |
-| `Decent_Sampler-1.49.0-Linux-Static-x86_64/` | **Decent Sampler** (free, <https://www.decentsamples.com>): VST3 + CLAP + VST2 + standalone; plays Pianobook `.dspreset` libraries | Keys: Decent Sampler (open a library once in its window, Save plugin state) |
-| `libraries/<Name>/` | **your sample libraries**: Pianobook / Kontakt / Logic folders with WAVs (the whole "Audio Plugins" folder works). `setup.sh` runs `soundjam import` on it | one preset per library (SFZ built from the file names, played by sfizz) |
+| `Drums/<Kit>/` | a drum sample library: Kontakt / Logic / Pianobook / plain WAV folders (DK Cassette Drums, Lorenzo's Drums V1) | a GM-mapped SFZ kit preset (sfizz) |
+| `Keys/<Instrument>/` | pitched libraries, `.dspreset`, `.sfz` (Steinway Grand, Matt's Fender Rhodes, Arctic Pad, Spooky Organ) | instrument preset(s) |
+| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and IR `.wav` files | loadable inside TONE3000 (Settings → Plugin UI) |
+| `Plugins/<Vendor>/` | Linux plugin folders or zips: `Omni-84-2.2.0/` (install.sh + samples + VST3), `TONE3000-v0.0.14-linux-x64/` (install.sh, LV2/VST3/CLAP, factory rigs), `Decent_Sampler-1.49.0-Linux-Static-x86_64/` (bare VST3/CLAP/VST2) | installed for the SoundJam user; the presets that need them light up |
 
-Expected layout (exactly what the vendor's zip contains):
+Plugins with an `install.sh` are installed by running it (per user, no root); bare folders are installed by copying
+each format to `~/.vst3`, `~/.clap`, `~/.lv2`, `~/.vst`. `soundjam kits --omni84 / --tone3000 / --decentsampler /
+--vendor <folder>` do the same by hand and also look in `~/Downloads`, `/media/*`, `/mnt/*`.
 
-```
-vendor/Omni-84-2.2.0/
-├── install.sh
-├── samples/samples.pak(.json)
-├── standalone/Omni-84
-└── vst3/Omni-84.vst3/
-```
-
-`soundjam kits --omni84` / `--tone3000` / `--decentsampler` also look in `~/Downloads`, `~/vendor`,
-`/media/*/*` and `/mnt/*` (folder or zip), so a USB stick works too. Folders without an `install.sh`
-(Decent Sampler) are installed by copying each format to `~/.vst3`, `~/.clap`, `~/.lv2`, `~/.vst`.
+Where the plugins come from: Omni-84 <https://store.dehlimusikk.no/l/omni-84> (free / pay what you want),
+TONE3000 <https://www.tone3000.com> (free), Decent Sampler <https://www.decentsamples.com/product/decent-sampler-plugin/> (free).

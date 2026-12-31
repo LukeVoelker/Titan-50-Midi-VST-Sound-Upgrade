@@ -29,17 +29,18 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap  # noqa: E402
+from PySide6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
-    QListWidgetItem, QMainWindow, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
+    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
 import calibration  # noqa: E402
 import config  # noqa: E402
 import fxchain  # noqa: E402
+import library  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
@@ -114,6 +115,8 @@ QFrame#panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 
 QLabel#title {{ font-family: {MONO}; font-size: {p(20)}px; font-weight: bold; color: {ACCENT}; }}
 QLabel#status {{ font-size: {p(15)}px; color: {TEXT}; }}
 QLabel#stat {{ font-family: {MONO}; font-size: {p(13)}px; color: {DIM}; padding: 0 {p(4)}px; }}
+QPlainTextEdit#cmdlog {{ font-family: {MONO}; font-size: {p(12)}px; background: {BAR}; color: {TEXT};
+    border: 1px solid {BORDER}; border-radius: {p(6)}px; }}
 QLabel#heading {{ font-family: {MONO}; font-size: {p(15)}px; font-weight: bold; color: {ACCENT_LIGHT}; }}
 QLabel#banner {{ font-size: {p(14)}px; color: #ffb4a2; background: #2a1414; border: 1px solid #5a2a2a;
                 border-radius: {p(8)}px; padding: {p(5)}px {p(10)}px; }}
@@ -147,6 +150,9 @@ QPushButton[kind="toggle"]:pressed {{ background: {ACCENT}; color: {BG}; }}
 QPushButton[kind="small"] {{ min-height: {p(38)}px; padding: {p(2)}px {p(8)}px; font-size: {p(14)}px; }}
 QPushButton[kind="small"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
 QPushButton[kind="small"]:pressed {{ background: {ACCENT}; color: {BG}; }}
+QPushButton[kind="flat"] {{ min-height: {p(26)}px; max-height: {p(30)}px; padding: {p(1)}px {p(8)}px; font-size: {p(14)}px; }}
+QPushButton[kind="flat"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
+QPushButton[kind="flat"]:pressed {{ background: {ACCENT}; color: {BG}; }}
 QPushButton[kind="mode"] {{ font-family: {MONO}; min-height: {p(32)}px; max-height: {p(32)}px; padding: 0 {p(4)}px;
                            font-size: {p(13)}px; border-radius: {p(7)}px; }}
 QPushButton[kind="mode"][on="true"] {{ background: {ACCENT}; border-color: {ACCENT_LIGHT}; color: {BG}; font-weight: bold; }}
@@ -608,6 +614,77 @@ class ConfirmDialog(QDialog):
         return d.result_key
 
 
+class CommandDialog(QDialog):
+    """Runs a maintenance command (Update, Import USB stick) and shows its output, touch-sized."""
+
+    def __init__(self, parent, title: str, argv: list[str], messages: dict[int, str], on_done=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.messages = messages
+        self.on_done = on_done
+        self.exit_code: int | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(D.px(16), D.px(12), D.px(16), D.px(12))
+        lay.setSpacing(D.px(8))
+        t = QLabel(title)
+        t.setObjectName("heading")
+        lay.addWidget(t)
+        self.out = QPlainTextEdit()
+        self.out.setObjectName("cmdlog")
+        self.out.setReadOnly(True)
+        self.out.setMaximumBlockCount(500)
+        self.out.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        QScroller.grabGesture(self.out.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        lay.addWidget(self.out, 1)
+        self.status = QLabel("Working…")
+        self.status.setObjectName("status")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        self.close_btn = mk_button("Close", "big", self.accept)
+        self.close_btn.setEnabled(False)
+        lay.addWidget(self.close_btn)
+        self.setFixedSize(D.px(720), D.px(420))
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._finished)
+        self.proc.errorOccurred.connect(self._error)
+        self.proc.setProgram(argv[0])
+        self.proc.setArguments(argv[1:])
+        self.proc.start()
+
+    def _read(self) -> None:
+        text = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        if text:
+            self.out.moveCursor(QTextCursor.MoveOperation.End)
+            self.out.insertPlainText(text)
+            self.out.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _error(self, _err) -> None:
+        if self.exit_code is None and self.proc.state() == QProcess.ProcessState.NotRunning:
+            self.out.appendPlainText(f"could not run {self.proc.program()}: {self.proc.errorString()}")
+            self._finished(-1, QProcess.ExitStatus.CrashExit)
+
+    def _finished(self, code: int, status) -> None:
+        if self.exit_code is not None:
+            return
+        self._read()
+        if status == QProcess.ExitStatus.CrashExit and code == 0:
+            code = -1
+        self.exit_code = code
+        self.status.setText(self.messages.get(code) or self.messages.get(-1) or f"Finished (code {code})")
+        self.close_btn.setEnabled(True)
+        if self.on_done is not None:
+            self.on_done(code)
+
+    @staticmethod
+    def run(parent, title: str, argv: list[str], messages: dict[int, str], on_done=None) -> int | None:
+        d = CommandDialog(parent, title, argv, messages, on_done)
+        d.exec()
+        return d.exit_code
+
+
 # --------------------------------------------------------------------------- #
 # FX page: echo slot + reverb slot
 # --------------------------------------------------------------------------- #
@@ -990,15 +1067,15 @@ class SettingsPage(QWidget):
         cols = QHBoxLayout()
         cols.setSpacing(D.px(8))
         self.sink_panel, self.sink_box = self._panel("Audio output  (3.5 mm jack)")
-        cols.addWidget(self.sink_panel, 1)
+        cols.addWidget(self.sink_panel, 2)
         self.midi_panel, self.midi_box = self._panel("MIDI input")
-        cols.addWidget(self.midi_panel, 1)
+        cols.addWidget(self.midi_panel, 2)
 
         right = QFrame()
         right.setObjectName("panel")
         rl = QVBoxLayout(right)
         rl.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
-        rl.setSpacing(D.px(6))
+        rl.setSpacing(D.px(4))
         h2 = QLabel("Latency @ 48 kHz")
         h2.setObjectName("heading")
         rl.addWidget(h2)
@@ -1007,54 +1084,67 @@ class SettingsPage(QWidget):
         self.lat_btns: dict[int, ToggleButton] = {}
         for frames in config.LATENCY_CHOICES:
             ms = frames / s.get("sample_rate", 48000) * 1000
-            b = ToggleButton(f"{frames}\n{ms:.1f} ms", s["latency_frames"] == frames)
-            b.setMinimumHeight(D.px(50))
+            b = ToggleButton(f"{frames} · {ms:.1f} ms", s["latency_frames"] == frames, kind="flat")
+            b.setFixedHeight(D.px(36))
             b.clicked.connect(lambda _=False, f=frames: self._set_latency(f))
             self.lat_btns[frames] = b
             lrow.addWidget(b)
         rl.addLayout(lrow)
-        h4 = QLabel("Options")
-        h4.setObjectName("heading")
-        rl.addWidget(h4)
         orow = QHBoxLayout()
         orow.setSpacing(D.px(6))
-        self.autoload = ToggleButton("Auto-load\nlast kit", s.get("autoload_last_kit", True))
+        self.autoload = ToggleButton("Auto-load", s.get("autoload_last_kit", True), kind="flat")
         self.autoload.clicked.connect(lambda: self._flip("autoload_last_kit", self.autoload))
-        self.cursor = ToggleButton("Hide\ncursor", s.get("hide_cursor", True))
+        self.cursor = ToggleButton("No cursor", s.get("hide_cursor", True), kind="flat")
         self.cursor.clicked.connect(lambda: (self._flip("hide_cursor", self.cursor), win.apply_cursor()))
-        self.vis = ToggleButton("Visual\npanel", s.get("show_visualizer", True))
+        self.vis = ToggleButton("Visualiser", s.get("show_visualizer", True), kind="flat")
         self.vis.clicked.connect(lambda: (self._flip("show_visualizer", self.vis), win.apply_visualizer()))
         for b in (self.autoload, self.cursor, self.vis):
-            b.setMinimumHeight(D.px(50))
+            b.setFixedHeight(D.px(36))
             orow.addWidget(b)
         rl.addLayout(orow)
+        def flat(text: str, slot) -> QPushButton:       # one-line action buttons: 36 px keeps six rows on 480 px
+            b = mk_button(text, "flat", slot)
+            b.setFixedHeight(D.px(36))
+            return b
         trow = QHBoxLayout()
         trow.setSpacing(D.px(6))
-        trow.addWidget(mk_button("Calibrate touch", "small", lambda: win.start_calibration(first_run=False)))
-        trow.addWidget(mk_button("Reset touch", "small", win.reset_calibration))
+        trow.addWidget(flat("Calibrate touch", lambda: win.start_calibration(first_run=False)))
+        trow.addWidget(flat("Reset touch", win.reset_calibration))
         rl.addLayout(trow)
+        self.lib_lbl = QLabel("")
+        self.lib_lbl.setObjectName("stat")
+        self.lib_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        rl.addWidget(self.lib_lbl)
+        lib_row = QHBoxLayout()
+        lib_row.setSpacing(D.px(6))
+        lib_row.addWidget(flat("Rescan library", win.rescan_library))
+        lib_row.addWidget(flat("Import USB stick", win.import_usb))
+        rl.addLayout(lib_row)
         rl.addStretch(1)
-        self.carla_save = mk_button("Save plugin state", "small", self._save_plugin)
-        self.carla_reset = mk_button("Reset plugin state", "small", self._reset_plugin)
-        self.carla_ui = mk_button("Show plugin UI", "small", self._show_plugin_ui)
+        self.carla_save = flat("Save state", self._save_plugin)
+        self.carla_reset = flat("Reset state", self._reset_plugin)
+        self.carla_ui = flat("Plugin UI", self._show_plugin_ui)
         for b in (self.carla_save, self.carla_reset, self.carla_ui):
             b.setVisible(False)
         crow = QHBoxLayout()
         crow.setSpacing(D.px(6))
         crow.addWidget(self.carla_save)
         crow.addWidget(self.carla_reset)
+        crow.addWidget(self.carla_ui)
         rl.addLayout(crow)
-        rl.addWidget(self.carla_ui)
-        cols.addWidget(right, 1)
+        cols.addWidget(right, 3)
         root.addLayout(cols, 1)
 
         foot = QHBoxLayout()
         foot.setSpacing(D.px(8))
-        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=110))
-        foot.addWidget(mk_button("Reload kits.json", None, win.reload_kits, width=190))
-        foot.addWidget(mk_button("Restart Audio", "danger", win.restart_audio, width=160))
+        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=100))
+        foot.addWidget(mk_button("Reload", None, win.reload_kits, width=100))
+        foot.addWidget(mk_button("Restart Audio", "danger", win.restart_audio, width=150))
+        foot.addWidget(mk_button("Update", "accent", win.update_system, width=110))
         foot.addStretch(1)
-        ver = QLabel(f"SoundJam · config: {config.CONFIG_DIR}")
+        self.net_lbl = QLabel("")
+        ver = self.net_lbl
+        self._refresh_net()
         ver.setObjectName("stat")
         ver.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         ver.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -1107,6 +1197,13 @@ class SettingsPage(QWidget):
         self.carla_save.setVisible(is_carla)
         self.carla_reset.setVisible(is_carla)
         self.carla_ui.setVisible(is_carla and bool(os.environ.get("DISPLAY")))
+        self._refresh_net()
+
+    def _refresh_net(self) -> None:
+        host, ip = library.net_info()
+        self.lib_lbl.setText(f"Network folder: {library.share_path(host)}")
+        text = f"{host}.local · {ip or 'no network'}"
+        self.net_lbl.setText(text if len(text) <= 32 else (ip or f"{host}.local"))
 
     def _set_sink(self, key: str) -> None:
         self.win.engine.set_audio_output(key)
@@ -1260,6 +1357,11 @@ class MainWindow(QMainWindow):
         self.hh_timer.start()
         if psutil is not None:
             psutil.cpu_percent(None)
+        # the SoundJam Library: folders dropped into Drums/Keys/Guitar/Plugins become presets while we run
+        self.library = library.LibraryWatcher(library.library_dir(settings), self)
+        self.library.imported.connect(self.on_library_imported)
+        self.library.failed.connect(self.on_library_failed)
+        QTimer.singleShot(12000, self.library.start)
         QTimer.singleShot(200, self.startup)
 
     # ---- bars --------------------------------------------------------------
@@ -1663,6 +1765,47 @@ class MainWindow(QMainWindow):
         if res == "yes":
             self.engine.restart_audio()
             self.show_page("kits")
+
+    def update_system(self) -> None:
+        res = ConfirmDialog.ask(self, "Update SoundJam?",
+                                "Downloads the newest version, reinstalls it and restarts the screen.\n"
+                                "Takes a few minutes; the sound stops while it restarts.",
+                                [("Update", "yes", "accent"), ("Cancel", "no", None)])
+        if res != "yes":
+            return
+        argv = ["sudo", "-n", "/usr/local/bin/soundjam-update"]
+        if config.DEMO:
+            argv = [sys.executable, "-c", "import time\nprint('(demo) git pull'); time.sleep(0.4)\n"
+                                          "print('Already up to date: 0ff78a8 SoundJam (demo)')\nraise SystemExit(3)"]
+        CommandDialog.run(self, "Updating SoundJam", argv,
+                          {0: "Updated. SoundJam restarts in a moment…", 3: "Already up to date.",
+                           -1: "Update failed. Is the network cable in? The log above says why."})
+
+    def import_usb(self) -> None:
+        argv = ["sudo", "-n", "/usr/local/bin/soundjam-usb"]
+        if config.DEMO:
+            argv = [sys.executable, "-c", "print('(demo) looking for USB sticks...')\nraise SystemExit(4)"]
+        CommandDialog.run(self, "Import from USB stick", argv,
+                          {0: "Copied. New items show up within a minute.",
+                           4: "No USB stick with Drums / Keys / Guitar / Plugins folders found.",
+                           -1: "Import failed - the log above says why."},
+                          on_done=lambda code: self.library.rescan() if code == 0 else None)
+
+    def rescan_library(self) -> None:
+        self.toast("Scanning the library…")
+        self.library.rescan(force=True)
+
+    @Slot(list)
+    def on_library_imported(self, items: list) -> None:
+        self.kits = config.load_kits()
+        self.apply_mode(save=False)
+        text = "; ".join(str(i) for i in items)
+        self.toast("Library: " + (text[:70] + "…" if len(text) > 72 else text), ms=5000)
+
+    @Slot(list)
+    def on_library_failed(self, items: list) -> None:
+        text = "; ".join(str(i) for i in items)
+        self.toast("Library: " + (text[:70] + "…" if len(text) > 72 else text), ms=6000)
 
     def power_menu(self) -> None:
         res = ConfirmDialog.ask(self, "Power", "Shut down SoundJam?",

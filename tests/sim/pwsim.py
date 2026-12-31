@@ -98,10 +98,19 @@ class Locked:
 
 
 def load_state(path: str = STATE_PATH) -> dict:
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
+    # On Windows a reader can catch the file mid-rename (missing for a moment, or a writer's
+    # half-written temp just swapped in): retry briefly instead of pretending the graph is empty.
+    data = None
+    for attempt in range(8):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            break
+        except (OSError, json.JSONDecodeError):
+            if attempt == 7 or not any(f.startswith(os.path.basename(path)) for f in os.listdir(os.path.dirname(path) or ".")):
+                break
+            time.sleep(0.01 * (attempt + 1))
+    if data is None:
         data = default_state()
     base = default_state()
     base.update(data)

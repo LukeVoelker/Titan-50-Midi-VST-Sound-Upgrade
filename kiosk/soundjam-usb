@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Root helper: copy SoundJam library folders (Drums, Keys, Guitar, Plugins) from a USB stick into the
+# SoundJam Library of the kiosk user. Settings -> "Import USB stick" and `soundjam usb` call it via sudo.
+# Every USB partition is checked for a folder holding Drums/Keys/Guitar/Plugins: at the top level, or
+# inside SoundJam/, vendor/, soundjam-library/ or any first-level folder. Files are copied, never moved;
+# a file already in the library is replaced only when the stick has a newer one.
+# Exit codes: 0 copied something, 4 nothing found, 1 error.      soundjam-usb --quiet  (no "nothing found" line)
+set -uo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root:  sudo soundjam-usb"; exit 1; }
+# shellcheck disable=SC1091
+[ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
+KUSER="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null || true)"
+KUSER="${KUSER:-${SUDO_USER:-soundjam}}"
+HOME_DIR="$(getent passwd "$KUSER" | cut -d: -f6)"
+LIB="${SOUNDJAM_LIBRARY_DIR:-${LIBRARY_DIR:-$HOME_DIR/soundjam-library}}"
+MNT=/mnt/soundjam-usb
+QUIET=0; [ "${1:-}" = "--quiet" ] && QUIET=1
+copied=0; found=0; mounted_by_us=""
+cleanup() { [ -n "$mounted_by_us" ] && umount "$MNT" 2>/dev/null; return 0; }
+trap cleanup EXIT
+
+sync_dir() {  # <src> <dst>
+    rsync -rlt --no-perms --chown="$KUSER:$KUSER" --exclude 'System Volume Information' --exclude '.*' \
+          --exclude '__MACOSX' --exclude 'Thumbs.db' "$1/" "$2/" 2>&1 | tail -n 2
+}
+try_root() {  # <candidate folder>: copy its Drums/Keys/Guitar/Plugins, return 1 if it has none
+    local c="$1" k any=0 n
+    for k in Drums Keys Guitar Plugins; do [ -d "$c/$k" ] && any=1; done
+    [ $any -eq 1 ] || return 1
+    found=1
+    echo "== found SoundJam folders in $c"
+    for k in Drums Keys Guitar Plugins; do
+        [ -d "$c/$k" ] || continue
+        n=$(find "$c/$k" -type f 2>/dev/null | wc -l)
+        echo "-- $k: $n files"
+        mkdir -p "$LIB/$k"
+        chown "$KUSER:$KUSER" "$LIB" "$LIB/$k"
+        sync_dir "$c/$k" "$LIB/$k" && copied=$((copied + n))
+    done
+    return 0
+}
+
+for disk in $(lsblk -dnpo NAME,TRAN 2>/dev/null | awk '$2=="usb"{print $1}'); do
+    for part in $(lsblk -nrpo NAME,TYPE "$disk" 2>/dev/null | awk '$2=="part"{print $1}'); do
+        mp="$(lsblk -nrpo MOUNTPOINT "$part" 2>/dev/null | head -n1)"
+        if [ -z "$mp" ]; then
+            mkdir -p "$MNT"
+            if mount -o ro "$part" "$MNT" 2>/dev/null || mount -t ntfs3 -o ro "$part" "$MNT" 2>/dev/null; then
+                mp="$MNT"; mounted_by_us=1
+            else
+                echo "-- cannot mount $part"; continue
+            fi
+        fi
+        echo "-- looking at $part ($mp)"
+        did=0
+        for c in "$mp" "$mp"/SoundJam "$mp"/soundjam "$mp"/vendor "$mp"/soundjam-library "$mp"/*/; do
+            c="${c%/}"
+            [ -d "$c" ] || continue
+            if try_root "$c"; then did=1; break; fi
+        done
+        [ $did -eq 1 ] || echo "   no Drums / Keys / Guitar / Plugins folders here"
+        if [ -n "$mounted_by_us" ]; then umount "$MNT" 2>/dev/null || true; mounted_by_us=""; fi
+    done
+done
+if [ $found -eq 0 ]; then
+    [ $QUIET -eq 1 ] || echo "No USB stick with Drums / Keys / Guitar / Plugins folders found."
+    exit 4
+fi
+echo "== copied into $LIB ($copied files). SoundJam picks new items up within a minute."
+exit 0
