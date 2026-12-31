@@ -42,6 +42,7 @@ import config  # noqa: E402
 import fxchain  # noqa: E402
 import library  # noqa: E402
 import tone3000  # noqa: E402
+import updates  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
@@ -1177,14 +1178,17 @@ class SettingsPage(QWidget):
 
         foot = QHBoxLayout()
         foot.setSpacing(D.px(8))
-        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=100))
-        foot.addWidget(mk_button("Reload", None, win.reload_kits, width=100))
-        foot.addWidget(mk_button("Restart Audio", "danger", win.restart_audio, width=150))
-        foot.addWidget(mk_button("Update", "accent", win.update_system, width=110))
+        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=88))
+        foot.addWidget(mk_button("Reload", None, win.reload_kits, width=88))
+        foot.addWidget(mk_button("Restart Audio", "danger", win.restart_audio, width=140))
+        self.update_btn = mk_button("Check for updates", None, win.update_or_check, width=150)
+        foot.addWidget(self.update_btn)
         foot.addStretch(1)
         self.net_lbl = QLabel("")
         ver = self.net_lbl
+        self._version = updates.version_string()
         self._refresh_net()
+        self.show_update_state(win.updates.last)
         ver.setObjectName("stat")
         ver.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         ver.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -1210,6 +1214,8 @@ class SettingsPage(QWidget):
     def showEvent(self, e) -> None:
         super().showEvent(e)
         self.refresh()
+        if self.win.updates.stale(300):
+            self.win.updates.check_now()
 
     def refresh(self) -> None:
         s = self.win.settings
@@ -1243,7 +1249,18 @@ class SettingsPage(QWidget):
         host, ip = library.net_info()
         self.lib_lbl.setText(f"Network folder: {library.share_path(host)}")
         text = f"{host}.local · {ip or 'no network'}"
-        self.net_lbl.setText(text if len(text) <= 32 else (ip or f"{host}.local"))
+        if len(text) > 34:
+            text = ip or f"{host}.local"
+        self.net_lbl.setText(f"{self._version}\n{text}")
+
+    def show_update_state(self, res: dict | None) -> None:
+        """'Update now (3)' in green when GitHub is ahead, otherwise a plain 'Check for updates'."""
+        behind = int(res.get("behind", 0)) if res and res.get("ok") else 0
+        b = self.update_btn
+        b.setText(f"Update now ({behind})" if behind else "Check for updates")
+        b.setProperty("kind", "accent" if behind else None)
+        b.style().unpolish(b)
+        b.style().polish(b)
 
     def _set_sink(self, key: str) -> None:
         self.win.engine.set_audio_output(key)
@@ -1315,6 +1332,7 @@ class MainWindow(QMainWindow):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(lambda: self.toast_lbl.hide())
 
+        self.updates = updates.UpdateChecker(self)
         self.router = MidiRouter(settings, self)
         self.engine = EngineManager(settings, self)
         self.engine.status_changed.connect(self.on_engine_status)
@@ -1403,6 +1421,11 @@ class MainWindow(QMainWindow):
         self.library.imported.connect(self.on_library_imported)
         self.library.failed.connect(self.on_library_failed)
         QTimer.singleShot(12000, self.library.start)
+        # over-the-air updates: is GitHub ahead of what is installed? (45 s after start, then hourly)
+        self.updates.result.connect(self.on_update_check)
+        self._update_toast_pending = False
+        self._update_announced = ""
+        QTimer.singleShot(0, self.updates.start)
         QTimer.singleShot(200, self.startup)
 
     # ---- bars --------------------------------------------------------------
@@ -1480,6 +1503,11 @@ class MainWindow(QMainWindow):
         h.addStretch(1)
         gear = mk_button("⚙", "big", lambda: self.show_page("settings"), width=60)
         gear.setStyleSheet(f"font-size: {D.px(24)}px;")
+        self.gear_badge = QLabel("", gear)            # green dot: an update is waiting
+        self.gear_badge.setFixedSize(D.px(12), D.px(12))
+        self.gear_badge.setStyleSheet(f"background: {ACCENT}; border-radius: {D.px(6)}px; border: 1px solid {BG};")
+        self.gear_badge.move(D.px(60) - D.px(17), D.px(5))
+        self.gear_badge.hide()
         h.addWidget(gear)
         self.power_btn = mk_button("⏻", "danger", self.power_menu, width=60)
         self.power_btn.setStyleSheet(f"font-size: {D.px(22)}px;")
@@ -1831,11 +1859,40 @@ class MainWindow(QMainWindow):
             self.engine.restart_audio()
             self.show_page("kits")
 
+    @Slot(dict)
+    def on_update_check(self, res: dict) -> None:
+        behind = int(res.get("behind", 0)) if res.get("ok") else 0
+        self.gear_badge.setVisible(bool(behind))
+        self.settings_page.show_update_state(res)
+        key = f"{res.get('remote')}:{behind}"
+        if behind and self._update_announced != key:
+            self._update_announced = key
+            self.toast(f"Update available: {behind} new change{'s' if behind != 1 else ''} · Settings → Update now", ms=6000)
+        elif self._update_toast_pending:
+            self.toast("Up to date" if res.get("ok") else f"Could not check: {res.get('error')}", ms=4000)
+        self._update_toast_pending = False
+
+    def check_updates(self) -> None:
+        self._update_toast_pending = True
+        self.toast("Checking GitHub…")
+        self.updates.check_now()
+
+    def update_or_check(self) -> None:
+        last = self.updates.last
+        if last and last.get("ok") and last.get("behind"):
+            self.update_system()
+        else:
+            self.check_updates()
+
     def update_system(self) -> None:
+        last = self.updates.last or {}
+        lines = "\n".join("• " + s for s in (last.get("subjects") or [])[:3])
+        intro = (f"{last.get('behind')} new change{'s' if last.get('behind') != 1 else ''}:\n{lines}\n\n"
+                 if last.get("ok") and last.get("behind") else "")
         res = ConfirmDialog.ask(self, "Update SoundJam?",
-                                "Downloads the newest version, reinstalls it and restarts the screen.\n"
+                                intro + "Downloads the newest version, reinstalls it and restarts the screen.\n"
                                 "Takes a few minutes; the sound stops while it restarts.",
-                                [("Update", "yes", "accent"), ("Cancel", "no", None)])
+                                [("Update now", "yes", "accent"), ("Cancel", "no", None)])
         if res != "yes":
             return
         argv = ["sudo", "-n", "/usr/local/bin/soundjam-update"]

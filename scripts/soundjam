@@ -25,6 +25,7 @@ as_kuser() { if [ "$(id -un)" = "$KUSER" ]; then "$@"; else sudo -u "$KUSER" -H 
 
 case "${1:-status}" in
     status)
+        echo "  version:  $(cat "$APP_DIR/VERSION" 2>/dev/null || echo unknown)"
         systemctl status soundjam-kiosk.service --no-pager -l | head -n 12
         echo
         as_kuser systemctl --user status pipewire wireplumber --no-pager 2>/dev/null | grep -E 'Active:|●' | sed 's/^/  /'

@@ -141,9 +141,11 @@ resolve, use the address shown bottom right on the Settings page.
 
 Changes made on the PC are committed to git and pushed to GitHub. Then, on the device, either:
 
-* **Settings → Update** on the touch screen (or `soundjam update` over SSH): pulls the newest version, re-runs
-  `setup.sh`, restarts the screen. One to three minutes; the sound stops while it restarts. "Already up to date"
-  means there was nothing new. The log is `/var/log/soundjam-update.log`.
+* **Settings → Update now** on the touch screen (or `soundjam update` over SSH): pulls the newest version, re-runs
+  `setup.sh`, restarts the screen. One to three minutes; the sound stops while it restarts. SoundJam checks GitHub
+  on its own (shortly after boot, then hourly, and whenever Settings opens): the gear gets a green dot, the button
+  reads *Update now (3)* and lists the changes before you confirm. Settings also shows the installed version
+  (`build 44 · 56cb8ab · 2026-12-31`, the build number is the commit count). The log is `/var/log/soundjam-update.log`.
 * **Push straight from the PC** on the same network, no GitHub involved. Once:
   `git remote add nuc ssh://luke@soundjam.local/home/luke/SoundJam`, then every time: `git push nuc main`.
   The NUC redeploys itself in the background (the checkout accepts pushes with `receive.denyCurrentBranch=updateInstead`

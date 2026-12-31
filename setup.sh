@@ -104,7 +104,10 @@ if [ "$SKIP_APT" -eq 0 ]; then
     PYQT="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
     # JUCE plugins (Omni-84, TONE3000, Decent Sampler) dlopen these even headless; both the Debian 12 and the
     # Ubuntu 24.04 (t64) names are listed, filter_pkgs keeps the ones this release has
-    CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2 libcurl4 libcurl4t64 libasound2 libasound2t64"
+    # ... MT Power Drum Kit (VST3) needs the xcb/cairo/pango set on top
+    CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2 libcurl4 libcurl4t64 libasound2 libasound2t64
+           libx11-6 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
+           libglib2.0-0 libglib2.0-0t64 libcairo2 libpango-1.0-0 libpangoft2-1.0-0 libfontconfig1 libpng16-16 libpng16-16t64 zlib1g"
     PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2
              setbfree zynaddsubfx-lv2 amsynth helm synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
@@ -174,6 +177,14 @@ fi
 chmod +x "$INSTALL_DIR"/kiosk/soundjam-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$INSTALL_DIR"/kiosk/xinitrc \
          "$INSTALL_DIR"/kiosk/openbox-autostart "$INSTALL_DIR"/scripts/* "$INSTALL_DIR"/setup.sh \
          "$INSTALL_DIR"/app/main.py 2>/dev/null || true
+# version shown in Settings (build number = commits in the checkout) and used by the update check
+if [ -d "$SRC_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+    SRC_OWNER="$(stat -c %U "$SRC_DIR")"
+    VER="build $(sudo -u "$SRC_OWNER" -H git -C "$SRC_DIR" rev-list --count HEAD 2>/dev/null || echo 0) · $(sudo -u "$SRC_OWNER" -H git -C "$SRC_DIR" log -1 --format='%h · %cs' 2>/dev/null || echo unknown)"
+else
+    VER="unknown build · $(date +%F)"
+fi
+echo "$VER" > "$INSTALL_DIR/VERSION"
 chown -R "$SOUNDJAM_USER:$SOUNDJAM_USER" "$INSTALL_DIR"
 ln -sf "$INSTALL_DIR/kiosk/soundjam-kiosk" /usr/local/bin/soundjam-kiosk
 ln -sf "$INSTALL_DIR/scripts/soundjam" /usr/local/bin/soundjam
@@ -388,7 +399,7 @@ cat <<EOF
 
 $(printf '\033[1;32m')SoundJam installed.$(printf '\033[0m')
 
-  App:        $INSTALL_DIR          (user: $SOUNDJAM_USER)
+  App:        $INSTALL_DIR          (user: $SOUNDJAM_USER)   $VER
   Library:    $LIBRARY_DIR   Drums / Keys / Guitar / Plugins - drop folders in, presets appear
   Share:      \\\\$(hostname)\\SoundJam  (Windows Explorer; user $SOUNDJAM_USER, password: $([ "$WITH_SHARE" -eq 1 ] && echo "$SMB_PASSWORD" || echo "share disabled"))
   SSH:        ssh $SOUNDJAM_USER@$(hostname).local   $(hostname -I 2>/dev/null | awk '{print "("$1")"}')
