@@ -101,12 +101,19 @@ echo "done - tap Settings -> Reload kits.json in SoundJam (or restart) and the p
 # ----------------------------------------------------------------------------- vendor plugins
 # A vendor folder (or its zip / tar.gz) carries the vendor's own per-user install.sh, which
 # puts the plugin into ~/.vst3, ~/.local/bin and ~/.local/share. No root needed.
+is_plugin_dir() {  # <folder>: has a vendor install.sh, or is a bare plugin folder (Decent Sampler style)
+    [ -d "$1" ] || return 1
+    [ -f "$1/install.sh" ] && return 0
+    local f
+    for f in "$1"/*.vst3 "$1"/*.clap "$1"/*.lv2 "$1"/*.so "$1"/*/*.vst3 "$1"/*/*.lv2; do [ -e "$f" ] && return 0; done
+    return 1
+}
 find_vendor() {  # <name glob>: print the first matching folder or archive in the usual places
     local pat="$1" base m
     for base in "${SRC_DIR:-}/vendor" "${APP_DIR:-/opt/soundjam}/vendor" "$HOME/vendor" "$HOME/Downloads" "$HOME" \
                 /media/*/* /media/* /mnt/* /run/media/*/*; do
         [ -n "$base" ] && [ -d "$base" ] || continue
-        for m in "$base"/$pat; do [ -f "$m/install.sh" ] && { echo "$m"; return 0; }; done
+        for m in "$base"/$pat; do is_plugin_dir "$m" && { echo "$m"; return 0; }; done
         for m in "$base"/$pat.zip "$base"/$pat.tar.gz "$base"/$pat.tgz; do [ -f "$m" ] && { echo "$m"; return 0; }; done
     done
     return 1
