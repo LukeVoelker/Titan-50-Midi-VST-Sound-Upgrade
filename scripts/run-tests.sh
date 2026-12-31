@@ -9,7 +9,7 @@ PY=python3; [ -x venv/bin/python3 ] && PY=venv/bin/python3
 export SOUNDJAM_CONFIG_DIR="${TMPDIR:-/tmp}/soundjam-test-config"
 export QT_QPA_PLATFORM=offscreen
 rm -rf "$SOUNDJAM_CONFIG_DIR"
-"$PY" -m unittest tests.test_midi_router tests.test_engine_and_pipewire tests.test_performance tests.test_make_chains tests.test_make_sfz tests.test_theory_and_fxchain tests.test_calibration tests.test_carla_state || exit 1
+"$PY" -m unittest tests.test_midi_router tests.test_engine_and_pipewire tests.test_performance tests.test_make_chains tests.test_make_sfz tests.test_theory_and_fxchain tests.test_calibration tests.test_carla_state tests.test_import_library || exit 1
 if [ "${1:-}" = "--sim" ]; then
     "$PY" -m unittest -v tests.test_simulation
 fi

@@ -9,7 +9,7 @@ downloads, your own recordings... anything with pitch in the file name.
 
 File name rules (case-insensitive, anywhere in the name):
     pitch      C3, F#4, Bb2, A-1 ... or a MIDI number like _060 / -60
-    velocity   v1..v9, _pp _p _mp _mf _f _ff  (layers are stacked by loudness)
+    velocity   v1..v9, Dyn1.., L1.., _pp _p _mp _mf _f _ff  (layers are stacked by loudness)
     round robin  rr1 / rr2 / _1 _2 after the pitch (files sharing a pitch+velocity alternate)
 Files without a recognisable pitch are mapped chromatically from C2 upwards (--one-shot style).
 The result is a preset-ready .sfz; add it to kits.json with "engine": "sfizz".
@@ -26,7 +26,7 @@ EXTS = {".wav", ".flac", ".aif", ".aiff", ".ogg"}
 NOTE = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
 PITCH_RX = re.compile(r"(?<![a-z])([a-g])(#|b|s)?(-?\d)(?!\d)", re.IGNORECASE)
 MIDI_RX = re.compile(r"(?:^|[_\-\s])(\d{2,3})(?=[_\-\s.]|$)")
-VEL_RX = re.compile(r"(?:^|[_\-\s])(v(\d)|pp|p|mp|mf|f|ff)(?=[_\-\s.]|$)", re.IGNORECASE)
+VEL_RX = re.compile(r"(?:^|[_\-\s])((?:v|vel|dyn|layer|l)(\d{1,2})|pp|p|mp|mf|f|ff)(?=[_\-\s.]|$)", re.IGNORECASE)
 RR_RX = re.compile(r"(?:rr|r)(\d)(?=[_\-\s.]|$)", re.IGNORECASE)
 VEL_ORDER = {"pp": 1, "p": 2, "mp": 3, "mf": 4, "f": 5, "ff": 6}
 

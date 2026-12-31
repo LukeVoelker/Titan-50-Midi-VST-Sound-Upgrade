@@ -232,16 +232,26 @@ DOWNLOAD_HINTS = (
 
 
 def preset_availability(kit: dict) -> tuple[bool, str]:
-    """Is the preset's file on disk? Returns (available, hint-for-the-user)."""
+    """
+    Is the preset's file on disk? Returns (available, hint-for-the-user).
+    Optional per-preset keys: "requires" (a path or list of paths that must exist, e.g. the
+    LV2 bundle of a plugin addressed by URI) and "hint" (what to run to get it).
+    """
+    import glob as _glob
     engine = kit.get("engine")
     if engine == "custom":
         return True, ""
+    own_hint = str(kit.get("hint") or "")
+    req = kit.get("requires")
+    for r in ([req] if isinstance(req, str) else (req or [])):
+        rp = expand_path(r) or ""
+        if not rp or (not _glob.glob(rp) if any(ch in rp for ch in "*?[") else not os.path.exists(rp)):
+            return False, "not installed: " + (own_hint or rp)
     path = expand_path(kit.get("path"))
     if not path:
         return False, "no path"
     if "://" in path or path.startswith("urn:"):
         return True, ""                       # LV2 URI: the engine reports a missing plugin
-    import glob as _glob
     if engine == "carla-rack":
         if (path.lower().endswith(".carxp") and os.path.exists(path)) or find_chain(path) is not None:
             return True, ""
@@ -251,6 +261,8 @@ def preset_availability(kit: dict) -> tuple[bool, str]:
             return True, ""
     elif os.path.exists(path):
         return True, ""
+    if own_hint:
+        return False, "not downloaded: " + own_hint
     low = path.lower().replace("\\", "/")
     for key, hint in DOWNLOAD_HINTS:
         if key in low:

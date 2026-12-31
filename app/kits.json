@@ -19,6 +19,9 @@
     "  arch           carla only: native (default) | win64 (needs carla-bridge-win64 + wine)",
     "  cwd            carla only: folder holding SoundJam_Sampler.carxs plugin state",
     "  carla_state    carla only: initial plugin state written before the first start (see README: Omni-84 uses {\"juce_params\": {\"mode\": N}})",
+    "  hint           shown as 'not downloaded: <hint>' while the path is missing (what to run to get it)",
+    "  requires       path(s) that must exist for the preset to count as installed (plugins addressed by LV2 URI)",
+    "  note           free text for yourself (first-time setup steps etc.)",
     "  command        custom only: full argv list",
     "Paths may use ~ and $HOME.",
     "midi_map.program / bank: pick a sound inside a soundfont or synth after it loads (GM programs 0-127).",
@@ -30,7 +33,8 @@
     "Mellotron presets need `soundjam kits --mellotron` (free Plogue sforzatron library, Taijiguy M400 samples).",
     "Omni-84 presets (the real Omnichord sample plugin by Dehli Musikk) need `soundjam kits --omni84` with its Linux folder in vendor/.",
     "Omnichord (synth) presets are synthesised with sfizz oscillators (bundled). Drop real samples in with `soundjam sfz <folder>`.",
-    "Global effects: the FX button picks a master chain for everything; a preset with its own \"fx\" overrides it."
+    "Global effects: the FX button picks a master chain for everything; a preset with its own \"fx\" overrides it.",
+    "Your own sample libraries (Pianobook / Kontakt / Logic folders): `soundjam import <folder>` builds SFZ presets and adds them here."
   ],
   "kits": [
     {
@@ -171,6 +175,20 @@
       }
     },
     {
+      "name": "Lorenzo's Drums V1",
+      "engine": "sfizz",
+      "path": "~/drumkits/lorenzos-drums-v1/*.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)"
+    },
+    {
+      "name": "DK Cassette Drums",
+      "engine": "sfizz",
+      "path": "~/drumkits/dk-cassette-drums/*.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)"
+    },
+    {
       "name": "Omni-84 Rhythm Box",
       "engine": "carla",
       "plugin_format": "vst3",
@@ -257,6 +275,76 @@
         "bank": 0,
         "program": 4,
         "transpose": 0
+      }
+    },
+    {
+      "name": "Steinway Grand",
+      "engine": "sfizz",
+      "path": "~/instruments/steinway-grand/*.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)",
+      "sfizz": {
+        "preload_size": 16384,
+        "num_voices": 96
+      },
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Matt's Fender Rhodes",
+      "engine": "sfizz",
+      "path": "~/instruments/matts-fender-rhodes/*.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)",
+      "sfizz": {
+        "preload_size": 16384,
+        "num_voices": 96
+      },
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Arctic Pad: Digitone Fjord",
+      "engine": "sfizz",
+      "path": "~/instruments/arctic-pad/arctic-pad-digitone-fjord.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)",
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Arctic Pad: Op1 Antartide",
+      "engine": "sfizz",
+      "path": "~/instruments/arctic-pad/arctic-pad-op1-antartide.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)",
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Spooky Organ",
+      "engine": "sfizz",
+      "path": "~/instruments/spooky-organ/*.sfz",
+      "extra_args": [],
+      "hint": "soundjam import <your 'Audio Plugins' folder>  (vendor/libraries/ is imported by setup.sh)",
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Decent Sampler",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/DecentSampler.vst3",
+      "extra_args": [],
+      "hint": "soundjam kits --decentsampler  (Decent_Sampler-*-Linux-Static folder in vendor/ or ~/Downloads)",
+      "note": "first time: Settings -> Show plugin UI, open a library, then Save plugin state",
+      "midi_map": {
+        "force_channel": 1
       }
     },
     {
@@ -676,6 +764,17 @@
       "path": "bass-di",
       "audio_in": "guitar",
       "extra_args": []
+    },
+    {
+      "name": "TONE3000 NAM Rig",
+      "engine": "carla",
+      "plugin_format": "lv2",
+      "path": "https://www.tone3000.com/plugin",
+      "requires": "~/.lv2/TONE3000.lv2",
+      "audio_in": "guitar",
+      "extra_args": [],
+      "hint": "soundjam kits --tone3000  (TONE3000-*-linux-x64 folder in vendor/ or ~/Downloads)",
+      "note": "first time: Settings -> Show plugin UI, pick a factory rig (Marshall, Dumble, Matchless...), then Save plugin state"
     },
     {
       "name": "Your own chain",

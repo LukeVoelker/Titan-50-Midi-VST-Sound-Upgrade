@@ -109,10 +109,19 @@ def load_state(path: str = STATE_PATH) -> dict:
 
 
 def save_state(state: dict, path: str = STATE_PATH) -> None:
-    tmp = path + ".tmp"
+    # Several fake engines write concurrently; on Windows a rename can hit a reader's open
+    # handle (PermissionError) for a moment, so retry briefly instead of killing the engine.
+    tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state, fh)
-    os.replace(tmp, path)
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 def reset(path: str = STATE_PATH, **overrides) -> None:

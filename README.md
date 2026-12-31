@@ -184,10 +184,45 @@ If a preset ever comes up silent: Settings → *Show plugin UI* (X11 session) le
 the plugin's window, *Save plugin state* keeps it, *Reset plugin state* goes back to the generated one.
 Everything else (echo/reverb master FX, chord display, list view) works as with any other keys sound.
 
-**Decent Sampler** (free, native Linux VST3/CLAP, plays Pianobook `.dspreset` libraries and the
-Decent Sampler edition of Omni-84) can be dropped into `vendor/` the same way once its download
-(email-gated at decentsamples.com) is on hand; a preset then needs the plugin window once to choose a
-library, or a `carla_state` chunk captured from a saved state.
+### Your own sample libraries: `soundjam import`
+
+Pianobook, Kontakt-only and Logic (EXS24) libraries are just folders of WAV files with the
+instrument encoded in the names. `soundjam import <folder>` turns a whole folder of them into
+presets without Kontakt or Logic:
+
+```
+soundjam import "/mnt/usb/Audio Plugins"      # copies into ~/drumkits + ~/instruments, writes SFZ, adds presets
+scripts/import-library.py DIR --list          # dry run
+scripts/import-library.py DIR --out /tmp/x --no-kits   # SFZ only, samples stay put
+```
+
+| library layout | what it becomes |
+|---|---|
+| `.dspreset` (Decent Sampler) | converted with `ds2sfz` |
+| `.sfz` | used as is |
+| drum kit: `Kick f RR1.wav`, `CassetteDrums_Snare_L3_RR2.wav`, `Overhead Mic/Hat (OH)/RR2/Hat mf RR2.wav` | GM-mapped kit (kick 36, snare 38, cross-stick 37, hats 42/44/46 with pedal choke, toms 50-41, crashes 49/57, ride 51/53/59, splash 55); dynamics become velocity layers, RR alternate, mic folders are layered, hi-hat openness levels follow the pedal CC4 |
+| pitched: `Steinway_C#4_Dyn2_RR1.wav`, `A#2-mf.wav`, `TB_Op1_Antartide_C3_FRK.wav` | multisample with velocity layers / round robins; `*Release*` files become release samples; several instruments in one folder are split (Arctic Pad: Digitone Fjord / Op1 Antartide); names with pad/drone/texture loop |
+| anything else | one sample per key from C2 |
+
+Duplicate sample folders (`__Samples NO NR`) and duplicate library copies are skipped. On the NUC
+put the folders into `vendor/libraries/` before `setup.sh`, or plug in the USB stick and run
+`soundjam import`. Presets that are listed but not imported yet show "↓ not downloaded: soundjam
+import ...".
+
+### Guitar: TONE3000 NAM amps, and Decent Sampler
+
+**TONE3000** (free, <https://www.tone3000.com>) is a Neural Amp Modeler player with thousands of
+captured amps and nine factory rigs; its Linux build installs through `vendor/` (`soundjam kits
+--tone3000`). The guitar preset *TONE3000 NAM Rig* runs it as an LV2 plugin fed from the guitar
+interface, with the master echo/reverb after it. First time: Settings → *Show plugin UI*, pick a rig,
+*Save plugin state*; from then on it loads that rig headless. (Its rig files are JUCE binary
+`.t3kpreset` blobs; once one saved state exists on the NUC the other factory rigs can be generated
+as presets from it.)
+
+**Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library and the Decent
+Sampler edition of Omni-84) installs the same way (`soundjam kits --decentsampler`). The keys preset
+*Decent Sampler* needs its window once to open a library (*Show plugin UI*, then *Save plugin
+state*). For headless use prefer `soundjam import`, which converts `.dspreset` libraries to SFZ.
 
 ### Chains (effects + guitar rigs)
 

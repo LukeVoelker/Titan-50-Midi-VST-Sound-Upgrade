@@ -10,6 +10,7 @@
 #   soundjam test [--sim] run the test suites
 #   soundjam sfz DIR     build an SFZ instrument from a folder of samples named by pitch (C3.wav, F#4.flac ...)
 #   soundjam ds2sfz DIR  convert Decent Sampler (.dspreset, Pianobook) libraries to SFZ
+#   soundjam import DIR  import a folder of sample libraries (Kontakt/Logic/Pianobook folders, USB stick): SFZ + presets
 #   soundjam edit        edit the preset list (kits.json) with nano
 #   soundjam update      pull the latest source from git and reinstall
 set -u
@@ -42,6 +43,8 @@ case "${1:-status}" in
             as_kuser "$PY" "$APP_DIR/scripts/make-sfz.py" "${@:2}" ;;
     ds2sfz) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/ds2sfz.py" "${@:2}" ;;
+    import) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser "$PY" "$APP_DIR/scripts/import-library.py" "${@:2}" --kits "$KHOME/.config/soundjam/kits.json" ;;
     edit)   as_kuser "${EDITOR:-nano}" "$KHOME/.config/soundjam/kits.json" ;;
     update) SRC="${SRC_DIR:-$APP_DIR}"
             [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/soundjam/kiosk.conf)"; exit 1; }

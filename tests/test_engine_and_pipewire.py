@@ -240,6 +240,19 @@ class KitsFile(unittest.TestCase):
         box = next(k for k in kits if k["name"] == "Omni-84 Rhythm Box")
         self.assertEqual(box["type"], "drums")
         self.assertEqual(box["midi_map"]["notes"]["38"], 43)       # Titan snare -> Omni-84 snare key
+        # presets with their own "hint" / "requires"
+        stein = next(k for k in kits if k["name"] == "Steinway Grand")
+        if not os.path.exists(os.path.expanduser("~/instruments/steinway-grand")):
+            self.assertFalse(stein["available"])
+            self.assertIn("soundjam import", stein["missing_hint"])
+        nam = next(k for k in kits if k["name"] == "TONE3000 NAM Rig")
+        self.assertEqual(nam["type"], "guitar")
+        if not os.path.exists(os.path.expanduser("~/.lv2/TONE3000.lv2")):
+            self.assertFalse(nam["available"])                    # LV2 URI, but "requires" names the bundle
+            self.assertIn("soundjam kits --tone3000", nam["missing_hint"])
+        ds = next(k for k in kits if k["name"] == "Decent Sampler")
+        if not os.path.exists(os.path.expanduser("~/.vst3/DecentSampler.vst3")):
+            self.assertIn("soundjam kits --decentsampler", ds["missing_hint"])
 
     def test_save_kit_order(self):
         kits = [k for k in config.load_kits() if k["type"] == "keys"]

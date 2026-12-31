@@ -89,7 +89,9 @@ if [ "$SKIP_APT" -eq 0 ]; then
     PIPEWIRE="pipewire pipewire-bin pipewire-audio pipewire-alsa pipewire-pulse pipewire-jack wireplumber"
     ENGINES="sfizz drumgizmo fluidsynth fluid-soundfont-gm"
     PYQT="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
-    CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2"   # JUCE plugins (Omni-84) need the X/freetype libs even headless
+    # JUCE plugins (Omni-84, TONE3000, Decent Sampler) dlopen these even headless; both the Debian 12 and the
+    # Ubuntu 24.04 (t64) names are listed, filter_pkgs keeps the ones this release has
+    CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2 libcurl4 libcurl4t64 libasound2 libasound2t64"
     PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2
              setbfree zynaddsubfx-lv2 amsynth helm synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
@@ -230,12 +232,19 @@ fi
 # ----------------------------------------------------------------------------- vendor plugins
 # Anything dropped into vendor/<Name>/ with the vendor's own per-user install.sh (e.g. the
 # Omni-84 Omnichord plugin, see vendor/README.md) is installed for the SoundJam user.
-for v in "$SRC_DIR"/vendor/*/install.sh; do
-    [ -f "$v" ] || continue
-    log "installing vendor plugin $(basename "$(dirname "$v")")"
-    as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/get-kits.sh" --vendor "$(dirname "$v")" \
-        || warn "vendor install failed for $(dirname "$v") (re-run: soundjam kits --vendor <folder>)"
+for v in "$SRC_DIR"/vendor/*/; do
+    [ -d "$v" ] || continue
+    case "$(basename "$v")" in libraries|README*) continue ;; esac
+    log "installing vendor plugin $(basename "$v")"
+    as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/get-kits.sh" --vendor "${v%/}" \
+        || warn "vendor install failed for $v (re-run: soundjam kits --vendor <folder>)"
 done
+# Sample libraries (Pianobook / Kontakt / Logic folders) in vendor/libraries/ become SFZ presets
+if [ -d "$SRC_DIR/vendor/libraries" ] && [ -n "$(ls -A "$SRC_DIR/vendor/libraries" 2>/dev/null)" ]; then
+    log "importing sample libraries from vendor/libraries"
+    as_user "$PYBIN" "$INSTALL_DIR/scripts/import-library.py" "$SRC_DIR/vendor/libraries" \
+        --kits "$HOME_DIR/.config/soundjam/kits.json" || warn "library import had errors (re-run: soundjam import <folder>)"
+fi
 # user services start at boot even before the kiosk session is up
 loginctl enable-linger "$SOUNDJAM_USER" >/dev/null 2>&1 || true
 if [ -d "/run/user/$USER_UID" ]; then
