@@ -607,6 +607,16 @@ def classify(lib: Path, files: list[Path]) -> str:
     return "chromatic"
 
 
+def looks_like_drums(lib: Path, files: list[Path]) -> bool:
+    """A kit by name ("...Drums", "Stick 3-GM"?) or by its sample folders (Kick / Snare / HiHat / Crashes / Toms)."""
+    if re.search(r"drum|kit\b|perc|stick|beat", lib.name, re.I):
+        return True
+    if not files:
+        return False
+    drummy = sum(1 for f in files if DRUM_KEYWORDS.search(re.sub(r"\((.*?)\)", " ", " ".join(f.relative_to(lib).parts))))
+    return drummy >= 0.5 * len(files)
+
+
 def kit_entry(name: str, sfz: Path, kind: str, size_mb: float, source: Path, hint: str) -> dict:
     entry = {"name": name, "engine": "sfizz", "path": tidy_path(sfz), "extra_args": [],
              "source": str(source), "hint": hint}
@@ -753,7 +763,7 @@ def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path
         seen_prints[fp] = lib
         kind_src = classify(lib, files)
         size_mb = sum(f.stat().st_size for f in files) / 1e6
-        is_drums = kind_src == "drums" or (kind_src in ("dspreset", "sfz", "chromatic") and bool(re.search(r"drum|kit\b|perc", lib.name, re.I)))
+        is_drums = kind_src == "drums" or (kind_src in ("dspreset", "sfz", "chromatic") and looks_like_drums(lib, files))
         kind = force_kind if force_kind in ("drums", "keys") else ("drums" if is_drums else "keys")
         slug = slugify(name)
         log(f"- {name}  [{kind_src}, {len(files)} samples, {size_mb:.0f} MB] -> {kind}")
