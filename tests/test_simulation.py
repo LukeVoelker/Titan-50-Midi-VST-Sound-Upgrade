@@ -409,6 +409,35 @@ class Routing(SimBase):
         else:
             self.assertFalse(self.engine.save_plugin_state())
 
+    def test_carla_vst3_preset_gets_initial_state_file(self):
+        """Omni-84 style preset: a *.carxs with the plugin's "mode" is generated before the first start."""
+        import carla_state
+        k = kit("Omni-84 Chords", engine="carla", path="~/.vst3/Omni-84.vst3", plugin_format="vst3",
+                carla_state={"name": "Omni-84", "juce_params": {"mode": 2}})
+        state_dir = config.carla_state_dir(k)
+        self.engine.start_kit(k)
+        self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
+        log = "\n".join(self.engine.recent_log())
+        self.assertIn("carla-single native vst3", log)
+        files = sorted(p.name for p in state_dir.glob("*.carxs"))
+        self.assertEqual(files, ["Omni-84.carxs", "SoundJam_Sampler.carxs"])
+        text = (state_dir / "SoundJam_Sampler.carxs").read_text(encoding="utf-8")
+        self.assertIn("<Type>VST3</Type>", text)
+        self.assertIn("<Chunk>", text)
+        b64 = "".join(text.split("<Chunk>")[1].split("</Chunk>")[0].split())
+        xml = carla_state.juce_xml_from_binary(__import__("base64").b64decode(b64))
+        self.assertEqual(xml, '<PARAMS><PARAM id="mode" value="2.0"/></PARAMS>')
+        # a state the user saved from the plugin window is never overwritten
+        (state_dir / "SoundJam_Sampler.carxs").write_text("<CARLA-PRESET>saved by the plugin</CARLA-PRESET>", encoding="utf-8")
+        self.engine.start_kit(k, force=True)
+        self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
+        self.assertIn("saved by the plugin", (state_dir / "SoundJam_Sampler.carxs").read_text(encoding="utf-8"))
+        # Reset deletes them; the next start regenerates the initial state
+        self.assertEqual(self.engine.reset_plugin_state(), 2)
+        self.engine.start_kit(k, force=True)
+        self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
+        self.assertIn("SoundJam-generated", (state_dir / "SoundJam_Sampler.carxs").read_text(encoding="utf-8"))
+
 
 class ChainsAndGuitar(SimBase):
     def chain_file(self, name="hall-reverb"):

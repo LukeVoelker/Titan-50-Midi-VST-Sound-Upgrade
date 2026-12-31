@@ -221,6 +221,7 @@ def _normalise_kit(raw: dict, index: int, default_type: str = "drums") -> dict |
 
 
 DOWNLOAD_HINTS = (
+    ("omni-84", "soundjam kits --omni84  (Omni-84 folder in vendor/, ~/Downloads or a USB stick)"),
     ("sforzatron", "soundjam kits --mellotron"),
     ("salamandergrand", "soundjam kits --piano"),
     ("jrhodes", "soundjam kits --rhodes"),

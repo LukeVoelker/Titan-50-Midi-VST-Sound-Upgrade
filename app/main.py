@@ -57,6 +57,13 @@ ENGINE_LABELS = {
     "carla": "Carla", "carla-rack": "chain", "custom": "custom",
 }
 MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar"}
+
+
+def engine_label(kit: dict) -> str:
+    """'sfizz', 'DrumGizmo', ... ; Carla presets show the plugin format (VST3 / LV2 / CLAP)."""
+    if kit.get("engine") == "carla":
+        return str(kit.get("plugin_format") or "plugin").upper()
+    return ENGINE_LABELS.get(kit.get("engine"), str(kit.get("engine")))
 MODE_IDLE = {"drums": "Tap a kit to load it", "keys": "Tap a sound to load it", "guitar": "Tap a pedal chain to load it"}
 
 BASE_W, BASE_H = 800, 480
@@ -314,7 +321,7 @@ class KitButton(QPushButton):
         self.setProperty("failed", "true" if state == "failed" else "false")
         self.setProperty("loading", "true" if self.loading else "false")
         self.setProperty("missing", "true" if state == "missing" else "false")
-        engine = ENGINE_LABELS.get(self.kit["engine"], self.kit["engine"])
+        engine = engine_label(self.kit)
         suffix = {"active": "  ●  playing", "loading": "  loading...", "failed": "  ✕ failed"}.get(state, "")
         text = f"{self.kit['name']}\n{engine}{suffix}"
         if state == "missing":
@@ -481,7 +488,7 @@ class KitBrowser(QWidget):
                 self.list.setCurrentItem(it)
 
     def _item_text(self, kit: dict) -> str:
-        engine = ENGINE_LABELS.get(kit["engine"], kit["engine"])
+        engine = engine_label(kit)
         state = self._state_of(kit["id"], kit)
         suffix = {"active": "   ●  playing", "loading": "   loading...", "failed": "   ✕ failed",
                   "missing": "   ↓ not downloaded"}.get(state, "")
@@ -1028,10 +1035,15 @@ class SettingsPage(QWidget):
         rl.addLayout(trow)
         rl.addStretch(1)
         self.carla_save = mk_button("Save plugin state", "small", self._save_plugin)
+        self.carla_reset = mk_button("Reset plugin state", "small", self._reset_plugin)
         self.carla_ui = mk_button("Show plugin UI", "small", self._show_plugin_ui)
-        self.carla_save.setVisible(False)
-        self.carla_ui.setVisible(False)
-        rl.addWidget(self.carla_save)
+        for b in (self.carla_save, self.carla_reset, self.carla_ui):
+            b.setVisible(False)
+        crow = QHBoxLayout()
+        crow.setSpacing(D.px(6))
+        crow.addWidget(self.carla_save)
+        crow.addWidget(self.carla_reset)
+        rl.addLayout(crow)
         rl.addWidget(self.carla_ui)
         cols.addWidget(right, 1)
         root.addLayout(cols, 1)
@@ -1093,6 +1105,7 @@ class SettingsPage(QWidget):
             tb.set_on(s["latency_frames"] == frames)
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"
         self.carla_save.setVisible(is_carla)
+        self.carla_reset.setVisible(is_carla)
         self.carla_ui.setVisible(is_carla and bool(os.environ.get("DISPLAY")))
 
     def _set_sink(self, key: str) -> None:
@@ -1120,6 +1133,14 @@ class SettingsPage(QWidget):
     def _save_plugin(self) -> None:
         ok = self.win.engine.save_plugin_state()
         self.win.toast("Plugin state saved" if ok else "No Carla plugin running")
+
+    def _reset_plugin(self) -> None:
+        """Forget the saved plugin state and reload the preset in its initial state."""
+        kit = self.win.engine.current_kit
+        n = self.win.engine.reset_plugin_state()
+        if kit:
+            self.win.engine.start_kit(kit, force=True)
+        self.win.toast(f"Plugin state reset ({n} file{'s' if n != 1 else ''}), reloading" if n else "Nothing to reset")
 
     def _show_plugin_ui(self) -> None:
         kit = self.win.engine.current_kit
@@ -1744,7 +1765,18 @@ def main() -> int:
                 win._wizard._finish(None)
             win.grab().save(base + ".png")
             win.browser.set_view("list")
-            QTimer.singleShot(300, lambda: (win.grab().save(base + "-list.png"), win.browser.set_view("grid"), win.show_page("fx"),
+
+            def keys_then_plugin():
+                win.grab().save(base + "-list.png")
+                win.browser.set_view("grid")
+                win.set_mode("keys")
+                QApplication.processEvents()
+                win.grab().save(base + "-keys.png")
+                plug = next((k for k in win.kits if k.get("engine") == "carla" and k.get("available", True)), None)
+                if plug is not None:
+                    win.select_kit(plug, user_tap=False)
+
+            QTimer.singleShot(300, lambda: (keys_then_plugin(), win.show_page("fx"),
                                             QTimer.singleShot(400, lambda: (win.grab().save(base + "-fx.png"), win.show_page("monitor"),
                                                                             QTimer.singleShot(400, lambda: (win.grab().save(base + "-monitor.png"), win.show_page("settings"),
                                                                                                             QTimer.singleShot(400, lambda: (win.grab().save(base + "-settings.png"),

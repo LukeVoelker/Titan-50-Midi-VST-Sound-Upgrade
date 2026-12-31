@@ -229,8 +229,17 @@ class KitsFile(unittest.TestCase):
         self.assertIn("soundjam kits --mellotron", tron["missing_hint"])
         self.assertTrue(avl["available"])                     # LV2 URI cannot be checked here
         self.assertEqual(gm["available"], os.path.exists("/usr/share/sounds/sf2/FluidR3_GM.sf2"))
-        omni = next(k for k in kits if k["name"] == "Omnichord Strum")
+        omni = next(k for k in kits if k["name"] == "Omnichord Strum (synth)")
         self.assertTrue(omni["available"], omni["missing_hint"])   # bundled SFZ resolves relative to the repo
+        o84 = next(k for k in kits if k["name"] == "Omni-84 Chords")
+        self.assertEqual(o84["type"], "keys")
+        self.assertEqual(o84["carla_state"]["juce_params"]["mode"], 2)
+        if not os.path.exists(os.path.expanduser("~/.vst3/Omni-84.vst3")):
+            self.assertFalse(o84["available"])
+            self.assertIn("soundjam kits --omni84", o84["missing_hint"])
+        box = next(k for k in kits if k["name"] == "Omni-84 Rhythm Box")
+        self.assertEqual(box["type"], "drums")
+        self.assertEqual(box["midi_map"]["notes"]["38"], 43)       # Titan snare -> Omni-84 snare key
 
     def test_save_kit_order(self):
         kits = [k for k in config.load_kits() if k["type"] == "keys"]

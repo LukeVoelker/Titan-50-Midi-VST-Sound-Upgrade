@@ -142,11 +142,52 @@ Engine specifics:
 | `drumgizmo` | drumkit `.xml` | midimap auto-detected next to it (`"midimap"` to override); disk streaming on, `"drumgizmo": {"limit": "768M"}` caps RAM; multi-channel kits are summed to stereo (L/R pairs detected by name) |
 | `fluidsynth` | `.sf2` | `"fluidsynth": {"gain": 0.8, "polyphony": 64}`; drums need `force_channel: 10` |
 | `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → Save plugin state, or edit the state with the plugin UI: Settings → Show plugin UI on X11) |
+| `carla` + `"carla_state"` | same | initial plugin state written as `<id>/SoundJam_Sampler.carxs` before the first start: `{"juce_params": {"mode": 2}}` (JUCE plugins, parameters by id), `{"chunk_xml": ...}` (raw state XML) or `{"params": {"0": 2.0}}` (Carla parameter index). Written only when no saved state exists; Settings → Reset plugin state deletes it |
 | `carla-rack` | chain name or `.carxp` | a whole plugin chain; add `"audio_in": "guitar"` to feed it from the interface |
 | `custom` | – | `"command": ["drumkv1_jack", "~/kits/x.drumkv1"]` — any JACK program |
 
 Windows VSTs: install yabridge, `yabridgectl add ~/.wine/drive_c/...`, then point a `carla`
 preset at `~/.vst3/yabridge/Plugin.vst3` (or the `.so` for VST2).
+
+### Omni-84: the sampled Omnichord (vendor plugin)
+
+Dehli Musikk's **Omni-84** (free / pay what you want, <https://store.dehlimusikk.no/l/omni-84>) is the
+real Suzuki Omnichord OM-84, sampled: 84 chords, SonicStrings strum plate, keyboard, bass and the
+rhythm box, with its "Space" spring/tape convolution. It ships as a native Linux VST3 plus a 135 MB
+sample pack and a per-user `install.sh`. SoundJam runs it headless through Carla:
+
+1. Copy the downloaded `Omni-84-2.2.0/` folder (or zip) into `vendor/` of the source tree before
+   `setup.sh` (it is installed automatically), or later: `soundjam kits --omni84 [/path/to/folder]`
+   (also searches `~/Downloads`, `/media/*`, `/mnt/*`). See `vendor/README.md`.
+2. Presets appear in **Keys**: *Omni-84 Chords*, *Chords (Looped)*, *SonicStrings*, *AutoStrum*,
+   *Keyboard*, *Bass*; and in **Drums**: *Omni-84 Rhythm Box* (Titan pads mapped to its kick / snare /
+   hi-hat / clave keys).
+
+How the plugin's own "choose a preset" screen is avoided: each preset carries
+`"carla_state": {"juce_params": {"mode": N}}`; SoundJam writes that as the plugin's start-up state
+(`~/.config/soundjam/carla/<preset>/SoundJam_Sampler.carxs`) before Carla loads it, and the plugin
+restores the mode without a window. Mode numbers follow the plugin's own order: 0 Bass, 1 Chords
+(Looped), 2 Chords, 3 Drums, 4 Keyboard, 5 SonicStrings (AutoStrum), 6 SonicStrings.
+
+Key layout (MIDI note numbers; the plugin's docs call note 36 "C1"):
+
+| mode | keys |
+|---|---|
+| Chords / Chords (Looped) | 36-47 major, 48-59 minor, 60-71 7th, 72-83 minor 7th, 84-95 major 7th, 96-107 diminished, 108-119 augmented (root = key) |
+| SonicStrings | 60 one-note strum voices across the keyboard; sustain pedal holds |
+| AutoStrum | chord keys as above select the chord; **A (33) strums up, B (35) strums down**; mod wheel = strum speed. The preset is transposed down an octave so a 61-key board's lowest A/B strum |
+| Keyboard | 32 keyboard voices; the original is monophonic |
+| Bass | 24-42; transposed down an octave in the preset so it sits under your left hand |
+| Drums (Rhythm Box) | 36-42 kick, 43-48 snare, 49-54 hi-hat, 55-57 clave |
+
+If a preset ever comes up silent: Settings → *Show plugin UI* (X11 session) lets you pick the mode in
+the plugin's window, *Save plugin state* keeps it, *Reset plugin state* goes back to the generated one.
+Everything else (echo/reverb master FX, chord display, list view) works as with any other keys sound.
+
+**Decent Sampler** (free, native Linux VST3/CLAP, plays Pianobook `.dspreset` libraries and the
+Decent Sampler edition of Omni-84) can be dropped into `vendor/` the same way once its download
+(email-gated at decentsamples.com) is on hand; a preset then needs the plugin window once to choose a
+library, or a `carla_state` chunk captured from a saved state.
 
 ### Chains (effects + guitar rigs)
 

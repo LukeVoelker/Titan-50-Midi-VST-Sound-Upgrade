@@ -5,8 +5,10 @@ venv/
 *.png
 tests/sim/sim-state.json*
 /presets/chains/*.carxp
+/vendor/*
 .DS_Store
 
 !docs/screenshots/*.png
 !app/assets/*.png
 !config/plymouth/soundjam/*.png
+!/vendor/README.md

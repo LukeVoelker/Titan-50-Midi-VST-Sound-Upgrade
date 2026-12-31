@@ -6,7 +6,7 @@
 #   soundjam stop|start  stop / start the kiosk
 #   soundjam hw          hardware check (audio, MIDI, touch, displays)
 #   soundjam chains      (re)generate effect + guitar chains from installed LV2 plugins
-#   soundjam kits        download free sample kits (scripts/get-kits.sh ...)
+#   soundjam kits        download free sample kits (scripts/get-kits.sh ...); --omni84 [DIR] installs the Omni-84 plugin
 #   soundjam test [--sim] run the test suites
 #   soundjam sfz DIR     build an SFZ instrument from a folder of samples named by pitch (C3.wav, F#4.flac ...)
 #   soundjam ds2sfz DIR  convert Decent Sampler (.dspreset, Pianobook) libraries to SFZ
@@ -36,7 +36,7 @@ case "${1:-status}" in
     hw)     as_kuser bash "$APP_DIR/scripts/hw-check.sh" ;;
     chains) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/make-chains.py" --out "$KHOME/.config/soundjam/chains" "${@:2}" ;;
-    kits)   as_kuser bash "$APP_DIR/scripts/get-kits.sh" "${@:2}" ;;
+    kits)   as_kuser env SRC_DIR="${SRC_DIR:-}" APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/get-kits.sh" "${@:2}" ;;
     test)   as_kuser bash "$APP_DIR/scripts/run-tests.sh" "${@:2}" ;;
     sfz)    PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/make-sfz.py" "${@:2}" ;;

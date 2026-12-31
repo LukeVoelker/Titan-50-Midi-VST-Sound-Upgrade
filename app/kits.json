@@ -18,6 +18,7 @@
     "  plugin_format  carla only: lv2 | vst2 | vst3 | clap (guessed from path if omitted)",
     "  arch           carla only: native (default) | win64 (needs carla-bridge-win64 + wine)",
     "  cwd            carla only: folder holding SoundJam_Sampler.carxs plugin state",
+    "  carla_state    carla only: initial plugin state written before the first start (see README: Omni-84 uses {\"juce_params\": {\"mode\": N}})",
     "  command        custom only: full argv list",
     "Paths may use ~ and $HOME.",
     "midi_map.program / bank: pick a sound inside a soundfont or synth after it loads (GM programs 0-127).",
@@ -27,7 +28,8 @@
     "Third library \"guitar\": pedal chains fed from the audio interface; no MIDI needed.",
     "Paths may contain wildcards (first match is used), e.g. ~/drumkits/DRSKit*/DRSKit.xml.",
     "Mellotron presets need `soundjam kits --mellotron` (free Plogue sforzatron library, Taijiguy M400 samples).",
-    "Omnichord presets are synthesised with sfizz oscillators (bundled). Drop real samples in with `soundjam sfz <folder>`.",
+    "Omni-84 presets (the real Omnichord sample plugin by Dehli Musikk) need `soundjam kits --omni84` with its Linux folder in vendor/.",
+    "Omnichord (synth) presets are synthesised with sfizz oscillators (bundled). Drop real samples in with `soundjam sfz <folder>`.",
     "Global effects: the FX button picks a master chain for everything; a preset with its own \"fx\" overrides it."
   ],
   "kits": [
@@ -169,6 +171,46 @@
       }
     },
     {
+      "name": "Omni-84 Rhythm Box",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 3
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1,
+        "notes": {
+          "36": 36,
+          "35": 37,
+          "38": 43,
+          "40": 44,
+          "37": 45,
+          "39": 47,
+          "42": 49,
+          "44": 50,
+          "46": 52,
+          "51": 53,
+          "59": 54,
+          "41": 38,
+          "43": 39,
+          "45": 40,
+          "47": 41,
+          "48": 42,
+          "50": 46,
+          "49": 55,
+          "57": 56,
+          "53": 57,
+          "56": 57,
+          "54": 51
+        }
+      }
+    },
+    {
       "name": "My VST Kit (example)",
       "engine": "carla",
       "path": "~/.vst3/yabridge/MyDrumPlugin.vst3",
@@ -218,7 +260,105 @@
       }
     },
     {
-      "name": "Omnichord Strum",
+      "name": "Omni-84 Chords",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 2
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Omni-84 Chords (Looped)",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 1
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Omni-84 SonicStrings",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 6
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Omni-84 AutoStrum",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 5
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1,
+        "transpose": -12
+      }
+    },
+    {
+      "name": "Omni-84 Keyboard",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 4
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1
+      }
+    },
+    {
+      "name": "Omni-84 Bass",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/Omni-84.vst3",
+      "carla_state": {
+        "name": "Omni-84",
+        "juce_params": {
+          "mode": 0
+        }
+      },
+      "extra_args": [],
+      "midi_map": {
+        "force_channel": 1,
+        "transpose": -12
+      }
+    },
+    {
+      "name": "Omnichord Strum (synth)",
       "engine": "sfizz",
       "path": "presets/sfz/omnichord/omnichord-strum.sfz",
       "extra_args": [],
@@ -227,7 +367,7 @@
       }
     },
     {
-      "name": "Omnichord Chords",
+      "name": "Omnichord Chords (synth)",
       "engine": "sfizz",
       "path": "presets/sfz/omnichord/omnichord-chords.sfz",
       "extra_args": [],
@@ -236,7 +376,7 @@
       }
     },
     {
-      "name": "Omnichord Sonic Strings",
+      "name": "Omnichord Sonic Strings (synth)",
       "engine": "sfizz",
       "path": "presets/sfz/omnichord/omnichord-sonic-strings.sfz",
       "extra_args": [],

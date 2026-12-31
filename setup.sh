@@ -89,7 +89,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
     PIPEWIRE="pipewire pipewire-bin pipewire-audio pipewire-alsa pipewire-pulse pipewire-jack wireplumber"
     ENGINES="sfizz drumgizmo fluidsynth fluid-soundfont-gm"
     PYQT="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
-    CARLA="carla liblo7"
+    CARLA="carla liblo7 libfreetype6 libxcursor1 libxinerama1 libxrandr2"   # JUCE plugins (Omni-84) need the X/freetype libs even headless
     PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2
              setbfree zynaddsubfx-lv2 amsynth helm synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
@@ -119,7 +119,7 @@ fi
 log "installing SoundJam to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 if [ "$(readlink -f "$SRC_DIR")" != "$(readlink -f "$INSTALL_DIR")" ]; then
-    rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude '*.png' \
+    rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude '*.png' --exclude vendor \
           "$SRC_DIR/" "$INSTALL_DIR/"
 fi
 chmod +x "$INSTALL_DIR"/kiosk/soundjam-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$INSTALL_DIR"/kiosk/xinitrc \
@@ -226,6 +226,16 @@ fi
 # first-run kit list (the app also does this, but having it in place helps editing over SSH)
 [ -f "$HOME_DIR/.config/soundjam/kits.json" ] || install -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" -m 644 \
         "$SRC_DIR/app/kits.json" "$HOME_DIR/.config/soundjam/kits.json"
+
+# ----------------------------------------------------------------------------- vendor plugins
+# Anything dropped into vendor/<Name>/ with the vendor's own per-user install.sh (e.g. the
+# Omni-84 Omnichord plugin, see vendor/README.md) is installed for the SoundJam user.
+for v in "$SRC_DIR"/vendor/*/install.sh; do
+    [ -f "$v" ] || continue
+    log "installing vendor plugin $(basename "$(dirname "$v")")"
+    as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/get-kits.sh" --vendor "$(dirname "$v")" \
+        || warn "vendor install failed for $(dirname "$v") (re-run: soundjam kits --vendor <folder>)"
+done
 # user services start at boot even before the kiosk session is up
 loginctl enable-linger "$SOUNDJAM_USER" >/dev/null 2>&1 || true
 if [ -d "/run/user/$USER_UID" ]; then
@@ -286,6 +296,7 @@ $(printf '\033[1;32m')SoundJam installed.$(printf '\033[0m')
   Presets:    $HOME_DIR/.config/soundjam/kits.json
   Chains:     $HOME_DIR/.config/soundjam/chains/   (effects + guitar rigs, generated)
   Kits:       $HOME_DIR/drumkits/                (scripts/get-kits.sh downloads free ones)
+  Plugins:    vendor/<Name>/install.sh            (Omni-84 etc.: soundjam kits --omni84)
   Kiosk:      systemctl status soundjam-kiosk      | journalctl -u soundjam-kiosk -f
   Helper:     soundjam status | soundjam logs | soundjam restart | soundjam hw | soundjam test
 

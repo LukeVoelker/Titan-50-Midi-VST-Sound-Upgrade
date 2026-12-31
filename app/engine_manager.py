@@ -44,6 +44,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+import carla_state
 import pipewire as pw
 from config import (DEMO, ENGINE_CLIENT_NAME, MIDI_PORT_NAME, carla_state_dir,
                     expand_path, find_chain, save_settings)
@@ -234,6 +235,10 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
         argv += extra
         env["CARLA_CLIENT_NAME"] = ENGINE_CLIENT_NAME    # state file = <client name>.carxs in cwd
         cwd = str(carla_state_dir(kit))
+        if kit.get("carla_state"):
+            # Presets that must start in a known plugin state (e.g. Omni-84's "mode")
+            # get a generated *.carxs before the first start; a saved state wins.
+            carla_state.ensure_state_files(kit, Path(cwd), ENGINE_CLIENT_NAME, path, fmt)
         return argv, env, cwd
 
     if engine in ("carla-rack", "chain"):
@@ -532,6 +537,13 @@ class EngineManager(QObject):
 
     def relink_async(self) -> None:
         threading.Thread(target=self._relink_safe, name="relink", daemon=True).start()
+
+    def reset_plugin_state(self) -> int:
+        """Delete the current Carla preset's *.carxs files (saved or generated); returns the count."""
+        kit = self._kit
+        if not kit or kit.get("engine") != "carla":
+            return 0
+        return carla_state.reset_state_files(kit, carla_state_dir(kit), ENGINE_CLIENT_NAME)
 
     def save_plugin_state(self) -> bool:
         """Carla single-plugin presets: ask the bridge to write its *.carxs state file (SIGUSR1)."""
