@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# drumos - maintenance helper for SSH sessions.
+#   drumos status      service + engine state
+#   drumos logs        follow the kiosk/app log
+#   drumos restart     restart the kiosk (UI + engine)
+#   drumos stop|start  stop / start the kiosk
+#   drumos hw          hardware check (audio, MIDI, touch, displays)
+#   drumos chains      (re)generate effect + guitar chains from installed LV2 plugins
+#   drumos kits        download free sample kits (scripts/get-kits.sh ...)
+#   drumos test [--sim] run the test suites
+#   drumos edit        edit the preset list (kits.json) with nano
+#   drumos update      pull the latest source from git and reinstall
+set -u
+APP_DIR="${APP_DIR:-/opt/drumos}"
+[ -r /etc/drumos/kiosk.conf ] && . /etc/drumos/kiosk.conf
+KUSER="$(systemctl show -p User --value drumos-kiosk.service 2>/dev/null)"
+KUSER="${KUSER:-${SUDO_USER:-$USER}}"
+KHOME="$(getent passwd "$KUSER" | cut -d: -f6)"
+as_kuser() { if [ "$(id -un)" = "$KUSER" ]; then "$@"; else sudo -u "$KUSER" -H env XDG_RUNTIME_DIR="/run/user/$(id -u "$KUSER")" "$@"; fi; }
+
+case "${1:-status}" in
+    status)
+        systemctl status drumos-kiosk.service --no-pager -l | head -n 12
+        echo
+        as_kuser systemctl --user status pipewire wireplumber --no-pager 2>/dev/null | grep -E 'Active:|●' | sed 's/^/  /'
+        echo
+        echo "  settings: $(cat "$KHOME/.config/drumos/settings.json" 2>/dev/null | tr -d '\n ' | cut -c1-200)"
+        pgrep -a -f 'sfizz_jack|drumgizmo|fluidsynth|carla-bridge|carla-rack' | sed 's/^/  engine: /' || echo "  engine: none running"
+        ;;
+    logs)   journalctl -u drumos-kiosk.service -f -n 100 ;;
+    restart) sudo systemctl restart drumos-kiosk.service && echo "kiosk restarting" ;;
+    stop)   sudo systemctl stop drumos-kiosk.service ;;
+    start)  sudo systemctl start drumos-kiosk.service ;;
+    hw)     as_kuser bash "$APP_DIR/scripts/hw-check.sh" ;;
+    chains) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser "$PY" "$APP_DIR/scripts/make-chains.py" --out "$KHOME/.config/drumos/chains" "${@:2}" ;;
+    kits)   as_kuser bash "$APP_DIR/scripts/get-kits.sh" "${@:2}" ;;
+    test)   as_kuser bash "$APP_DIR/scripts/run-tests.sh" "${@:2}" ;;
+    edit)   as_kuser "${EDITOR:-nano}" "$KHOME/.config/drumos/kits.json" ;;
+    update) cd "$APP_DIR" && sudo -u "$KUSER" git pull --ff-only && sudo ./setup.sh --skip-apt --user "$KUSER" ;;
+    *) sed -n '2,14p' "$0" ;;
+esac

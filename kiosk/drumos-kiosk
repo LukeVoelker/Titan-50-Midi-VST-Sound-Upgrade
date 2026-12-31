@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# DrumOS kiosk launcher - started on tty1 by drumos-kiosk.service as the DrumOS user.
+# Starts a minimal compositor (Cage/Wayland by default, Openbox/X11 optional)
+# that runs nothing but the DrumOS touch UI, fullscreen, no cursor, no keyboard needed.
+set -u
+
+CONF=/etc/drumos/kiosk.conf
+[ -r "$CONF" ] && . "$CONF"
+BACKEND="${BACKEND:-cage}"
+APP_DIR="${APP_DIR:-/opt/drumos}"
+LOG_TAG="drumos-kiosk"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export QT_QPA_PLATFORMTHEME=""
+export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.*=false}"
+export DRUMOS_KIOSK=1
+
+log() { echo "$LOG_TAG: $*"; logger -t "$LOG_TAG" "$*" 2>/dev/null || true; }
+
+# The user's PipeWire is socket activated; give it (and the USB devices) a
+# moment so the first preset load does not race the audio stack.
+for _ in $(seq 1 40); do
+    pw-dump >/dev/null 2>&1 && break
+    sleep 0.5
+done
+
+case "$BACKEND" in
+    cage|wayland)
+        export XDG_SESSION_TYPE=wayland
+        export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet
+        export QT_QPA_PLATFORM=wayland
+        export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+        [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
+        log "starting cage"
+        # -d: no client side decorations, -s: allow VT switching (Ctrl+Alt+F2 for maintenance)
+        exec cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
+        ;;
+    openbox|x11)
+        export XDG_SESSION_TYPE=x11
+        export QT_QPA_PLATFORM=xcb
+        log "starting X11/openbox"
+        exec startx "$APP_DIR/kiosk/xinitrc" -- vt1 -nocursor -keeptty -quiet
+        ;;
+    none)
+        # no compositor: run the app directly (for an existing desktop session)
+        exec "$APP_DIR/kiosk/run-app.sh" --windowed
+        ;;
+    *)
+        log "unknown BACKEND '$BACKEND' in $CONF"
+        exit 1
+        ;;
+esac

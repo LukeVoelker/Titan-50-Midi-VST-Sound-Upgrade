@@ -1,0 +1,230 @@
+"""Tests for pw-dump parsing, stereo classification and engine command lines."""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ.setdefault("DRUMOS_DEMO", "1")
+os.environ.setdefault("DRUMOS_CONFIG_DIR", tempfile.mkdtemp(prefix="drumos-test-"))
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+
+_app = QCoreApplication.instance() or QCoreApplication([])
+
+import config  # noqa: E402
+import engine_manager as em  # noqa: E402
+import pipewire as pw  # noqa: E402
+
+
+def port(pid, node, name, direction="output", fmt="32 bit float mono audio", channel=None, alias=None):
+    props = {"node.id": node, "port.name": name, "format.dsp": fmt}
+    if channel:
+        props["audio.channel"] = channel
+    if alias:
+        props["port.alias"] = alias
+    return {"id": pid, "type": "PipeWire:Interface:Port", "info": {"direction": direction, "props": props}}
+
+
+SAMPLE_DUMP = [
+    {"id": 1, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+     "metadata": [{"subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON",
+                   "value": {"name": "alsa_output.pci-0000_00_1f.3.analog-stereo"}}]},
+    {"id": 10, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": 4242,
+                                                                        "application.name": "drumgizmo"}}},
+    {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "DrumGizmo", "client.id": 10}}},
+    port(21, 20, "drumgizmo_midiin", "input", "8 bit raw midi"),
+    port(22, 20, "AmbL"), port(23, 20, "AmbR"), port(24, 20, "Kdrum_back"), port(25, 20, "OHL"),
+    port(26, 20, "OHR"), port(27, 20, "Snare_top"),
+    {"id": 30, "type": "PipeWire:Interface:Node", "info": {"props": {
+        "node.name": "alsa_output.usb-Simmons_Titan_50-00.analog-stereo", "node.description": "Titan 50",
+        "media.class": "Audio/Sink"}}},
+    port(31, 30, "playback_FL", "input", channel="FL"), port(32, 30, "playback_FR", "input", channel="FR"),
+    {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {
+        "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "node.description": "Built-in Audio",
+        "media.class": "Audio/Sink"}}},
+    port(41, 40, "playback_FL", "input", channel="FL"), port(42, 40, "playback_FR", "input", channel="FR"),
+    {"id": 50, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "Midi-Bridge"}}},
+    port(51, 50, "DrumOS:(capture_0) DrumOS_MIDI_Out", "output", "8 bit raw midi", alias="DrumOS:DrumOS_MIDI_Out"),
+    {"id": 60, "type": "PipeWire:Interface:Link", "info": {"output-port-id": 22, "input-port-id": 41}},
+    {"id": 99, "type": "PipeWire:Interface:Node"},  # object without props must not crash the parser
+]
+
+
+class ParseDump(unittest.TestCase):
+    def setUp(self):
+        self.g = pw._parse_dump(SAMPLE_DUMP)
+
+    def test_pid_matching(self):
+        nodes = self.g.nodes_for_pids([4242])
+        self.assertEqual([n.name for n in nodes], ["DrumGizmo"])
+        self.assertEqual(len(nodes[0].midi_inputs()), 1)
+        self.assertEqual(len(nodes[0].audio_outputs()), 6)
+
+    def test_sinks_and_default(self):
+        self.assertEqual(len(self.g.sinks()), 2)
+        self.assertEqual(self.g.default_sink().description, "Built-in Audio")
+        titan = self.g.find_sink(r"simmons|titan")
+        self.assertIsNotNone(titan)
+        l, r = pw.sink_stereo_inputs(titan)
+        self.assertEqual((l.name, r.name), ("playback_FL", "playback_FR"))
+
+    def test_router_port_lookup(self):
+        ports = self.g.ports_matching(config.MIDI_PORT_NAME, direction="out", midi=True)
+        self.assertEqual([p.id for p in ports], [51])
+
+    def test_links(self):
+        self.assertTrue(self.g.has_link(22, 41))
+        self.assertFalse(self.g.has_link(22, 31))
+        self.assertEqual(self.g.links_from(22)[0].id, 60)
+
+
+class StereoClassification(unittest.TestCase):
+    def ports(self, names):
+        return [pw.Port(i, 1, n, "", "out", False) for i, n in enumerate(names)]
+
+    def test_plain_stereo(self):
+        l, r = em.classify_stereo(self.ports(["output_left", "output_right"]))
+        self.assertEqual(([p.name for p in l], [p.name for p in r]), (["output_left"], ["output_right"]))
+
+    def test_numbered_stereo(self):
+        l, r = em.classify_stereo(self.ports(["audio-out2", "audio-out1"]))
+        self.assertEqual(([p.name for p in l], [p.name for p in r]), (["audio-out1"], ["audio-out2"]))
+
+    def test_fluidsynth_names(self):
+        l, r = em.classify_stereo(self.ports(["left", "right"]))
+        self.assertEqual(([p.name for p in l], [p.name for p in r]), (["left"], ["right"]))
+
+    def test_drumgizmo_multichannel(self):
+        names = ["AmbL", "AmbR", "Kdrum_back", "Kdrum_front", "Hihat", "OHL", "OHR", "Ride",
+                 "Snare_bottom", "Snare_top", "Tom1", "Tom2", "Tom3", "Tom4", "Bell"]
+        l, r = em.classify_stereo(self.ports(names))
+        ln, rn = [p.name for p in l], [p.name for p in r]
+        self.assertIn("AmbL", ln)
+        self.assertNotIn("AmbL", rn)
+        self.assertIn("AmbR", rn)
+        self.assertNotIn("AmbR", ln)
+        self.assertIn("OHL", ln)
+        self.assertIn("OHR", rn)
+        for mono in ("Kdrum_back", "Hihat", "Ride", "Snare_top", "Tom1", "Bell"):
+            self.assertIn(mono, ln)
+            self.assertIn(mono, rn)
+        self.assertEqual(len(ln), len(rn))
+
+    def test_mono(self):
+        l, r = em.classify_stereo(self.ports(["out"]))
+        self.assertEqual(l, r)
+
+    def test_override(self):
+        l, r = em.classify_stereo(self.ports(["A", "B", "C"]), {"left": ["A", "C"], "right": ["B"]})
+        self.assertEqual([p.name for p in l], ["A", "C"])
+        self.assertEqual([p.name for p in r], ["B"])
+
+
+class Commands(unittest.TestCase):
+    settings = config.DEFAULT_SETTINGS
+
+    def test_sfizz(self):
+        kit = {"id": "k", "name": "k", "engine": "sfizz", "path": "~/kits/a.sfz", "extra_args": ["--oversampling", "2"]}
+        argv, env, cwd = em.build_command(kit, self.settings)
+        self.assertEqual(argv[0], "sfizz_jack")
+        self.assertIn("--client_name", argv)
+        self.assertIn("--preload_size", argv)
+        self.assertEqual(argv[-1], os.path.expanduser("~/kits/a.sfz"))
+        self.assertEqual(env["PIPEWIRE_LATENCY"], "128/48000")
+        self.assertNotIn("DISPLAY", env)
+        self.assertEqual(argv[-3:-1], ["--oversampling", "2"])
+
+    def test_fluidsynth(self):
+        kit = {"id": "k", "name": "k", "engine": "fluidsynth", "path": "/x.sf2", "extra_args": []}
+        argv, env, cwd = em.build_command(kit, self.settings)
+        self.assertEqual(argv[:5], ["fluidsynth", "-a", "jack", "-m", "jack"])
+        self.assertNotIn("-i", argv)
+        self.assertIn("audio.jack.id=DrumOS_Sampler", argv)
+
+    def test_drumgizmo_with_explicit_midimap_and_streaming(self):
+        kit = {"id": "k", "name": "k", "engine": "drumgizmo", "path": "/kits/DRSKit/DRSKit.xml",
+               "midimap": "/kits/DRSKit/Midimap.xml", "extra_args": []}
+        argv, env, cwd = em.build_command(kit, self.settings)
+        self.assertEqual(argv[:7], ["drumgizmo", "-i", "jackmidi", "-I", "midimap=/kits/DRSKit/Midimap.xml", "-o", "jackaudio"])
+        self.assertIn("-s", argv)
+        self.assertEqual(argv[argv.index("-S") + 1], "limit=768M,chunk_size=1024")
+        self.assertEqual(argv[-1], "/kits/DRSKit/DRSKit.xml")
+
+    def test_drumgizmo_autodetects_midimap(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "Kit.xml").write_text("<drumkit/>")
+            Path(d, "Kit_midimap.xml").write_text("<midimap/>")
+            kit = {"id": "k", "name": "k", "engine": "drumgizmo", "path": str(Path(d, "Kit.xml")), "extra_args": []}
+            argv, env, cwd = em.build_command(kit, self.settings)
+            self.assertIn(f"midimap={Path(d, 'Kit_midimap.xml')}", argv)
+
+    def test_drumgizmo_missing_midimap_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "Kit.xml").write_text("<drumkit/>")
+            kit = {"id": "k", "name": "k", "engine": "drumgizmo", "path": str(Path(d, "Kit.xml")), "extra_args": []}
+            with self.assertRaises(em.KitError):
+                em.build_command(kit, self.settings)
+
+    def test_carla_lv2_uri(self):
+        kit = {"id": "avl", "name": "AVL", "engine": "carla", "path": "http://gareus.org/oss/lv2/avldrums#BlackPearl",
+               "extra_args": []}
+        argv, env, cwd = em.build_command(kit, self.settings)
+        self.assertEqual(argv, ["carla-single", "native", "lv2", "http://gareus.org/oss/lv2/avldrums#BlackPearl"])
+        self.assertEqual(env["CARLA_CLIENT_NAME"], "DrumOS_Sampler")
+        self.assertTrue(Path(cwd).is_dir())
+
+    def test_carla_vst3_guess_and_show_ui(self):
+        os.environ["DISPLAY"] = ":0"
+        kit = {"id": "v", "name": "V", "engine": "carla", "path": "~/.vst3/yabridge/X.vst3", "extra_args": []}
+        argv, env, cwd = em.build_command(kit, self.settings, show_ui=True)
+        self.assertEqual(argv[2], "vst3")
+        self.assertEqual(env.get("DISPLAY"), ":0")
+        argv, env, cwd = em.build_command(kit, self.settings, show_ui=False)
+        self.assertNotIn("DISPLAY", env)
+
+    def test_custom(self):
+        kit = {"id": "c", "name": "c", "engine": "custom", "command": ["drumkv1_jack", "~/k.drumkv1"], "extra_args": []}
+        argv, env, cwd = em.build_command(kit, self.settings)
+        self.assertEqual(argv, ["drumkv1_jack", os.path.expanduser("~/k.drumkv1")])
+
+    def test_guess_format(self):
+        self.assertEqual(em.guess_plugin_format("/a/b.so"), "vst2")
+        self.assertEqual(em.guess_plugin_format("/a/b.clap"), "clap")
+        self.assertEqual(em.guess_plugin_format("urn:foo"), "lv2")
+
+
+class KitsFile(unittest.TestCase):
+    def test_sample_kits_load_and_remap_persists(self):
+        kits = config.load_kits()
+        self.assertGreaterEqual(len(kits), 5)
+        ids = [k["id"] for k in kits]
+        self.assertEqual(len(ids), len(set(ids)))
+        kid = kits[0]["id"]
+        self.assertTrue(config.update_kit_midi_notes(kid, 38, 40))
+        again = config.load_kits()
+        self.assertEqual(again[0]["midi_map"]["notes"]["38"], 40)
+        self.assertTrue(config.update_kit_midi_notes(kid, 38, None))
+        self.assertNotIn("38", config.load_kits()[0]["midi_map"].get("notes", {}))
+
+    def test_keys_presets_load_with_type(self):
+        kits = config.load_kits()
+        types = {k["type"] for k in kits}
+        self.assertEqual(types, {"drums", "keys", "guitar"})
+        piano = next(k for k in kits if k["name"] == "Grand Piano")
+        self.assertEqual(piano["type"], "keys")
+        self.assertEqual(piano["midi_map"]["program"], 0)
+        self.assertTrue(all(k["type"] == "drums" for k in kits if k["engine"] == "drumgizmo"))
+
+    def test_settings_roundtrip(self):
+        s = config.load_settings()
+        s["latency_frames"] = 64
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["latency_frames"], 64)
+        s["latency_frames"] = 128
+        config.save_settings(s)
+
+
+if __name__ == "__main__":
+    unittest.main()

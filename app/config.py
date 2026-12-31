@@ -1,0 +1,296 @@
+"""
+DrumOS - paths, persistent settings and kit definitions.
+
+Everything user-editable lives in ~/.config/drumos/:
+    kits.json      the kit list (copied from app/kits.json on first run)
+    settings.json  UI/audio settings written by the app itself
+    carla/<kit>/   per-kit working directory for Carla plugin state (*.carxs)
+
+Set DRUMOS_DEMO=1 to run the UI on a machine without PipeWire/MIDI hardware
+(all backends are faked) - handy for previewing the interface on a laptop.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("drumos.config")
+
+APP_NAME = "DrumOS"
+APP_DIR = Path(__file__).resolve().parent
+DEMO = os.environ.get("DRUMOS_DEMO") == "1"
+
+CONFIG_DIR = Path(os.environ.get("DRUMOS_CONFIG_DIR") or (Path.home() / ".config" / "drumos"))
+KITS_FILE = Path(os.environ.get("DRUMOS_KITS") or (CONFIG_DIR / "kits.json"))
+SETTINGS_FILE = CONFIG_DIR / "settings.json"
+SAMPLE_KITS_FILE = APP_DIR / "kits.json"
+CARLA_STATE_DIR = CONFIG_DIR / "carla"
+
+# Name of the ALSA sequencer client and of the virtual output port created by
+# midi_router.py. PipeWire exposes the port through its ALSA-seq bridge, and
+# engine_manager.py links it to whichever sampler is running.
+MIDI_CLIENT_NAME = "DrumOS"
+MIDI_PORT_NAME = "DrumOS_MIDI_Out"
+
+# JACK client name we ask every engine to use (where the engine lets us).
+ENGINE_CLIENT_NAME = "DrumOS_Sampler"
+
+ENGINES = ("sfizz", "drumgizmo", "fluidsynth", "carla", "carla-rack", "chain", "custom")
+PRESET_TYPES = ("drums", "keys", "guitar")
+CHAINS_DIR = CONFIG_DIR / "chains"
+BUNDLED_CHAINS_DIR = APP_DIR.parent / "presets" / "chains"
+
+LATENCY_CHOICES = (64, 128, 256)
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    # ---- audio -----------------------------------------------------------
+    "latency_frames": 128,          # 64 / 128 / 256 (see LATENCY_CHOICES)
+    "sample_rate": 48000,
+    "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
+    # "titan" / "analog" or an explicit PipeWire node.name
+    "audio_output": "titan",
+    "sink_patterns": {
+        # Regular expressions matched (case-insensitively) against the sink's
+        # node.name / node.description / node.nick.
+        "titan": r"simmons|titan",
+        "analog": r"alsa_output\.pci-.*(analog|hdmi)",
+    },
+    "fallback_to_default_sink": True,   # if the preferred sink is absent, use the default one
+    # Capture devices for presets with "audio_in" (guitar chains)
+    "source_patterns": {
+        "guitar": r"alsa_input\.usb-(?!.*(simmons|titan))",   # any USB audio interface that is not the Titan
+        "titan": r"simmons|titan",
+    },
+    "volume_step": 0.05,
+    # ---- MIDI ------------------------------------------------------------
+    # Every hardware MIDI input matching this regex is merged (Titan 50, a
+    # keyboard, both). "." = everything except loopback/virtual ports.
+    "midi_input_pattern": ".",
+    "midi_input_exact": "",                   # exact port name chosen in Settings (wins if set)
+    # ---- engines ---------------------------------------------------------
+    "engine_load_timeout_s": 240,   # big DrumGizmo kits can take a while to open
+    "engine_auto_restart": True,    # relaunch an engine that crashed (max 3 times / minute)
+    "drumgizmo": {"streaming": True, "limit": "768M", "chunk_size": 1024},
+    "sfizz": {"preload_size": 8192, "num_voices": 64},
+    "fluidsynth": {"gain": 0.8, "polyphony": 64},
+    # ---- UI --------------------------------------------------------------
+    "mode": "drums",                # "drums" | "keys" - which preset library the grid shows
+    "autoload_last_kit": True,
+    "last_kit": None,
+    "hide_cursor": True,
+    "kits_per_page": 4,
+    "show_visualizer": True,
+}
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+
+def expand_path(p: str | os.PathLike | None) -> str | None:
+    """Expand ~ and $VARS. URIs (lv2 plugins) are returned untouched."""
+    if p is None:
+        return None
+    s = str(p)
+    if "://" in s:
+        return s
+    return os.path.expandvars(os.path.expanduser(s))
+
+
+def slugify(name: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-").lower()
+    return s or "kit"
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------- #
+# settings
+# --------------------------------------------------------------------------- #
+
+def load_settings() -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    try:
+        if SETTINGS_FILE.exists():
+            with open(SETTINGS_FILE, encoding="utf-8") as fh:
+                data = json.load(fh) or {}
+    except Exception as exc:  # corrupt file: fall back to defaults, keep a copy
+        log.error("settings.json unreadable (%s); using defaults", exc)
+        try:
+            shutil.copy(SETTINGS_FILE, SETTINGS_FILE.with_suffix(".broken"))
+        except OSError:
+            pass
+    merged = deep_merge(DEFAULT_SETTINGS, data)
+    if merged["latency_frames"] not in LATENCY_CHOICES:
+        merged["latency_frames"] = 128
+    return merged
+
+
+def save_settings(settings: dict[str, Any]) -> None:
+    try:
+        _atomic_write_json(SETTINGS_FILE, settings)
+    except OSError as exc:
+        log.error("could not save settings: %s", exc)
+
+
+# --------------------------------------------------------------------------- #
+# kits
+# --------------------------------------------------------------------------- #
+
+def ensure_user_kits_file() -> Path:
+    """First run: copy the sample kits.json next to the app into ~/.config."""
+    if not KITS_FILE.exists():
+        KITS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if SAMPLE_KITS_FILE.exists():
+            shutil.copy(SAMPLE_KITS_FILE, KITS_FILE)
+            log.info("created %s from sample", KITS_FILE)
+        else:
+            _atomic_write_json(KITS_FILE, {"kits": []})
+    return KITS_FILE
+
+
+def _normalise_kit(raw: dict, index: int, default_type: str = "drums") -> dict | None:
+    """Validate one preset entry; returns None (and logs) if it is unusable."""
+    if not isinstance(raw, dict):
+        log.warning("kit #%d is not an object - skipped", index)
+        return None
+    kit = copy.deepcopy(raw)
+    kit.setdefault("name", f"Kit {index + 1}")
+    kit["type"] = str(kit.get("type") or default_type).lower()
+    if kit["type"] not in PRESET_TYPES:
+        kit["type"] = default_type
+    engine = str(kit.get("engine", "")).lower()
+    if engine not in ENGINES:
+        log.warning("kit %r: unknown engine %r - skipped", kit["name"], engine)
+        return None
+    kit["engine"] = engine
+    if engine != "custom" and not kit.get("path"):
+        log.warning("kit %r: missing 'path' - skipped", kit["name"])
+        return None
+    if engine in ("carla-rack", "chain"):
+        kit["engine"] = "carla-rack"
+    if engine == "custom" and not kit.get("command"):
+        log.warning("kit %r: custom engine needs a 'command' list - skipped", kit["name"])
+        return None
+    kit.setdefault("extra_args", [])
+    if not isinstance(kit["extra_args"], list):
+        kit["extra_args"] = [str(kit["extra_args"])]
+    kit.setdefault("midi_map", {})
+    kit.setdefault("env", {})
+    kit["id"] = kit.get("id") or slugify(kit["name"])
+    return kit
+
+
+def load_kits() -> list[dict]:
+    path = ensure_user_kits_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except Exception as exc:
+        log.error("kits.json unreadable: %s", exc)
+        return []
+    if isinstance(doc, dict):
+        # "kits" are drum presets, "keys" are keyboard/instrument presets;
+        # either list may also carry an explicit "type".
+        raw_entries = [(k, "drums") for k in (doc.get("kits") or [])] + \
+                      [(k, "keys") for k in (doc.get("keys") or [])] + \
+                      [(k, "guitar") for k in (doc.get("guitar") or [])]
+    else:
+        raw_entries = [(k, "drums") for k in (doc or [])]
+    kits: list[dict] = []
+    seen: set[str] = set()
+    for i, (raw, default_type) in enumerate(raw_entries):
+        kit = _normalise_kit(raw, i, default_type)
+        if kit is None:
+            continue
+        # make ids unique so the UI can address kits reliably
+        base, n = kit["id"], 2
+        while kit["id"] in seen:
+            kit["id"] = f"{base}-{n}"
+            n += 1
+        seen.add(kit["id"])
+        kits.append(kit)
+    return kits
+
+
+def update_kit_midi_notes(kit_id: str, note_in: int, note_out: int | None) -> bool:
+    """
+    Persist a single note remap (or remove it when note_out is None) into the
+    user's kits.json. Used by the MIDI monitor's "map pad" feature.
+    """
+    path = ensure_user_kits_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except Exception as exc:
+        log.error("kits.json unreadable: %s", exc)
+        return False
+    kits = (doc.get("kits", []) + doc.get("keys", []) + doc.get("guitar", [])) if isinstance(doc, dict) else doc
+    for raw in kits:
+        if not isinstance(raw, dict):
+            continue
+        if (raw.get("id") or slugify(raw.get("name", ""))) != kit_id:
+            continue
+        mm = raw.setdefault("midi_map", {})
+        notes = mm.setdefault("notes", {})
+        if note_out is None:
+            notes.pop(str(note_in), None)
+        else:
+            notes[str(note_in)] = int(note_out)
+        try:
+            _atomic_write_json(path, doc)
+            return True
+        except OSError as exc:
+            log.error("could not write kits.json: %s", exc)
+            return False
+    log.warning("kit %s not found in kits.json", kit_id)
+    return False
+
+
+def carla_state_dir(kit: dict) -> Path:
+    """Working directory for a Carla kit; the bridge stores <client>.carxs here."""
+    custom = kit.get("cwd")
+    if custom:
+        d = Path(expand_path(custom))
+    else:
+        d = CARLA_STATE_DIR / kit["id"]
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def find_chain(name: str) -> Path | None:
+    """
+    Resolve an effects/pedal chain by name or path: ~/.config/drumos/chains/<name>.carxp
+    (generated on the device by scripts/make-chains.py), then the bundled presets dir.
+    """
+    p = Path(expand_path(name))
+    if p.suffix.lower() == ".carxp" and p.exists():
+        return p
+    stem = p.stem if p.suffix.lower() == ".carxp" else p.name
+    for folder in (CHAINS_DIR, BUNDLED_CHAINS_DIR):
+        cand = folder / f"{stem}.carxp"
+        if cand.exists():
+            return cand
+    return None

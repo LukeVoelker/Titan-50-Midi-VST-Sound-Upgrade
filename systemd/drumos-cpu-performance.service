@@ -1,0 +1,13 @@
+# Keep the CPU at full clock: frequency scaling adds latency spikes under a light,
+# bursty load like a drum sampler.
+[Unit]
+Description=DrumOS: set CPU frequency governor to performance
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$g" ] && echo performance > "$g" || true; done; for p in /sys/devices/system/cpu/cpu*/power/energy_perf_bias; do [ -w "$p" ] && echo 0 > "$p" || true; done'
+
+[Install]
+WantedBy=multi-user.target

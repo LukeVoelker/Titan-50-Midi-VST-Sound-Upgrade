@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+venv/
+*.log
+*.png
+tests/sim/sim-state.json*
+/presets/chains/*.carxp
+.DS_Store

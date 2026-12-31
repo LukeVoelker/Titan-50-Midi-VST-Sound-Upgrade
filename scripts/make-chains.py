@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Generate DrumOS effect / guitar-pedal chains as Carla rack projects (.carxp).
+
+Carla's rack mode processes plugins serially (input -> plugin 1 -> ... -> output),
+so a chain is just an ordered list of LV2 plugins. Plugin URIs differ between
+distro versions, so every step is a list of regular expressions matched against
+the LV2 plugins actually installed (`lv2ls`); the first match is used and a
+missing optional step is skipped.
+
+    scripts/make-chains.py                   # write ~/.config/drumos/chains/*.carxp
+    scripts/make-chains.py --list            # show what would be built
+    scripts/make-chains.py --uris uris.txt   # use a URI list instead of lv2ls (tests)
+
+Build your own chain instead: run `carla-rack` on any Linux desktop, add
+plugins, File -> Save As -> my-rig.carxp, copy it to ~/chains/ on the NUC and
+reference it from kits.json ("path" or "fx").
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+# step = (display name, [uri regex, ...], required)
+AMP = ("Amp", [r"gx_amp_stereo#", r"gx_amp#", r"gx_jcm800pre", r"gxmetal_head", r"calf.*Saturator"], True)
+CAB = ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], False)
+TS = ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_bajatubedriver", r"gx_overdrive", r"gx_scream"], False)
+DIST = ("Distortion", [r"gx_distortion", r"gxmetal_amp", r"gx_scream", r"gx_voodoo"], False)
+CHORUS = ("Chorus", [r"gx_chorus_stereo", r"calf.*MultiChorus", r"gx_flanger", r"calf.*Flanger"], False)
+DELAY = ("Delay", [r"gx_delay_stereo", r"gx_digital_delay", r"gx_tubedelay", r"calf.*VintageDelay", r"gx_echo_stereo"], False)
+REVERB_ROOM = ("Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo", r"urn:dragonfly:hall"], False)
+REVERB_HALL = ("Hall Reverb", [r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1", r"gx_reverb_stereo"], True)
+REVERB_PLATE = ("Plate Reverb", [r"urn:dragonfly:plate", r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1"], True)
+COMP = ("Compressor", [r"gx_compressor", r"calf.*Compressor$", r"x42.*darc", r"lsp.*compressor_stereo", r"zam.*ZamComp"], False)
+EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False)
+TREM = ("Tremolo", [r"gx_tremolo", r"gx_tubetremelo", r"calf.*Pulsator"], False)
+LIMIT = ("Limiter", [r"x42.*dpl", r"calf.*Limiter$", r"lsp.*limiter_stereo", r"zam.*ZaMaximX2"], False)
+
+CHAINS: dict[str, tuple[str, list]] = {
+    # effects for drums / keys (insert after the engine with "fx": "<name>")
+    "hall-reverb":   ("Hall Reverb", [REVERB_HALL]),
+    "plate-reverb":  ("Plate Reverb", [REVERB_PLATE]),
+    "chorus-delay":  ("Chorus + Delay", [CHORUS, DELAY]),
+    "compressor":    ("Compressor", [COMP]),
+    "studio-glue":   ("Comp + EQ + Limiter", [COMP, EQ, LIMIT]),
+    # guitar rigs (engine "carla-rack", "audio_in": "guitar")
+    "guitar-clean":         ("Clean Amp", [AMP, CAB, REVERB_ROOM]),
+    "guitar-clean-chorus":  ("Clean + Chorus", [AMP, CAB, CHORUS, REVERB_ROOM]),
+    "guitar-crunch":        ("Crunch", [TS, AMP, CAB, REVERB_ROOM]),
+    "guitar-lead":          ("Lead + Delay", [DIST, AMP, CAB, DELAY, REVERB_ROOM]),
+    "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM, REVERB_ROOM]),
+    "bass-di":              ("Bass DI + Comp", [COMP, EQ, LIMIT]),
+}
+
+HEADER = """<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE CARLA-PROJECT>
+<CARLA-PROJECT VERSION='2.5'>
+ <EngineSettings>
+  <ForceStereo>true</ForceStereo>
+  <PreferPluginBridges>false</PreferPluginBridges>
+  <PreferUiBridges>false</PreferUiBridges>
+  <UIsAlwaysOnTop>false</UIsAlwaysOnTop>
+  <MaxParameters>200</MaxParameters>
+  <UIBridgesTimeout>4000</UIBridgesTimeout>
+ </EngineSettings>
+"""
+PLUGIN = """
+ <!-- {comment} -->
+ <Plugin>
+  <Info>
+   <Type>LV2</Type>
+   <Name>{name}</Name>
+   <URI>{uri}</URI>
+  </Info>
+  <Data>
+   <Active>Yes</Active>
+   <ControlChannel>1</ControlChannel>
+  </Data>
+ </Plugin>
+"""
+FOOTER = "</CARLA-PROJECT>\n"
+
+
+def installed_uris(uri_file: str | None) -> list[str]:
+    if uri_file:
+        return [ln.strip() for ln in Path(uri_file).read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    try:
+        res = subprocess.run(["lv2ls"], capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        print("lv2ls not found (apt install lilv-utils) - cannot discover plugins", file=sys.stderr)
+        return []
+    return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+
+def pick(patterns: list[str], uris: list[str]) -> str | None:
+    for pat in patterns:
+        rx = re.compile(pat, re.IGNORECASE)
+        for uri in uris:
+            if rx.search(uri):
+                return uri
+    return None
+
+
+def build_chain(key: str, uris: list[str]) -> tuple[str | None, list[str], list[str]]:
+    """Return (xml or None, used plugin names, notes)."""
+    title, steps = CHAINS[key]
+    body = []
+    used, notes = [], []
+    for name, patterns, required in steps:
+        uri = pick(patterns, uris)
+        if uri is None:
+            notes.append(f"{name}: no plugin found")
+            if required:
+                return None, used, notes
+            continue
+        used.append(f"{name} ({uri.rsplit('/', 1)[-1][:40]})")
+        body.append(PLUGIN.format(comment=escape(name), name=escape(name), uri=escape(uri)))
+    if not body:
+        return None, used, notes
+    return HEADER + "".join(body) + FOOTER, used, notes
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default=os.path.expanduser("~/.config/drumos/chains"), help="output directory")
+    ap.add_argument("--uris", help="file with one LV2 URI per line instead of running lv2ls")
+    ap.add_argument("--list", action="store_true", help="only show what would be generated")
+    ap.add_argument("--only", nargs="*", help="generate only these chain names")
+    args = ap.parse_args()
+
+    uris = installed_uris(args.uris)
+    print(f"{len(uris)} LV2 plugins found")
+    out = Path(args.out)
+    if not args.list:
+        out.mkdir(parents=True, exist_ok=True)
+    built = 0
+    for key in (args.only or list(CHAINS)):
+        if key not in CHAINS:
+            print(f"  unknown chain {key}")
+            continue
+        xml, used, notes = build_chain(key, uris)
+        title = CHAINS[key][0]
+        if xml is None:
+            print(f"  SKIP  {key:22s} {title:22s} " + "; ".join(notes))
+            continue
+        print(f"  OK    {key:22s} {title:22s} " + " -> ".join(used) + ("   (" + "; ".join(notes) + ")" if notes else ""))
+        if not args.list:
+            (out / f"{key}.carxp").write_text(xml, encoding="utf-8")
+        built += 1
+    if not args.list:
+        print(f"{built} chain(s) written to {out}")
+    return 0 if built else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- DrumOS kiosk Openbox config: no decorations, no keybindings, every window fullscreen. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+  </focus>
+  <placement><policy>Smart</policy></placement>
+  <theme>
+    <name>Clearlooks</name>
+    <titleLayout></titleLayout>
+    <keepBorder>no</keepBorder>
+  </theme>
+  <desktops><number>1</number></desktops>
+  <keyboard>
+    <!-- intentionally empty: no shortcuts can leave the kiosk -->
+  </keyboard>
+  <mouse>
+    <context name="Frame"></context>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/></mousebind>
+    </context>
+    <context name="Root"></context>
+  </mouse>
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <focus>yes</focus>
+      <fullscreen>yes</fullscreen>
+      <maximized>yes</maximized>
+      <skip_taskbar>yes</skip_taskbar>
+    </application>
+  </applications>
+</openbox_config>

@@ -1,0 +1,18 @@
+# /etc/udev/rules.d/99-drumos-touch.rules
+#
+# USB HDMI touch panels (XIITA / Waveshare style) show up as a USB HID
+# touchscreen handled by the kernel's hid-multitouch driver - no vendor driver.
+# If touches land mirrored or rotated, uncomment ONE matrix below, then run
+#   sudo udevadm control --reload && sudo udevadm trigger
+# (find the device name with: libinput list-devices | grep -B1 -A3 -i touch)
+#
+#   rotate 180 (upside down)    "-1 0 1 0 -1 1"
+#   rotate 90  clockwise        "0 -1 1 1 0 0"
+#   rotate 270 clockwise        "0 1 0 -1 0 1"
+#   mirror X                    "-1 0 1 0 1 0"
+#   mirror Y                    "1 0 0 0 -1 1"
+#
+#ENV{ID_INPUT_TOUCHSCREEN}=="1", ENV{LIBINPUT_CALIBRATION_MATRIX}="-1 0 1 0 -1 1"
+
+# Make sure the panel is treated as a touchscreen (some clones report as a tablet/mouse)
+#ATTRS{idVendor}=="0eef", ENV{ID_INPUT_TOUCHSCREEN}="1"

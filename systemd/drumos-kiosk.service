@@ -1,0 +1,37 @@
+# DrumOS kiosk: boots straight into the touch UI on tty1.
+#
+# Why a system unit and not a user unit: the compositor needs a seat (DRM +
+# input devices). PAMName=login gives this service a real logind session on
+# tty1, which also starts the user's systemd instance (PipeWire, WirePlumber).
+# Installed by setup.sh with @DRUMOS_USER@ / @SESSION_TYPE@ substituted.
+[Unit]
+Description=DrumOS kiosk (compositor + touch UI on tty1)
+After=systemd-user-sessions.service plymouth-quit-wait.service systemd-logind.service
+Wants=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=simple
+User=@DRUMOS_USER@
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=@SESSION_TYPE@
+Environment=XDG_SESSION_CLASS=user
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/local/bin/drumos-kiosk
+Restart=always
+RestartSec=2
+TimeoutStopSec=12
+KillMode=mixed
+
+[Install]
+WantedBy=graphical.target

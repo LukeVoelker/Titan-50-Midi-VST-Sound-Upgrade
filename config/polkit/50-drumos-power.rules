@@ -1,0 +1,11 @@
+// /etc/polkit-1/rules.d/50-drumos-power.rules (polkit >= 0.106, Debian 12+)
+// Let the DrumOS kiosk user power off / reboot from the touch UI without a password.
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.login1.power-off" ||
+         action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||
+         action.id == "org.freedesktop.login1.reboot" ||
+         action.id == "org.freedesktop.login1.reboot-multiple-sessions") &&
+        subject.user == "@DRUMOS_USER@") {
+        return polkit.Result.YES;
+    }
+});

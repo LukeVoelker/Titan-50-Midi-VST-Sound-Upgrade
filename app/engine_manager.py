@@ -1,0 +1,962 @@
+"""
+DrumOS - "kill & swap" audio engine manager.
+
+Only one sound engine runs at a time (4 GB RAM). Loading a preset:
+
+    1. SIGTERM the running engine's process group, SIGKILL after a grace period
+    2. spawn the new engine with PIPEWIRE_LATENCY=<frames>/<rate>
+       (+ an optional effects chain: `carla-rack -n chain.carxp`, headless)
+    3. poll `pw-dump` until the processes' JACK ports exist (matched by PID,
+       so client names do not matter)
+    4. pw-link   DrumOS_MIDI_Out        -> engine MIDI input
+                 [audio source]         -> engine audio input      (guitar presets)
+                 engine audio outputs   -> [fx chain] -> chosen sink (Titan 50 USB / 3.5 mm)
+    5. keep watching: relink after USB re-plugs, restart a crashed engine
+
+Supported engines (kits.json "engine"):
+    sfizz       sfizz_jack <file.sfz>
+    drumgizmo   drumgizmo -i jackmidi -I midimap=.. -o jackaudio [-s -S limit=..] <kit.xml>
+    fluidsynth  fluidsynth -a jack -m jack <file.sf2>
+    carla       carla-single native <lv2|vst2|vst3|clap> <uri|file>   (yabridge .so/.vst3 too)
+    carla-rack  carla-rack -n <project.carxp>   (a whole plugin chain, e.g. guitar pedals)
+    custom      any command line you like ("command": [...])
+
+Preset options handled here:
+    "fx":       "<chain name>" or "/path/chain.carxp" - effects inserted after the engine
+    "audio_in": "guitar" | "titan" | "<regex>"         - route a capture device into the engine
+    "audio_out": {"left": [...], "right": [...]}      - override the stereo mix-down
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal
+
+import pipewire as pw
+from config import (DEMO, ENGINE_CLIENT_NAME, MIDI_PORT_NAME, carla_state_dir,
+                    expand_path, find_chain, save_settings)
+
+try:
+    import psutil  # type: ignore
+except ImportError:  # pragma: no cover
+    psutil = None
+
+log = logging.getLogger("drumos.engine")
+
+# Simulation hook: run engines as `python <script> <engine> <args...>` (tests/sim/fake_engine.py)
+SIM_ENGINES = os.environ.get("DRUMOS_SIM_ENGINES")
+
+
+def resolve_argv(argv: list[str]) -> list[str] | None:
+    """Absolute path for argv[0] (or the simulator wrapper); None if not installed."""
+    if SIM_ENGINES:
+        return [sys.executable, SIM_ENGINES, *argv]
+    exe = shutil.which(argv[0])
+    if exe is None:
+        return None
+    return [exe, *argv[1:]]
+
+
+class EngineState(str, Enum):
+    IDLE = "idle"
+    STOPPING = "stopping"
+    STARTING = "starting"
+    LOADING = "loading"          # process up, waiting for its ports
+    PATCHING = "patching"
+    RUNNING = "running"
+    FAILED = "failed"
+    RESTARTING_AUDIO = "restarting audio"
+
+    @property
+    def busy(self) -> bool:
+        return self in (EngineState.STOPPING, EngineState.STARTING, EngineState.LOADING,
+                        EngineState.PATCHING, EngineState.RESTARTING_AUDIO)
+
+
+@dataclass
+class EngineStatus:
+    state: EngineState = EngineState.IDLE
+    kit_id: str | None = None
+    kit_name: str = ""
+    engine: str = ""
+    detail: str = ""
+    sink_name: str = ""
+    pid: int | None = None
+    since: float = field(default_factory=time.monotonic)
+    warning: str = ""
+
+    def copy(self) -> "EngineStatus":
+        return EngineStatus(**self.__dict__)
+
+
+# --------------------------------------------------------------------------- #
+# command building
+# --------------------------------------------------------------------------- #
+
+class KitError(RuntimeError):
+    pass
+
+
+_PLUGIN_FORMATS = {".so": "vst2", ".vst3": "vst3", ".clap": "clap", ".dll": "vst2"}
+
+
+def guess_plugin_format(path: str) -> str:
+    if "://" in path or path.startswith("urn:"):
+        return "lv2"
+    p = Path(path)
+    if p.suffix.lower() == ".lv2":
+        return "lv2"
+    return _PLUGIN_FORMATS.get(p.suffix.lower(), "vst2")
+
+
+def find_drumgizmo_midimap(kit_xml: Path) -> Path | None:
+    """DrumGizmo kits ship a midimap next to the kit xml, named inconsistently."""
+    folder = kit_xml.parent
+    candidates = sorted(folder.glob("*.xml"), key=lambda p: p.name.lower())
+    maps = [c for c in candidates if "midimap" in c.name.lower() and c != kit_xml]
+    if not maps:
+        maps = [c for c in folder.rglob("*.xml") if "midimap" in c.name.lower()]
+    if not maps:
+        return None
+    gm = [m for m in maps if "gm" in m.name.lower() or "general" in m.name.lower()]
+    return (gm or maps)[0]
+
+
+def base_env(settings: dict, show_ui: bool = False) -> dict:
+    latency = int(settings.get("latency_frames", 128))
+    rate = int(settings.get("sample_rate", 48000))
+    env = dict(os.environ)
+    env["PIPEWIRE_LATENCY"] = f"{latency}/{rate}"
+    env.setdefault("PIPEWIRE_QUANTUM", f"{latency}/{rate}")
+    env["JACK_NO_START_SERVER"] = "1"
+    # Engines never need a display; hiding it stops plugin GUIs from popping
+    # over the kiosk UI. Carla presets can opt in with show_ui.
+    if not show_ui:
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+    home = str(Path.home())
+    env.setdefault("LV2_PATH", f"{home}/.lv2:/usr/lib/lv2:/usr/local/lib/lv2:/usr/lib/x86_64-linux-gnu/lv2")
+    env.setdefault("VST_PATH", f"{home}/.vst:{home}/.vst/yabridge:/usr/lib/vst:/usr/local/lib/vst:/usr/lib/x86_64-linux-gnu/vst")
+    env.setdefault("VST3_PATH", f"{home}/.vst3:{home}/.vst3/yabridge:/usr/lib/vst3:/usr/local/lib/vst3")
+    env.setdefault("CLAP_PATH", f"{home}/.clap:/usr/lib/clap:/usr/local/lib/clap")
+    return env
+
+
+def resolve_glob(path: str | None) -> str | None:
+    """Allow wildcards in preset paths ("~/drumkits/DRSKit*/DRSKit.xml"): first match wins."""
+    if path is None or "://" in path or not any(ch in path for ch in "*?["):
+        return path
+    import glob
+    matches = sorted(glob.glob(path))
+    if not matches:
+        raise KitError(f"no file matches {path}")
+    return matches[0]
+
+
+def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[list[str], dict, str | None]:
+    """Return (argv, environment, cwd) for the preset's engine. Raises KitError."""
+    engine = kit["engine"]
+    extra = [str(expand_path(a)) for a in kit.get("extra_args", [])]
+    path = resolve_glob(expand_path(kit.get("path")))
+    env = base_env(settings, show_ui)
+    for k, v in (kit.get("env") or {}).items():
+        env[str(k)] = str(expand_path(v))
+    cwd: str | None = None
+
+    if engine == "custom":
+        argv = [str(expand_path(a)) for a in kit["command"]] + extra
+        cwd = expand_path(kit.get("cwd")) if kit.get("cwd") else None
+        return argv, env, cwd
+
+    if path is None:
+        raise KitError("preset has no path")
+
+    if engine == "sfizz":
+        cfg = {**settings.get("sfizz", {}), **(kit.get("sfizz") or {})}
+        argv = ["sfizz_jack", "--client_name", ENGINE_CLIENT_NAME,
+                "--preload_size", str(int(cfg.get("preload_size", 8192))),
+                "--num_voices", str(int(cfg.get("num_voices", 64)))]
+        argv += extra + [path]
+        return argv, env, str(Path(path).parent)
+
+    if engine == "drumgizmo":
+        cfg = {**settings.get("drumgizmo", {}), **(kit.get("drumgizmo") or {})}
+        kit_xml = Path(path)
+        midimap = expand_path(kit.get("midimap")) if kit.get("midimap") else None
+        if not midimap:
+            found = find_drumgizmo_midimap(kit_xml) if kit_xml.exists() else None
+            if found is None:
+                raise KitError("DrumGizmo kit needs a midimap xml ('midimap' in kits.json)")
+            midimap = str(found)
+        argv = ["drumgizmo", "-i", "jackmidi", "-I", f"midimap={midimap}", "-o", "jackaudio"]
+        if cfg.get("streaming", True):
+            # Disk streaming keeps RAM bounded: only `limit` worth of sample
+            # heads stay resident, the tails stream from disk.
+            argv += ["-s", "-S", f"limit={cfg.get('limit', '768M')},chunk_size={int(cfg.get('chunk_size', 1024))}"]
+        argv += extra + [path]
+        return argv, env, str(kit_xml.parent)
+
+    if engine == "fluidsynth":
+        cfg = {**settings.get("fluidsynth", {}), **(kit.get("fluidsynth") or {})}
+        argv = ["fluidsynth", "-a", "jack", "-m", "jack",
+                "-o", f"audio.jack.id={ENGINE_CLIENT_NAME}",
+                "-o", f"midi.jack.id={ENGINE_CLIENT_NAME}",
+                "-o", "audio.jack.autoconnect=0",
+                "-o", f"synth.polyphony={int(cfg.get('polyphony', 64))}",
+                "-o", "synth.reverb.active=0", "-o", "synth.chorus.active=0",
+                "-g", str(float(cfg.get("gain", 0.8)))]
+        # NOTE: no "-i": with its shell reading our (never closed) stdin pipe
+        # fluidsynth stays alive without opening the TCP command server.
+        argv += extra + [path]
+        return argv, env, None
+
+    if engine == "carla":
+        fmt = str(kit.get("plugin_format") or guess_plugin_format(path)).lower()
+        if fmt == "vst":
+            fmt = "vst2"
+        arch = str(kit.get("arch") or "native")
+        argv = ["carla-single", arch, fmt, path]
+        if kit.get("label"):
+            argv.append(str(kit["label"]))
+        argv += extra
+        env["CARLA_CLIENT_NAME"] = ENGINE_CLIENT_NAME    # state file = <client name>.carxs in cwd
+        cwd = str(carla_state_dir(kit))
+        return argv, env, cwd
+
+    if engine in ("carla-rack", "chain"):
+        if not (path.lower().endswith(".carxp") and Path(path).exists()):
+            chain = find_chain(path)
+            if chain is None:
+                raise KitError(f"chain '{path}' not found (run scripts/make-chains.py)")
+            path = str(chain)
+        argv = ["carla-rack", "-n", path] + extra
+        return argv, env, str(Path(path).parent)
+
+    raise KitError(f"unknown engine {engine!r}")
+
+
+def build_fx_command(kit: dict, settings: dict) -> tuple[list[str], dict, str | None] | None:
+    """Optional effects chain process (carla-rack headless) for any preset."""
+    fx = kit.get("fx")
+    if not fx:
+        return None
+    path = expand_path(str(fx))
+    if not (path.lower().endswith(".carxp") and Path(path).exists()):
+        chain = find_chain(str(fx))
+        if chain is None:
+            raise KitError(f"fx chain '{fx}' not found (run scripts/make-chains.py)")
+        path = str(chain)
+    env = base_env(settings)
+    return ["carla-rack", "-n", path], env, str(Path(path).parent)
+
+
+# --------------------------------------------------------------------------- #
+# stereo mix-down of arbitrary port sets
+# --------------------------------------------------------------------------- #
+
+def _right_partner_names(name: str) -> list[str]:
+    """Names the right channel of `name` could have, if `name` is a left channel."""
+    out: list[str] = []
+    if re.search(r"left", name, re.IGNORECASE):
+        def swap(m: re.Match) -> str:
+            s = m.group()
+            return "RIGHT" if s.isupper() else ("Right" if s[0].isupper() else "right")
+        out.append(re.sub(r"left", swap, name, flags=re.IGNORECASE))
+    if re.search(r"(^|[^A-Za-z])[lL]$", name) or re.search(r"[A-Za-z]L$", name):
+        out.append(name[:-1] + ("R" if name[-1] == "L" else "r"))
+    if re.search(r"(^|[^A-Za-z])FL$", name):
+        out.append(name[:-2] + "FR")
+    # "audio-out1/2", "out_1/2", "Main 1/2" are stereo pairs; "Tom1/Tom2" are not.
+    if re.search(r"(?i)(out|output|audio|main|master|mix|mono|ch|channel|port|playback|capture|in|input|stereo)[-_ ]*1$", name):
+        out.append(name[:-1] + "2")
+    return out
+
+
+def classify_stereo(ports: list[pw.Port], override: dict | None = None) -> tuple[list[pw.Port], list[pw.Port]]:
+    """
+    Decide which ports belong to the left and right side of a stereo pair set.
+    Pairs are detected by name (left/right, L/R, FL/FR, 1/2); anything unpaired
+    is treated as mono and used on both sides. Works for outputs and inputs.
+    A preset can override this with "audio_out": {"left": [regex...], "right": [regex...]}.
+    """
+    if not ports:
+        return [], []
+    if override and (override.get("left") or override.get("right")):
+        def pick(patterns):
+            res = []
+            for pat in patterns or []:
+                rx = re.compile(pat, re.IGNORECASE)
+                res += [p for p in ports if rx.search(p.name) and p not in res]
+            return res
+        return pick(override.get("left")), pick(override.get("right"))
+
+    ports = sorted(ports, key=lambda p: _natural_key(p.name))
+    if len(ports) == 1:
+        return [ports[0]], [ports[0]]
+    by_name = {p.name: p for p in ports}
+    left: list[pw.Port] = []
+    right: list[pw.Port] = []
+    used: set[int] = set()
+    for p in ports:
+        if p.id in used:
+            continue
+        for cand in _right_partner_names(p.name):
+            partner = by_name.get(cand)
+            if partner is not None and partner.id not in used and partner is not p:
+                left.append(p)
+                right.append(partner)
+                used.update((p.id, partner.id))
+                break
+    rest = [p for p in ports if p.id not in used]
+    if not left and len(rest) == 2:
+        return [rest[0]], [rest[1]]
+    for p in rest:          # mono channels -> centre
+        left.append(p)
+        right.append(p)
+    return left, right
+
+
+def _natural_key(s: str):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
+
+
+# --------------------------------------------------------------------------- #
+# managed processes
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Managed:
+    role: str                        # "engine" | "fx"
+    proc: subprocess.Popen
+    needs_midi_in: bool
+    needs_audio_in: bool
+    needs_audio_out: bool
+    nodes: list[pw.Node] = field(default_factory=list)
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid
+
+    def midi_in(self) -> list[pw.Port]:
+        return [p for n in self.nodes for p in n.midi_inputs()]
+
+    def audio_in(self) -> list[pw.Port]:
+        return [p for n in self.nodes for p in n.audio_inputs()]
+
+    def audio_out(self) -> list[pw.Port]:
+        return [p for n in self.nodes for p in n.audio_outputs()]
+
+    def ready(self) -> bool:
+        if self.needs_midi_in and not self.midi_in():
+            return False
+        if self.needs_audio_in and not self.audio_in():
+            return False
+        if self.needs_audio_out and not self.audio_out():
+            return False
+        return True
+
+
+# --------------------------------------------------------------------------- #
+# manager
+# --------------------------------------------------------------------------- #
+
+class EngineManager(QObject):
+    status_changed = Signal(object)       # EngineStatus snapshot
+    log_line = Signal(str)                # engine stdout/stderr lines
+    sinks_changed = Signal(object)        # list[(node_id, name, description)]
+
+    GRACE_TERM = 3.0
+    GRACE_KILL = 2.0
+
+    def __init__(self, settings: dict, parent: QObject | None = None):
+        super().__init__(parent)
+        self.settings = settings
+        self.status = EngineStatus()
+        self._kit: dict | None = None
+        self._show_ui = False
+        self._procs: list[Managed] = []
+        self._proc_lock = threading.RLock()
+        # Serialises start/stop sequences: two overlapping _run_start threads
+        # could otherwise kill each other's freshly spawned engine.
+        self._start_lock = threading.RLock()
+        self._gen = 0                     # bumps on every start/stop; stale workers bail out
+        self._log: deque[str] = deque(maxlen=400)
+        self._health_lock = threading.Lock()
+        self._tick = 0
+        self._restart_times: deque[float] = deque(maxlen=5)
+        self._last_sink_id: int | None = None
+        self._known_sinks: list[tuple[int, str, str]] = []
+
+    # ---- status helpers ----------------------------------------------------
+    def _set(self, state: EngineState | None = None, detail: str | None = None, **kw) -> None:
+        if state is not None:
+            self.status.state = state
+            self.status.since = time.monotonic()
+        if detail is not None:
+            self.status.detail = detail
+        for k, v in kw.items():
+            setattr(self.status, k, v)
+        self.status_changed.emit(self.status.copy())
+
+    @property
+    def current_kit(self) -> dict | None:
+        return self._kit
+
+    def recent_log(self, n: int = 40) -> list[str]:
+        return list(self._log)[-n:]
+
+    def known_sinks(self) -> list[tuple[int, str, str]]:
+        return list(self._known_sinks)
+
+    # ---- public actions (GUI thread) ----------------------------------------
+    @staticmethod
+    def same_process(a: dict | None, b: dict | None) -> bool:
+        """True when two presets would spawn identical processes (hot-swappable)."""
+        if not a or not b or a["engine"] != b["engine"]:
+            return False
+        if a["engine"] == "carla":
+            return False                      # separate state dirs per preset
+        keys = ("path", "extra_args", "env", "command", "cwd", "midimap", "sfizz", "drumgizmo",
+                "fluidsynth", "fx", "audio_in", "audio_out")
+        for k in keys:
+            va, vb = a.get(k), b.get(k)
+            if isinstance(va, str) or isinstance(vb, str):
+                if expand_path(str(va)) != expand_path(str(vb)):
+                    return False
+            elif va != vb:
+                return False
+        return True
+
+    def start_kit(self, kit: dict, show_ui: bool = False, force: bool = False) -> bool:
+        """
+        Load a preset. Returns True when the running processes could be reused
+        (same engine + file, e.g. two GM programs of one soundfont): no restart,
+        the caller only needs to push the new midi_map / program change.
+        """
+        if (not force and self.status.state == EngineState.RUNNING and not show_ui
+                and self._show_ui == show_ui and self.same_process(self._kit, kit)):
+            self._kit = kit
+            self._set(detail=self.status.detail, kit_id=kit["id"], kit_name=kit["name"], engine=kit["engine"])
+            self.settings["last_kit"] = kit["id"]
+            save_settings(self.settings)
+            log.info("hot-swapped to '%s' (engine reused)", kit["name"])
+            return True
+        self._gen += 1
+        gen = self._gen
+        self._kit = kit
+        self._show_ui = show_ui
+        self._set(EngineState.STARTING, "Starting...", kit_id=kit["id"], kit_name=kit["name"],
+                  engine=kit["engine"], warning="", pid=None)
+        threading.Thread(target=self._run_start, args=(kit, gen, show_ui),
+                         name="engine-start", daemon=True).start()
+        return False
+
+    def stop(self, block: bool = True) -> None:
+        self._gen += 1
+        self._kit = None
+        if block:
+            self._stop_all_sync()
+            self._set(EngineState.IDLE, "No preset loaded", kit_id=None, kit_name="", engine="", pid=None)
+        else:
+            self._set(EngineState.STOPPING, "Stopping...")
+            threading.Thread(target=self._async_stop, name="engine-stop", daemon=True).start()
+
+    def _async_stop(self) -> None:
+        self._stop_all_sync()
+        self._set(EngineState.IDLE, "No preset loaded", kit_id=None, kit_name="", engine="", pid=None)
+
+    def restart_audio(self) -> None:
+        """Panic button: stop everything, restart PipeWire + WirePlumber, reload the preset."""
+        self._gen += 1
+        gen = self._gen
+        kit = self._kit
+        self._set(EngineState.RESTARTING_AUDIO, "Restarting PipeWire...")
+        threading.Thread(target=self._run_restart_audio, args=(kit, gen), name="audio-restart",
+                         daemon=True).start()
+
+    def set_latency(self, frames: int) -> None:
+        self.settings["latency_frames"] = int(frames)
+        save_settings(self.settings)
+        self.apply_quantum()
+        if self._kit is not None:
+            self.start_kit(self._kit, self._show_ui, force=True)
+
+    def apply_quantum(self) -> None:
+        if self.settings.get("force_quantum", True):
+            pw.set_force_quantum(int(self.settings.get("latency_frames", 128)))
+        else:
+            pw.set_force_quantum(None)
+
+    def set_audio_output(self, selection: str) -> None:
+        """'titan' | 'analog' | explicit node.name"""
+        self.settings["audio_output"] = selection
+        save_settings(self.settings)
+        self.relink_async()
+
+    def relink_async(self) -> None:
+        threading.Thread(target=self._relink_safe, name="relink", daemon=True).start()
+
+    def save_plugin_state(self) -> bool:
+        """Carla single-plugin presets: ask the bridge to write its *.carxs state file (SIGUSR1)."""
+        with self._proc_lock:
+            main = self._main()
+            if main is None or main.proc.poll() is not None:
+                return False
+            if (self._kit or {}).get("engine") != "carla" or not hasattr(signal, "SIGUSR1"):
+                return False
+            try:
+                for pid in self._pid_family(main.pid):
+                    os.kill(pid, signal.SIGUSR1)
+                self._set(detail="Plugin state saved")
+                return True
+            except OSError as exc:
+                log.error("SIGUSR1 failed: %s", exc)
+                return False
+
+    def health_tick(self) -> None:
+        """Called every ~2 s from a GUI QTimer; heavy work happens in a thread."""
+        if not self._health_lock.acquire(blocking=False):
+            return
+        self._tick += 1
+        threading.Thread(target=self._health_worker, name="engine-health", daemon=True).start()
+
+    def engine_memory_mb(self) -> float:
+        with self._proc_lock:
+            procs = list(self._procs)
+        if psutil is None:
+            return 0.0
+        total = 0
+        for m in procs:
+            if m.proc.poll() is not None:
+                continue
+            for pid in self._pid_family(m.pid):
+                try:
+                    total += psutil.Process(pid).memory_info().rss
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+        return total / (1024 * 1024)
+
+    def shutdown(self) -> None:
+        self._gen += 1
+        self._stop_all_sync()
+
+    # ---- workers -----------------------------------------------------------
+    def _run_start(self, kit: dict, gen: int, show_ui: bool) -> None:
+        with self._start_lock:
+            if gen != self._gen:          # a newer request arrived while we waited
+                return
+            self._run_start_locked(kit, gen, show_ui)
+
+    def _run_start_locked(self, kit: dict, gen: int, show_ui: bool) -> None:
+        self._stop_all_sync()
+        if gen != self._gen:
+            return
+        try:
+            argv, env, cwd = build_command(kit, self.settings, show_ui)
+            fx_cmd = build_fx_command(kit, self.settings)
+        except KitError as exc:
+            self._fail(f"{exc}")
+            return
+
+        # pre-flight checks give clear messages instead of a cryptic exit code
+        for cmd in ([argv] + ([fx_cmd[0]] if fx_cmd else [])):
+            if resolve_argv(cmd) is None and not DEMO:
+                self._fail(f"'{cmd[0]}' is not installed (apt install it, see README)")
+                return
+        if kit["engine"] not in ("custom", "carla-rack") and "://" not in str(kit.get("path")):
+            p = argv[-1] if kit["engine"] != "carla" else argv[3]
+            if p and not DEMO and not Path(p).exists():
+                self._fail(f"file not found: {p}")
+                return
+
+        self._log.clear()
+        specs = [("engine", argv, env, cwd)]
+        if fx_cmd:
+            specs.append(("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2]))
+        engine_midi = kit["engine"] not in ("carla-rack", "chain") or not kit.get("audio_in")
+        for role, cmd, cenv, ccwd in specs:
+            resolved = resolve_argv(cmd) or cmd
+            if DEMO:
+                resolved = [sys.executable, "-c", "import time\nwhile True: time.sleep(1)"]
+            self._log.append("$ " + " ".join(cmd))
+            self.log_line.emit(self._log[-1])
+            try:
+                popen_kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env=cenv, cwd=ccwd, text=True, bufsize=1)
+                if os.name == "posix":
+                    popen_kw["start_new_session"] = True
+                proc = subprocess.Popen(resolved, **popen_kw)
+            except OSError as exc:
+                self._stop_all_sync()
+                self._fail(f"could not start {cmd[0]}: {exc}")
+                return
+            managed = Managed(role, proc,
+                              needs_midi_in=(role == "engine" and engine_midi),
+                              needs_audio_in=(role == "fx") or (role == "engine" and bool(kit.get("audio_in"))),
+                              needs_audio_out=True)
+            with self._proc_lock:
+                self._procs.append(managed)
+            threading.Thread(target=self._pump_output, args=(proc, role), name=f"{role}-log", daemon=True).start()
+            if DEMO:
+                threading.Timer(1.5, pw.demo_register_engine, args=(proc.pid, True)).start()
+        main = self._main()
+        assert main is not None
+        self._set(EngineState.LOADING, "Loading samples...", pid=main.pid)
+
+        timeout = float(self.settings.get("engine_load_timeout_s", 240))
+        deadline = time.monotonic() + timeout
+        graph = None
+        started = time.monotonic()
+        while time.monotonic() < deadline:
+            if gen != self._gen:              # superseded by a newer start/stop
+                self._stop_all_sync()
+                return
+            dead = self._any_dead()
+            if dead is not None:
+                m, rc = dead
+                self._stop_all_sync()
+                what = "effects chain" if m.role == "fx" else "engine"
+                self._fail(f"{what} exited with code {rc} while loading: {self._error_summary()}")
+                return
+            try:
+                graph = pw.dump()
+            except pw.PipeWireError as exc:
+                self._set(detail=f"Waiting for PipeWire ({exc})")
+                time.sleep(1.0)
+                continue
+            self._attach_nodes(graph)
+            if all(m.ready() for m in self._procs):
+                break
+            elapsed = int(time.monotonic() - started)
+            self._set(detail=f"Loading samples... {elapsed}s" if elapsed > 2 else "Loading samples...")
+            time.sleep(0.15 if elapsed < 3 else 0.4)
+        else:
+            self._stop_all_sync()
+            self._fail(f"timed out after {int(timeout)}s waiting for the engine's ports")
+            return
+
+        if gen != self._gen:
+            self._stop_all_sync()
+            return
+        self._set(EngineState.PATCHING, "Connecting MIDI and audio...")
+        detail, warning = self._ensure_links(graph)
+        if gen != self._gen:
+            return
+        self._set(EngineState.RUNNING, detail, warning=warning)
+        self.settings["last_kit"] = kit["id"]
+        save_settings(self.settings)
+        log.info("preset '%s' running (pid %s)", kit["name"], main.pid)
+
+    def _run_restart_audio(self, kit: dict | None, gen: int) -> None:
+        with self._start_lock:
+            self._stop_all_sync()
+            ok = pw.restart_audio_stack()
+            if gen != self._gen:
+                return
+            if not ok:
+                self._set(EngineState.FAILED, "PipeWire did not come back - check `systemctl --user status pipewire`")
+                return
+            time.sleep(0.8)
+            self.apply_quantum()
+            if kit is not None:
+                self._kit = kit
+                self._gen += 1
+                self._set(EngineState.STARTING, "Audio restarted, reloading preset...")
+                self._run_start_locked(kit, self._gen, self._show_ui)
+            else:
+                self._set(EngineState.IDLE, "Audio restarted", kit_id=None, kit_name="", engine="")
+
+    def _health_worker(self) -> None:
+        try:
+            st = self.status.state
+            if st in (EngineState.RUNNING, EngineState.PATCHING):
+                dead = self._any_dead()
+                if dead is not None:
+                    m, rc = dead
+                    tail = self._error_summary()
+                    log.error("%s died (code %s): %s", m.role, rc, tail)
+                    self._stop_all_sync()
+                    kit = self._kit
+                    if kit is not None and self.settings.get("engine_auto_restart", True):
+                        n = self._restart_budget()
+                        if n:
+                            self._set(EngineState.FAILED, f"{m.role} crashed (code {rc}) - restarting ({n}/3)", pid=None)
+                            time.sleep(1.5)
+                            if self._kit is kit:
+                                self.start_kit(kit, self._show_ui, force=True)
+                            return
+                    self._set(EngineState.FAILED, f"{m.role} exited (code {rc}): {tail}", pid=None)
+                    return
+            # every third tick (~6 s): verify links and refresh the sink list
+            if self._tick % 3 == 0:
+                self._relink_safe(refresh_sinks=True)
+        finally:
+            self._health_lock.release()
+
+    def _restart_budget(self) -> int:
+        """Number of this restart within the last minute, or 0 when the budget (3) is used up."""
+        now = time.monotonic()
+        self._restart_times.append(now)
+        recent = [t for t in self._restart_times if now - t < 60]
+        return len(recent) if len(recent) <= 3 else 0
+
+    def _relink_safe(self, refresh_sinks: bool = False) -> None:
+        try:
+            graph = pw.dump()
+        except pw.PipeWireError as exc:
+            log.debug("relink skipped: %s", exc)
+            return
+        if refresh_sinks:
+            sinks = [(n.id, n.name, n.display_name) for n in graph.sinks()]
+            if sinks != self._known_sinks:
+                self._known_sinks = sinks
+                self.sinks_changed.emit(sinks)
+        if self.status.state != EngineState.RUNNING or self._any_dead() is not None or not self._procs:
+            return
+        detail, warning = self._ensure_links(graph)
+        if detail != self.status.detail or warning != self.status.warning:
+            self._set(detail=detail, warning=warning)
+
+    # ---- linking -----------------------------------------------------------
+    def _resolve_sink(self, graph: pw.Graph) -> tuple[pw.Node | None, str]:
+        pref = str(self.settings.get("audio_output", "titan"))
+        patterns = self.settings.get("sink_patterns", {})
+        pattern = patterns.get(pref)
+        if pattern:
+            sink = graph.find_sink(pattern)
+        else:
+            sink = next((n for n in graph.sinks() if n.name == pref), None) or graph.find_sink(re.escape(pref))
+        if sink is not None:
+            return sink, ""
+        label = {"titan": "Titan 50 USB audio", "analog": "3.5 mm jack"}.get(pref, pref)
+        if self.settings.get("fallback_to_default_sink", True):
+            fb = graph.default_sink() or (graph.sinks()[0] if graph.sinks() else None)
+            if fb is not None:
+                return fb, f"{label} not found - using {fb.display_name}"
+        return None, f"{label} not found - no audio output available"
+
+    def _resolve_source(self, graph: pw.Graph, selection: str) -> tuple[pw.Node | None, str]:
+        patterns = self.settings.get("source_patterns", {})
+        pattern = patterns.get(selection, selection)
+        src = graph.find_source(pattern)
+        if src is None:
+            label = {"guitar": "guitar interface", "titan": "Titan 50 USB audio"}.get(selection, selection)
+            return None, f"{label} input not found"
+        return src, ""
+
+    @staticmethod
+    def _want_links(outs: list[pw.Port], ins: list[pw.Port], override: dict | None = None) -> set[tuple[int, int]]:
+        """Stereo-aware wiring between two port sets (mono sides are duplicated)."""
+        ol, orr = classify_stereo(outs, override)
+        il, ir = classify_stereo(ins)
+        wanted: set[tuple[int, int]] = set()
+        for o in ol:
+            for i in il:
+                wanted.add((o.id, i.id))
+        for o in orr:
+            for i in ir:
+                wanted.add((o.id, i.id))
+        return wanted
+
+    def _ensure_links(self, graph: pw.Graph) -> tuple[str, str]:
+        """Create any missing MIDI/audio links for the whole chain. Returns (detail, warning)."""
+        self._attach_nodes(graph)
+        with self._proc_lock:
+            chain = list(self._procs)
+        if not chain:
+            return "no engine", ""
+        kit = self._kit or {}
+        main = chain[0]
+        warnings: list[str] = []
+        wanted: set[tuple[int, int]] = set()
+
+        # MIDI: router -> engine
+        if main.needs_midi_in:
+            router_ports = graph.ports_matching(MIDI_PORT_NAME, direction="out", midi=True)
+            if not router_ports:
+                warnings.append("MIDI port not visible in PipeWire yet")
+            elif not main.midi_in():
+                warnings.append("engine has no MIDI input")
+            else:
+                wanted |= {(router_ports[0].id, dst.id) for dst in main.midi_in()}
+
+        # audio in: capture device -> engine (guitar presets)
+        if kit.get("audio_in"):
+            src, note = self._resolve_source(graph, str(kit["audio_in"]))
+            if src is None:
+                warnings.append(note)
+            elif not main.audio_in():
+                warnings.append("engine has no audio inputs")
+            else:
+                wanted |= self._want_links(src.audio_outputs(), main.audio_in())
+
+        # engine -> fx -> sink
+        sink, note = self._resolve_sink(graph)
+        if note:
+            warnings.append(note)
+        sink_label = ""
+        last_outs = main.audio_out()
+        for stage in chain[1:]:
+            if not stage.audio_in():
+                warnings.append("effects chain has no audio inputs")
+                break
+            wanted |= self._want_links(last_outs, stage.audio_in(), kit.get("audio_out") if stage is chain[1] else None)
+            last_outs = stage.audio_out()
+        if sink is not None:
+            sink_label = sink.display_name
+            if not last_outs:
+                warnings.append("engine has no audio outputs")
+            else:
+                left_in, right_in = pw.sink_stereo_inputs(sink)
+                lefts, rights = classify_stereo(last_outs, kit.get("audio_out") if len(chain) == 1 else None)
+                if left_in is not None:
+                    wanted |= {(p.id, left_in.id) for p in lefts}
+                if right_in is not None:
+                    wanted |= {(p.id, right_in.id) for p in rights}
+                if len(last_outs) > 2:
+                    warnings.append(f"{len(last_outs)} engine channels summed to stereo")
+            # drop audio links that point at some other sink (output switch / re-plug)
+            for p in last_outs:
+                for lnk in graph.links_from(p.id):
+                    dst = graph.ports.get(lnk.in_port)
+                    dst_node = graph.nodes.get(dst.node_id) if dst else None
+                    if dst_node is not None and dst_node.is_sink and dst_node.id != sink.id:
+                        pw.unlink(lnk.id)
+            if sink.id != self._last_sink_id or graph.default_sink_name != sink.name:
+                pw.set_default_sink(sink.id)
+                self._last_sink_id = sink.id
+
+        for out_id, in_id in sorted(wanted):
+            if not graph.has_link(out_id, in_id):
+                pw.link(out_id, in_id)
+        self.status.sink_name = sink_label
+        detail = f"-> {sink_label}" if sink_label else "no audio output"
+        if len(chain) > 1:
+            detail = "+fx " + detail
+        return detail, "; ".join(w for w in warnings if w)
+
+    # ---- process helpers ---------------------------------------------------
+    def _main(self) -> Managed | None:
+        with self._proc_lock:
+            return self._procs[0] if self._procs else None
+
+    def _attach_nodes(self, graph: pw.Graph) -> None:
+        with self._proc_lock:
+            for m in self._procs:
+                m.nodes = graph.nodes_for_pids(self._pid_family(m.pid))
+
+    def _any_dead(self) -> tuple[Managed, int] | None:
+        with self._proc_lock:
+            for m in self._procs:
+                rc = m.proc.poll()
+                if rc is not None:
+                    return m, rc
+        return None
+
+    def _pid_family(self, pid: int) -> list[int]:
+        pids = [pid]
+        if psutil is not None:
+            try:
+                pids += [c.pid for c in psutil.Process(pid).children(recursive=True)]
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        return pids
+
+    def _pump_output(self, proc: subprocess.Popen, role: str) -> None:
+        prefix = "" if role == "engine" else "[fx] "
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.rstrip("\r\n")
+                if not line:
+                    continue
+                self._log.append(prefix + line)
+                self.log_line.emit(prefix + line)
+        except (ValueError, OSError):
+            pass
+
+    def _kill_process(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            try:
+                if os.name == "posix":
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                else:                                    # dev box only: no process groups
+                    self._terminate_tree_windows(proc, hard=False)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            try:
+                proc.wait(timeout=self.GRACE_TERM)
+            except subprocess.TimeoutExpired:
+                log.warning("process %s ignored SIGTERM, sending SIGKILL", proc.pid)
+                try:
+                    if os.name == "posix":
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    else:
+                        self._terminate_tree_windows(proc, hard=True)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+                try:
+                    proc.wait(timeout=self.GRACE_KILL)
+                except subprocess.TimeoutExpired:
+                    log.error("process %s refuses to die", proc.pid)
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+        if DEMO:
+            pw.demo_register_engine(proc.pid, False)
+
+    @staticmethod
+    def _terminate_tree_windows(proc: subprocess.Popen, hard: bool) -> None:
+        procs = []
+        if psutil is not None:
+            try:
+                procs = psutil.Process(proc.pid).children(recursive=True)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                procs = []
+        for p in procs:
+            try:
+                p.kill() if hard else p.terminate()
+            except Exception:
+                pass
+        proc.kill() if hard else proc.terminate()
+
+    def _stop_all_sync(self) -> None:
+        with self._start_lock:
+            with self._proc_lock:
+                procs = list(self._procs)
+                self._procs = []
+            if not procs:
+                return
+            self._set(EngineState.STOPPING, "Stopping previous engine...")
+            for m in reversed(procs):
+                self._kill_process(m.proc)
+            self._last_sink_id = None
+
+    def _error_summary(self, width: int = 160) -> str:
+        """Most useful line of the recent process output (errors first, else the last line)."""
+        lines = [ln for ln in list(self._log)[-15:] if ln and not ln.startswith("$ ")]
+        if not lines:
+            return "(no output)"
+        rx = re.compile(r"error|fail|cannot|can't|could not|not found|no such|invalid|unable|denied|segmentation", re.I)
+        hits = [ln for ln in lines if rx.search(ln)]
+        line = (hits or lines)[-1].strip()
+        return line if len(line) <= width else line[:width - 3] + "..."
+
+    def _fail(self, message: str) -> None:
+        log.error("engine failed: %s", message)
+        self._set(EngineState.FAILED, message, pid=None)

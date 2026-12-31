@@ -1,0 +1,14 @@
+#!/bin/sh
+# X11 fallback session for DrumOS (BACKEND=openbox in /etc/drumos/kiosk.conf).
+APP_DIR="${APP_DIR:-/opt/drumos}"
+CONF=/etc/drumos/kiosk.conf
+[ -r "$CONF" ] && . "$CONF"
+
+xset s off
+xset -dpms
+xset s noblank
+# Force a mode if the panel's EDID is wrong, e.g. XRANDR_OUTPUT=HDMI-1 XRANDR_MODE=800x480 in kiosk.conf
+if [ -n "${XRANDR_OUTPUT:-}" ] && [ -n "${XRANDR_MODE:-}" ]; then
+    xrandr --output "$XRANDR_OUTPUT" --mode "$XRANDR_MODE" 2>/dev/null || true
+fi
+exec openbox --config-file "$APP_DIR/kiosk/openbox-rc.xml" --startup "$APP_DIR/kiosk/openbox-autostart"

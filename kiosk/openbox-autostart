@@ -1,0 +1,7 @@
+#!/bin/sh
+# Openbox autostart for DrumOS: hide the cursor, run the UI, and end the
+# session when it exits so systemd restarts the kiosk cleanly.
+APP_DIR="${APP_DIR:-/opt/drumos}"
+command -v unclutter >/dev/null 2>&1 && unclutter -idle 0.2 -root &
+QT_QPA_PLATFORM=xcb "$APP_DIR/kiosk/run-app.sh"
+openbox --exit

@@ -1,0 +1,177 @@
+# DrumOS
+
+A standalone Linux instrument brain for an Intel NUC with a 5-inch 800x480 touch panel.
+It boots straight into a touch UI, plays a **Simmons Titan 50** (USB MIDI + USB audio)
+through open-source drum kits, doubles as a **keyboard sound module** for any USB MIDI
+keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
+
+```
+ Titan 50 / MIDI keyboard ──USB MIDI──┐                              ┌── Titan 50 USB audio
+                                      ▼                              │   (or NUC 3.5 mm jack)
+  ┌─ DrumOS ───────────────────────────────────────────────────────┐  │
+  │  midi_router.py  ──► DrumOS_MIDI_Out ─┐                        │  │
+  │  (remap, velocity,   (virtual port)   ▼                        │  │
+  │   hi-hat, choke)           ┌─ one engine at a time ─┐  ┌─ fx ─┐│  │
+  │  engine_manager.py ──────► │ sfizz | DrumGizmo |    │─►│Carla ││──┘
+  │  (kill & swap, pw-link)    │ FluidSynth | Carla     │  │ rack ││
+  │  main.py  (PySide6 touch UI, 800x480)               │  └──────┘│
+  └────────────────────────────┴────────────────────────┴──────────┘
+  guitar interface ──USB audio──► carla-rack pedal chain ─────────────┘
+```
+
+* **Drums**: SFZ kits (sfizz), DrumGizmo kits with disk streaming, GM soundfont kits,
+  LV2/VST2/VST3/CLAP drum plugins (Carla, Windows VSTs through yabridge).
+* **Keys**: GM piano/organ/strings/synth presets from the bundled soundfont (no downloads),
+  SFZ instruments (Salamander piano, Rhodes…), LV2 synths (setBfree, ZynAddSubFX, amsynth, Helm…).
+* **Guitar**: pedal/amp/cab/reverb chains built from Guitarix, Calf, Dragonfly LV2 plugins.
+* **Effects** on anything: add `"fx": "hall-reverb"` to a preset.
+* One sampler process at a time (4 GB RAM): switching kills the old engine cleanly first.
+  Presets that share the same engine file (e.g. two GM programs) hot-swap without a reload.
+* Live drum visualiser (pad hits + velocity + hi-hat pedal), piano visualiser, chain view.
+* MIDI monitor with tap-to-remap pads, saved straight into `kits.json`.
+* Survives USB re-plugs: MIDI inputs are re-opened, audio links re-patched, crashed engines restarted.
+
+## Hardware notes (drivers)
+
+| Device | Linux driver | Download needed? |
+|---|---|---|
+| Titan 50 USB MIDI + audio | kernel `snd-usb-audio` (class compliant) | no |
+| USB guitar interface ("no driver needed" on Windows) | kernel `snd-usb-audio` | no |
+| XIITA 5" HDMI + USB touch panel | kernel `hid-multitouch` / `usbhid` | no |
+
+"No driver needed" on the box means *USB class compliant*, which is exactly what the
+Linux kernel supports out of the box. Run `drumos hw` over SSH to see what was detected.
+If touches are mirrored or rotated, uncomment one line in
+`/etc/udev/rules.d/99-drumos-touch.rules`. If the panel shows no picture at boot
+(bad EDID), re-run `sudo ./setup.sh --skip-apt --video-mode 800x480@60`.
+
+## Install (Debian 12 / Ubuntu Server 22.04+)
+
+```bash
+sudo apt install git
+git clone <this repo> DrumOS && cd DrumOS
+sudo ./setup.sh                      # add --x11 for Openbox instead of Cage
+sudo reboot
+```
+
+`setup.sh` installs PipeWire (+JACK shim, WirePlumber), the engines, Carla and the LV2
+plugin collections, PySide6, Cage, real-time limits, the CPU governor service, earlyoom,
+kernel tuning (`threadirqs`, USB autosuspend off, quiet 1-second boot), generates the
+effect/guitar chains from the installed plugins, and enables `drumos-kiosk.service`.
+Everything is idempotent; re-run it after a `git pull` (or use `drumos update`).
+
+Out of the box, **GM Studio Kit** and all **Keys** presets work with no downloads
+(FluidR3 GM soundfont). Free sample libraries:
+
+```bash
+drumos kits --drums        # Salamander Drumkit (SFZ, 350 MB)
+drumos kits --drumgizmo    # DRSKit 2.1 (DrumGizmo, 2.5 GB)
+drumos kits --piano        # Salamander Grand Piano (SFZ, 1.3 GB)
+drumos kits --rhodes       # jRhodes3c (SFZ, 200 MB)
+```
+
+More SFZ instruments: <https://sfzinstruments.github.io> (clone into `~/instruments`,
+add a preset with `"engine": "sfizz"`). More DrumGizmo kits: <https://drumgizmo.org/wiki/doku.php?id=kits>.
+
+## Using it
+
+* Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency, ⚙ Settings.
+* Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
+  with the engine's actual error line.
+* Bottom bar: volume − / slider / +, **Out: Titan ↔ 3.5 mm**, **Monitor**, **Restart Audio**
+  (panic: restarts PipeWire and reloads the preset), **⏻** (shutdown / reboot with confirmation).
+* Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
+  − / + to pick what it should play, **Save**), engine log, test note.
+* Settings: audio output, MIDI input (all devices merged by default), latency 64 / 128 / 256
+  samples, auto-load last preset, cursor, visualiser; Carla presets get **Save plugin state**.
+
+Maintenance over SSH: `drumos status | logs | restart | hw | chains | kits | test | edit`.
+Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
+
+## Presets: `~/.config/drumos/kits.json`
+
+Three lists: `kits` (Drums), `keys` (Keys), `guitar` (Guitar). After editing, tap
+Settings → **Reload kits.json**.
+
+```jsonc
+{
+  "name": "Salamander Kit",
+  "engine": "sfizz",                         // sfizz | drumgizmo | fluidsynth | carla | carla-rack | custom
+  "path": "~/drumkits/salamander*/*.sfz",    // wildcards allowed, first match wins
+  "fx": "hall-reverb",                       // optional effects chain after the engine
+  "midi_map": {
+    "notes": {"38": 40},                     // input note -> output note
+    "force_channel": 10,                     // 1-16
+    "transpose": 0,                          // semitones (keys)
+    "program": 4, "bank": 0,                 // sound selection sent after loading (GM)
+    "velocity": {"curve": "soft"},           // linear | soft | hard | fixed, gain, min, max
+    "hihat": {"cc": 4, "mode": "cc"},        // cc: forward pedal CC; notes: pick closed/half/open note
+    "choke": {"mode": "noteoff"}             // passthrough | noteoff | note | drop
+  }
+}
+```
+
+Engine specifics:
+
+| engine | path | notes |
+|---|---|---|
+| `sfizz` | `.sfz` | `"sfizz": {"preload_size": 8192, "num_voices": 64}` |
+| `drumgizmo` | drumkit `.xml` | midimap auto-detected next to it (`"midimap"` to override); disk streaming on, `"drumgizmo": {"limit": "768M"}` caps RAM; multi-channel kits are summed to stereo (L/R pairs detected by name) |
+| `fluidsynth` | `.sf2` | `"fluidsynth": {"gain": 0.8, "polyphony": 64}`; drums need `force_channel: 10` |
+| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/drumos/carla/<id>/DrumOS_Sampler.carxs` (Settings → Save plugin state, or edit the state with the plugin UI: Settings → Show plugin UI on X11) |
+| `carla-rack` | chain name or `.carxp` | a whole plugin chain; add `"audio_in": "guitar"` to feed it from the interface |
+| `custom` | – | `"command": ["drumkv1_jack", "~/kits/x.drumkv1"]` — any JACK program |
+
+Windows VSTs: install yabridge, `yabridgectl add ~/.wine/drive_c/...`, then point a `carla`
+preset at `~/.vst3/yabridge/Plugin.vst3` (or the `.so` for VST2).
+
+### Chains (effects + guitar rigs)
+
+`scripts/make-chains.py` (run by setup, or `drumos chains`) writes Carla rack projects to
+`~/.config/drumos/chains/` from whatever LV2 plugins are installed:
+`hall-reverb`, `plate-reverb`, `chorus-delay`, `compressor`, `studio-glue`,
+`guitar-clean`, `guitar-clean-chorus`, `guitar-crunch`, `guitar-lead`, `guitar-tremolo`, `bass-di`.
+Use them as `"fx": "<name>"` on any preset or as `"path"` of a `carla-rack` guitar preset.
+
+To design your own rig: on any Linux desktop run `carla-rack`, add/tweak plugins, save as
+`my-rig.carxp`, copy it to `~/chains/` on the NUC and reference it. Headless `carla-rack -n`
+loads it at boot with all parameters.
+
+## Latency
+
+Default 128 samples @ 48 kHz (2.7 ms per period); 64 (1.3 ms) is selectable in Settings
+and restarts the engine. DrumOS pins the PipeWire quantum (`clock.force-quantum`), sets
+`PIPEWIRE_LATENCY` for every engine, keeps devices from suspending, uses 3×128 USB periods,
+`threadirqs`, the performance governor and real-time limits. If you hear crackles at 64,
+go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d/51-drumos.lua`.
+
+## Architecture
+
+| file | role |
+|---|---|
+| `app/main.py` | PySide6 kiosk UI, scales from an 800x480 design; `--windowed`, `--demo`, `--size WxH`, `--screenshot` |
+| `app/midi_router.py` | python-rtmidi; virtual `DrumOS_MIDI_Out`; merges all hardware inputs; per-preset remap, velocity curve, hi-hat CC4 logic, chokes, transpose, program change; monitor ring buffer |
+| `app/engine_manager.py` | spawns engine (+fx), waits for its PipeWire ports by PID, `pw-link` patching (MIDI, audio in, engine→fx→sink), SIGTERM→SIGKILL kill & swap, crash auto-restart (3/min), hot-plug relink, hot-swap of same-engine presets |
+| `app/pipewire.py` | `pw-dump` graph model, `pw-link`, `wpctl` volume/default sink, `pw-metadata` quantum, stack restart |
+| `app/visualizer.py` | drum pads / piano keys / chain blocks |
+| `app/config.py` | settings + kits.json loading, chain lookup |
+| `kiosk/` | `drumos-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files |
+| `systemd/` | `drumos-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
+| `config/` | PipeWire/WirePlumber drop-ins, limits, sysctl, udev touch template, earlyoom, polkit |
+| `scripts/` | `make-chains.py`, `get-kits.sh`, `hw-check.sh`, `run-tests.sh`, `drumos` helper |
+| `tests/` | unit tests, performance checks and an end-to-end simulation (`tests/sim/`: fake `pw-dump`/`pw-link`/`wpctl` + fake engines) |
+
+Run the UI on any desktop without hardware: `DRUMOS_DEMO=1 python3 app/main.py --windowed`.
+Run it against the simulator: `DRUMOS_SIM_STATE=/tmp/s.json DRUMOS_SIM_TOOLS=tests/sim/pwsim.py DRUMOS_SIM_ENGINES=tests/sim/fake_engine.py python3 app/main.py --windowed`.
+
+## Troubleshooting
+
+| symptom | check |
+|---|---|
+| preset fails with "not installed" | `drumos hw` lists missing engines; `sudo apt install <name>` |
+| "Titan 50 USB audio not found - using …" | the Titan was off at boot; it is re-linked automatically when it appears |
+| no sound but everything green | volume slider / mute; `Out:` button points at the right device; `drumos hw` |
+| crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
+| plugin UI pops over the kiosk | only happens with Settings → Show plugin UI; restart the preset to hide it |
+| DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
+| want a shell | Ctrl+Alt+F2 (keyboard) or SSH; `drumos logs` |
