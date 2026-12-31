@@ -29,7 +29,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, Slot  # noqa: E402
+from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
@@ -44,6 +44,7 @@ import fxchain  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
 import tone3000  # noqa: E402
+import tuner as tunermod  # noqa: E402
 import updates  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
@@ -61,7 +62,8 @@ ENGINE_LABELS = {
     "sfizz": "sfizz", "drumgizmo": "DrumGizmo", "fluidsynth": "FluidSynth",
     "carla": "Carla", "carla-rack": "chain", "custom": "custom",
 }
-MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar"}
+MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar", "live": "★"}
+ALL_MODES = ("drums", "keys", "guitar", "live")      # live = the favourites, across the three libraries
 
 
 def engine_label(kit: dict) -> str:
@@ -69,7 +71,8 @@ def engine_label(kit: dict) -> str:
     if kit.get("engine") == "carla":
         return str(kit.get("plugin_format") or "plugin").upper()
     return ENGINE_LABELS.get(kit.get("engine"), str(kit.get("engine")))
-MODE_IDLE = {"drums": "Tap a kit to load it", "keys": "Tap a sound to load it", "guitar": "Tap a pedal chain to load it"}
+MODE_IDLE = {"drums": "Tap a kit to load it", "keys": "Tap a sound to load it", "guitar": "Tap a pedal chain to load it",
+             "live": "Tap a favourite"}
 
 BASE_W, BASE_H = 800, 480
 SPLASH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "splash.png")
@@ -362,7 +365,31 @@ class KitButton(QPushButton):
         self.setMinimumSize(0, D.px(90))
         self.loading = False
         self.angle = 0
+        self.fav = False
+        self.on_star = None            # set by the browser: tap the star corner to (un)favourite
+        self._star_hit = False
         self.set_state("idle")
+
+    def set_fav(self, fav: bool) -> None:
+        if fav != self.fav:
+            self.fav = fav
+            self.update()
+
+    def _in_star(self, pos) -> bool:
+        return self.on_star is not None and pos.x() > self.width() - D.px(58) and pos.y() < D.px(50)
+
+    def mousePressEvent(self, e) -> None:
+        if self._in_star(e.position()):
+            self._star_hit = True
+            self.on_star(self.kit)
+            return
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self._star_hit:
+            self._star_hit = False
+            return
+        super().mouseReleaseEvent(e)
 
     def set_state(self, state: str) -> None:
         self.loading = state == "loading"
@@ -380,16 +407,22 @@ class KitButton(QPushButton):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if not self.loading:
-            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        r = D.px(13)
-        rect = QRectF(self.width() - r * 2 - D.px(12), D.px(12), r * 2, r * 2)
-        pen = QPen(QColor(WARN), D.px(4))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        p.drawArc(rect, -self.angle * 16, 100 * 16)
+        if self.on_star is not None and not self.loading:
+            f = QFont(self.font())
+            f.setPixelSize(D.px(22))
+            p.setFont(f)
+            p.setPen(QPen(QColor(ACCENT_LIGHT if self.fav else "#4a4a4a")))
+            p.drawText(QRectF(self.width() - D.px(50), D.px(4), D.px(42), D.px(40)), Qt.AlignmentFlag.AlignCenter,
+                       "★" if self.fav else "☆")
+        if self.loading:
+            r = D.px(13)
+            rect = QRectF(self.width() - r * 2 - D.px(12), D.px(12), r * 2, r * 2)
+            pen = QPen(QColor(WARN), D.px(4))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(rect, -self.angle * 16, 100 * 16)
         p.end()
 
 
@@ -408,6 +441,9 @@ class KitBrowser(QWidget):
         self.active_id: str | None = None
         self.loading_id: str | None = None
         self.failed_id: str | None = None
+        self.is_fav = lambda kid: False       # set by the window
+        self.on_star = None                   # fn(kit): toggle favourite
+        self.empty_text = "No presets in this library.\nEdit ~/.config/soundjam/kits.json,\nthen Settings → Reload kits."
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -447,11 +483,14 @@ class KitBrowser(QWidget):
         self.page_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.page_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.view_btn = mk_button("☰ List", slot=self.toggle_view, width=100)
+        self.star_btn = mk_button("☆", slot=self._star_current, width=60)
+        self.star_btn.setStyleSheet(f"font-size: {D.px(22)}px;")
         nav.addWidget(self.prev_btn)
         nav.addWidget(self.next_btn)
         nav.addWidget(self.up_btn)
         nav.addWidget(self.down_btn)
         nav.addWidget(self.page_lbl, 1)
+        nav.addWidget(self.star_btn)
         nav.addWidget(self.view_btn)
         self.nav_host = QWidget()
         self.nav_host.setLayout(nav)
@@ -507,12 +546,14 @@ class KitBrowser(QWidget):
         chunk = self.kits[start:start + self.per_page]
         cols = 2 if self.per_page <= 4 else 3
         if not chunk:
-            lbl = QLabel("No presets in this library.\nEdit ~/.config/soundjam/kits.json,\nthen Settings → Reload kits.")
+            lbl = QLabel(self.empty_text)
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl.setObjectName("status")
             self.grid.addWidget(lbl, 0, 0)
         for i, kit in enumerate(chunk):
             b = KitButton(kit)
+            b.on_star = self.on_star
+            b.set_fav(self.is_fav(kit["id"]))
             b.clicked.connect(lambda _=False, k=kit: self.on_select(k))
             self.grid.addWidget(b, i // cols, i % cols)
             self.buttons[kit["id"]] = b
@@ -541,7 +582,25 @@ class KitBrowser(QWidget):
         state = self._state_of(kit["id"], kit)
         suffix = {"active": "   ●  playing", "loading": "   loading...", "failed": "   ✕ failed",
                   "missing": "   ↓ not downloaded"}.get(state, "")
-        return f"{kit['name']}    ·  {engine}{suffix}"
+        star = "★ " if self.is_fav(kit["id"]) else ""
+        return f"{star}{kit['name']}    ·  {engine}{suffix}"
+
+    def current_kit(self) -> dict | None:
+        """The kit the ★ button acts on: the selected list row, else the playing one."""
+        if self.view == "list" and self.list.currentItem() is not None:
+            kid = self.list.currentItem().data(Qt.ItemDataRole.UserRole)
+            return next((k for k in self.kits if k["id"] == kid), None)
+        return next((k for k in self.kits if k["id"] == self.active_id), None)
+
+    def _star_current(self) -> None:
+        kit = self.current_kit()
+        if kit is not None and self.on_star is not None:
+            self.on_star(kit)
+
+    def refresh_stars(self) -> None:
+        for kid, b in self.buttons.items():
+            b.set_fav(self.is_fav(kid))
+        self._apply_states()
 
     def _list_clicked(self, item: QListWidgetItem) -> None:
         kid = item.data(Qt.ItemDataRole.UserRole)
@@ -586,6 +645,9 @@ class KitBrowser(QWidget):
     def _apply_states(self) -> None:
         for kid, b in self.buttons.items():
             b.set_state(self._state_of(kid, b.kit))
+        cur = self.current_kit()
+        self.star_btn.setEnabled(cur is not None)
+        self.star_btn.setText("★" if (cur is not None and self.is_fav(cur["id"])) else "☆")
         if self.view == "list":
             for i in range(self.list.count()):
                 it = self.list.item(i)
@@ -1141,7 +1203,9 @@ class SettingsPage(QWidget):
         self.cursor.clicked.connect(lambda: (self._flip("hide_cursor", self.cursor), win.apply_cursor()))
         self.vis = ToggleButton("Visualiser", s.get("show_visualizer", True), kind="flat")
         self.vis.clicked.connect(lambda: (self._flip("show_visualizer", self.vis), win.apply_visualizer()))
-        for b in (self.autoload, self.cursor, self.vis):
+        self.prog = ToggleButton("Prog→★", s.get("midi_program_favourites", True), kind="flat")
+        self.prog.clicked.connect(lambda: self._flip("midi_program_favourites", self.prog))
+        for b in (self.autoload, self.cursor, self.vis, self.prog):
             b.setFixedHeight(D.px(36))
             orow.addWidget(b)
         rl.addLayout(orow)
@@ -1347,6 +1411,114 @@ class BeatLamps(QWidget):
             p.setFont(f)
             p.setPen(QPen(QColor(BG if lit else DIM)))
             p.drawText(QRectF(cx - r, y - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
+        p.end()
+
+
+class TunerView(QWidget):
+    """Big note name, a cents needle, the nearest guitar string. Lives in the side panel of the guitar page."""
+
+    def __init__(self, win: "MainWindow", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.win = win
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.reading = tunermod.Reading()
+        self.shown_cents = 0.0
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.addStretch(1)
+        self.done_btn = QPushButton("Done tuning")
+        self.done_btn.setProperty("kind", "small")
+        self.done_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.done_btn.setFixedHeight(D.px(36))
+        self.done_btn.clicked.connect(win.toggle_tuner)
+        lay.addWidget(self.done_btn)
+        self._timer = QTimer(self)
+        self._timer.setInterval(50)
+        self._timer.timeout.connect(self._poll)
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._timer.start()
+
+    def hideEvent(self, e) -> None:
+        self._timer.stop()
+        super().hideEvent(e)
+
+    def _poll(self) -> None:
+        self.reading = self.win.tuner.reading()
+        target = self.reading.cents if self.reading.valid else 0.0
+        self.shown_cents += (target - self.shown_cents) * 0.35       # a little needle inertia
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        w, h = self.width(), self.height()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.fillRect(self.rect(), QColor(BG))
+        r = self.reading
+        t = self.win.tuner
+        fresh = r.valid and (time.monotonic() - r.when) < 1.0 or (config.DEMO and r.valid)
+        f = QFont(self.font())
+        f.setPixelSize(D.px(15))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QPen(QColor(TEXT)))
+        p.drawText(QRectF(12, 6, w - 24, 26), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Tuner")
+        p.setPen(QPen(QColor(DIM)))
+        f.setPixelSize(D.px(12))
+        f.setBold(False)
+        p.setFont(f)
+        status = {"off": "off", "starting": "starting…", "listening": "listening (play a string)", "on": "listening", "demo": "demo"}.get(t.status, t.status)
+        if t.error and t.status == "error":
+            status = t.error
+        p.drawText(QRectF(12, 30, w - 24, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, status)
+        # the note
+        in_tune = fresh and abs(r.cents) <= 5
+        f.setPixelSize(D.px(64))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QPen(QColor(ACCENT if in_tune else (TEXT if fresh else "#444444"))))
+        p.drawText(QRectF(0, h * 0.16, w, h * 0.26), Qt.AlignmentFlag.AlignCenter, r.label() if fresh else "--")
+        f.setPixelSize(D.px(13))
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QPen(QColor(DIM)))
+        sub = f"{r.freq:.1f} Hz  ·  string {tunermod.nearest_string(r.freq)}" if fresh else "play one string"
+        p.drawText(QRectF(0, h * 0.42, w, 20), Qt.AlignmentFlag.AlignCenter, sub)
+        # the needle: -50 .. +50 cents
+        bar = QRectF(16, h * 0.52, w - 32, D.px(26))
+        p.setPen(QPen(QColor(BORDER), 1.5))
+        p.setBrush(QColor("#161616"))
+        p.drawRoundedRect(bar, 6, 6)
+        cx = bar.center().x()
+        p.setPen(QPen(QColor(ACCENT), 2))
+        p.drawLine(QPointF(cx, bar.top() - 6), QPointF(cx, bar.bottom() + 6))
+        for k in (-40, -30, -20, -10, 10, 20, 30, 40):
+            x = cx + k / 50.0 * bar.width() / 2
+            p.setPen(QPen(QColor("#3a3a3a"), 1))
+            p.drawLine(QPointF(x, bar.top() + 6), QPointF(x, bar.bottom() - 6))
+        green = QRectF(cx - 5 / 50.0 * bar.width() / 2, bar.top() + 2, 10 / 50.0 * bar.width(), bar.height() - 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ACCENT_DIM))
+        p.drawRoundedRect(green, 4, 4)
+        if fresh:
+            c = max(-50.0, min(50.0, self.shown_cents))
+            x = cx + c / 50.0 * bar.width() / 2
+            col = QColor(ACCENT if abs(c) <= 5 else (WARN if abs(c) <= 15 else DANGER))
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(x - 4, bar.top() - 4, 8, bar.height() + 8), 4, 4)
+            f.setPixelSize(D.px(14))
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QPen(col))
+            word = "in tune" if abs(c) <= 5 else (f"{abs(c):.0f} cents {'sharp' if c > 0 else 'flat'}")
+            p.drawText(QRectF(0, bar.bottom() + 8, w, 22), Qt.AlignmentFlag.AlignCenter, word)
+        f.setPixelSize(D.px(11))
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QPen(QColor(DIM)))
+        p.drawText(QRectF(bar.left(), bar.bottom() + 30, bar.width(), 16), Qt.AlignmentFlag.AlignLeft, "flat")
+        p.drawText(QRectF(bar.left(), bar.bottom() + 30, bar.width(), 16), Qt.AlignmentFlag.AlignRight, "sharp")
         p.end()
 
 
@@ -1603,6 +1775,8 @@ def _clear_layout(lay) -> None:
 # --------------------------------------------------------------------------- #
 
 class MainWindow(QMainWindow):
+    program_change = Signal(int)         # MIDI program change from the pads / keyboard (MIDI thread -> UI)
+
     def __init__(self, settings: dict, windowed: bool = False, splash: bool = True):
         super().__init__()
         self.settings = settings
@@ -1623,6 +1797,7 @@ class MainWindow(QMainWindow):
         self.router = MidiRouter(settings, self)
         self.click = clickmod.ClickEngine()
         self.looper = loopermod.Looper(self.router, self.click, settings)
+        self.tuner = tunermod.Tuner(settings)
         self.engine = EngineManager(settings, self)
         self.engine.status_changed.connect(self.on_engine_status)
         self.engine.sinks_changed.connect(self.on_sinks)
@@ -1650,6 +1825,10 @@ class MainWindow(QMainWindow):
         kl.setSpacing(D.px(8))
         self.browser = KitBrowser(self.select_kit, self.on_reorder, settings.get("kits_per_page", 4),
                                   settings.get("view_mode", "grid"))
+        self.browser.is_fav = lambda kid: kid in (self.settings.get("favourites") or [])
+        self.browser.on_star = self.toggle_favourite
+        self.router.program_hook = self._midi_program
+        self.program_change.connect(self.select_favourite)
         kl.addWidget(self.browser, 1)
         self.vis_panel = QFrame()
         self.vis_panel.setObjectName("panel")
@@ -1661,9 +1840,12 @@ class MainWindow(QMainWindow):
         self.keys_visualizer = KeyboardVisualizer()
         self.chain_visualizer = ChainVisualizer()
         self.chain_visualizer.ui_btn.clicked.connect(self.open_plugin_window)
+        self.chain_visualizer.tuner_btn.clicked.connect(self.toggle_tuner)
+        self.tuner_view = TunerView(self)
         self.vis_stack.addWidget(self.visualizer)
         self.vis_stack.addWidget(self.keys_visualizer)
         self.vis_stack.addWidget(self.chain_visualizer)
+        self.vis_stack.addWidget(self.tuner_view)
         vl.addWidget(self.vis_stack)
         kl.addWidget(self.vis_panel)
         self.fx_page = FXPage(self)
@@ -1679,7 +1861,7 @@ class MainWindow(QMainWindow):
         self.toast_lbl.setObjectName("toast")
         self.toast_lbl.hide()
 
-        self.mode = settings.get("mode", "drums") if settings.get("mode") in config.PRESET_TYPES else "drums"
+        self.mode = settings.get("mode", "drums") if settings.get("mode") in ALL_MODES else "drums"
         self.apply_mode(save=False)
         self.apply_visualizer()
         self.router.add_note_listener(self.visualizer.note_hit)
@@ -1734,7 +1916,7 @@ class MainWindow(QMainWindow):
         self.mode_btns: dict[str, ToggleButton] = {}
         for key, label in MODE_LABELS.items():
             b = ToggleButton(label, False, kind="mode")
-            b.setFixedWidth(D.px(70))
+            b.setFixedWidth(D.px(70 if key != "live" else 46))
             b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
             self.mode_btns[key] = b
             h.addWidget(b)
@@ -1940,18 +2122,64 @@ class MainWindow(QMainWindow):
 
     # ---- modes / presets ---------------------------------------------------
     def set_mode(self, mode: str) -> None:
-        if mode not in config.PRESET_TYPES:
+        if mode not in ALL_MODES:
             return
         self.mode = mode
         self.apply_mode()
         self.show_page("kits")
 
+    def favourite_kits(self) -> list[dict]:
+        by_id = {k["id"]: k for k in self.kits}
+        return [by_id[kid] for kid in (self.settings.get("favourites") or []) if kid in by_id]
+
+    def toggle_favourite(self, kit: dict) -> None:
+        favs = list(self.settings.get("favourites") or [])
+        if kit["id"] in favs:
+            favs.remove(kit["id"])
+            self.toast(f"☆ {kit['name']} removed from favourites")
+        else:
+            favs.append(kit["id"])
+            self.toast(f"★ {kit['name']} is favourite {len(favs)}  (Titan kit button {len(favs)})")
+        self.settings["favourites"] = favs
+        config.save_settings(self.settings)
+        if self.mode == "live":
+            self.apply_mode(save=False)
+        else:
+            self.browser.refresh_stars()
+
+    def _midi_program(self, program: int, _channel: int) -> bool:
+        """MIDI thread: program change n picks favourite n when that is switched on and the slot exists."""
+        if not self.settings.get("midi_program_favourites", True):
+            return False
+        favs = self.settings.get("favourites") or []
+        if 0 <= program < len(favs):
+            self.program_change.emit(program)
+            return True
+        return False
+
+    @Slot(int)
+    def select_favourite(self, index: int) -> None:
+        favs = self.favourite_kits()
+        if 0 <= index < len(favs):
+            self.select_kit(favs[index], user_tap=False)
+
     def apply_mode(self, save: bool = True) -> None:
         for key, b in self.mode_btns.items():
             b.set_on(key == self.mode)
-        self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode])
-        self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}[self.mode])
-        self.router.set_demo_mode(self.mode)
+        if self.mode == "live":
+            self.browser.empty_text = ("No favourites yet.\nTap the ☆ corner of a preset in Drums, Keys or Guitar,\n"
+                                       "or ☆ under the list. The Titan's kit buttons pick them in this order.")
+            self.browser.set_kits(self.favourite_kits())
+            kind = (self.engine.current_kit or {}).get("type", "drums")
+        else:
+            self.browser.empty_text = "No presets in this library.\nDrop a library into the SoundJam Library folder,\nor edit kits.json and tap Reload."
+            self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode])
+            kind = self.mode
+        if self.tuner.running and kind != "guitar":
+            self.tuner.stop()
+            self.chain_visualizer.tuner_btn.setText("Tuner")
+        self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}.get(kind, 0) if not (self.tuner.running and kind == "guitar") else 3)
+        self.router.set_demo_mode(kind)
         self.settings["mode"] = self.mode
         if save:
             config.save_settings(self.settings)
@@ -1959,7 +2187,9 @@ class MainWindow(QMainWindow):
 
     def on_reorder(self, ordered_ids) -> None:
         self.settings["view_mode"] = self.browser.view
-        if ordered_ids:
+        if ordered_ids and self.mode == "live":
+            self.settings["favourites"] = list(ordered_ids)
+        elif ordered_ids:
             rank = {kid: i for i, kid in enumerate(ordered_ids)}
             same = [k for k in self.kits if k.get("type", "drums") == self.mode]
             others = [k for k in self.kits if k.get("type", "drums") != self.mode]
@@ -1981,9 +2211,13 @@ class MainWindow(QMainWindow):
         self.router.set_map(kit.get("midi_map"))
         self.visualizer.set_visual_map(kit.get("visual_map"))
         self.browser.show_banner("")
-        if kit.get("type", "drums") != self.mode:
+        if kit.get("type", "drums") != self.mode and self.mode != "live":
             self.mode = kit.get("type", "drums")
             self.apply_mode()
+        elif self.mode == "live":
+            kind = kit.get("type", "drums")
+            self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}.get(kind, 0))
+            self.router.set_demo_mode(kind)
         if self.engine.start_kit(kit):
             self.router.send_preset_change(kit.get("midi_map"))
             self._preset_sent_for = (kit["id"], self.status.pid)
@@ -2227,6 +2461,22 @@ class MainWindow(QMainWindow):
         self.engine.start_kit(kit, show_ui=True)
         self.toast(f"Opening {kit['name']}… close its window to come back; Settings → Save state keeps the rig")
 
+    def toggle_tuner(self) -> None:
+        """Tuner on: the guitar pane shows the needle, fed from the guitar interface. Off: back to the rig."""
+        if self.tuner.running:
+            self.tuner.stop()
+            self.vis_stack.setCurrentIndex(2)
+            self.chain_visualizer.tuner_btn.setText("Tuner")
+            return
+        if not self.tuner.available:
+            self.toast("Tuner needs jalv and x42-plugins (setup.sh installs them)", 4000)
+            return
+        if self.tuner.start():
+            self.vis_stack.setCurrentIndex(3)
+            self.chain_visualizer.tuner_btn.setText("Tuner on")
+        else:
+            self.toast(self.tuner.error or "tuner could not start", 4000)
+
     def rescan_library(self) -> None:
         self.toast("Scanning the library…")
         self.library.rescan(force=True)
@@ -2260,6 +2510,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e) -> None:
         self.stop_startup_sound()
         self.looper.shutdown()
+        self.tuner.stop()
         self.engine.shutdown()
         self.router.stop()
         super().closeEvent(e)
