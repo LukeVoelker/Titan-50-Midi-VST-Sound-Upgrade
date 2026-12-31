@@ -91,6 +91,7 @@ GENERIC_DIR_RX = re.compile(r"^(gm|ex|sfz|exs|exs24|kontakt|logic|samples?|progr
 def clean_text(n: str) -> str:
     n = re.sub(r"^\d{3,6}[_ -]+", "", n)                                   # Pianobook download ids "3832_"
     n = re.sub(r"[_ -]\d{8}-\d{6}$", "", n)                                # timestamps
+    n = re.sub(r"[\s_-]+v?\d+(\.\d+)+$", "", n, flags=re.I)                  # trailing versions "v1.3", "1.2"
     n = re.sub(r"(?i)[_ -]*\b(kontakt( ?\d)?|pianobook|decent ?sampler|sfz|samples|library)\b[_ -]*", " ", n)
     n = n.replace("_", " ")
     return re.sub(r"\s+", " ", n).strip(" -")
@@ -181,14 +182,21 @@ def fmt_sfz_path(p: str) -> str:
 
 # --------------------------------------------------------------------------- discovery
 def is_plugin_bundle(d: Path) -> bool:
+    """A plugin folder: the bundle itself (x.vst3), a vendor download with install.sh, or a folder holding only plugin files."""
+    if d.suffix.lower() in PLUGIN_SUFFIXES:
+        return True
     try:
         kids = list(d.iterdir())
     except OSError:
         return False
     if any(k.name == "install.sh" for k in kids):
         return True
-    return any(k.suffix.lower() in PLUGIN_SUFFIXES for k in kids) or \
-        (any(k.suffix.lower() == ".so" for k in kids) and not any(k.suffix.lower() in AUDIO for k in kids))
+    if not any(k.suffix.lower() in PLUGIN_SUFFIXES or k.suffix.lower() == ".so" for k in kids):
+        return False
+    # a plugin dropped into a folder full of sample libraries does not make that folder a plugin
+    musical = any(k.is_file() and k.suffix.lower() in (INSTRUMENT_FILES | AUDIO) for k in kids) or \
+        any(k.is_dir() and k.suffix.lower() not in PLUGIN_SUFFIXES and k.name != "__MACOSX" and audio_files(k) for k in kids)
+    return not musical
 
 
 def folder_facts(d: Path) -> dict:
@@ -217,11 +225,21 @@ def find_libraries(root: Path) -> tuple[list[Path], list[Path]]:
             return
         files = [k for k in kids if k.is_file() and not is_junk(k)]
         dirs = [k for k in kids if k.is_dir()]
+        for k in [k for k in dirs if k.suffix.lower() in PLUGIN_SUFFIXES]:      # x.vst3 next to the kits
+            plugins.append(k)
+            dirs.remove(k)
         has_instr = any(f.suffix.lower() in INSTRUMENT_FILES for f in files)
         has_audio = any(f.suffix.lower() in AUDIO for f in files)
         sample_dirs = [k for k in dirs if re.search(r"sample|audio|wav|multisample", k.name, re.I) and audio_files(k)]
         if (has_instr and audio_files(d)) or has_audio:
             libs.append(d)
+            # kits unpacked next to a loose .sfz (a messy download folder): each one with its own instrument
+            # file and samples is still its own library
+            for k in dirs:
+                if k not in sample_dirs and k.name != "__MACOSX" and not k.name.startswith(".") \
+                        and any(f.suffix.lower() in INSTRUMENT_FILES for f in k.rglob("*") if f.is_file() and not is_junk(f)) \
+                        and audio_files(k):
+                    walk(k)
             return
         before = len(libs)
         for k in dirs:
@@ -640,10 +658,72 @@ def copy_library(lib: Path, dest: Path) -> Path:
     return dest
 
 
+def unpack_dslibraries(root: Path, *, mode: str, out_dir: Path | None, dry_run: bool, log=print) -> list[Path]:
+    """
+    Decent Sampler ships libraries as .dslibrary: a zip holding the .dspreset and the samples. Unpack each one
+    (next to it, or under out_dir when the samples must stay put) and return the folders.
+    """
+    import zipfile
+    out: list[Path] = []
+    for dsl in sorted(p for p in root.rglob("*.dslibrary") if p.is_file() and not is_junk(p)):
+        if mode == "out":
+            dest = (out_dir or Path(".")) / dsl.stem
+        else:
+            dest = dsl.with_suffix("")
+        if dest.exists() and any(dest.rglob("*.dspreset")):
+            out.append(dest)
+            continue
+        if dry_run:
+            log(f"  {dsl.name}: Decent Sampler library (unpacked on import)")
+            continue
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dsl) as z:
+                z.extractall(dest, [m for m in z.namelist() if "__MACOSX" not in m and not os.path.basename(m).startswith("._")])
+            log(f"  unpacked {dsl.name} -> {dest.name}/")
+            out.append(dest)
+        except (zipfile.BadZipFile, OSError) as exc:
+            log(f"  cannot unpack {dsl.name}: {exc}")
+    return out
+
+
+def program_sfzs(lib: Path) -> list[Path]:
+    """
+    The playable SFZ programs of a library: the .sfz files directly in the shallowest folder that has any
+    (deeper ones are includes: keymaps/, mappings/). Mic / room / bleed programs are left out when a kit program
+    exists, since a kick-mic-only program is not a kit.
+    """
+    level = [lib]
+    found: list[Path] = []
+    while level and not found:
+        nxt: list[Path] = []
+        for d in level:
+            direct = sorted(p for p in d.glob("*.sfz") if p.is_file() and not is_junk(p))
+            if direct:
+                found.extend(direct)
+            else:
+                nxt.extend(sorted(k for k in d.iterdir() if k.is_dir() and k.name != "__MACOSX" and not k.name.startswith(".")))
+        level = nxt
+    if len(found) > 1 and any(re.search(r"\bkit\b", p.stem, re.I) for p in found):
+        found = [p for p in found if not re.search(r"\b(mics?|close|overhead|oh|room|bleed|amb|ambient|vintage mic)\b", p.stem, re.I)]
+    return found
+
+
+def program_name(stem: str) -> str:
+    """'02-full-kit' -> 'Full Kit'."""
+    n = re.sub(r"^\d{1,3}[-_ .]+", "", stem)
+    n = clean_text(n).replace("-", " ")
+    return " ".join(w if w.isupper() else w.capitalize() for w in n.split()) or stem
+
+
 def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path, dest_keys: Path,
                 kits_file: Path | None, hint: str, dry_run: bool, log=print,
                 force_kind: str | None = None) -> list[tuple[str, dict]]:
+    unpacked = unpack_dslibraries(root, mode=mode, out_dir=out_dir, dry_run=dry_run, log=log)
     libs, plugins = find_libraries(root)
+    for d in unpacked:                      # unpacked outside the root (mode out): add them by hand
+        if d not in libs and not any(d == lb or d in lb.parents or lb in d.parents for lb in libs):
+            libs.append(d)
     if not libs and not plugins:
         if audio_files(root):
             libs = [root]
@@ -698,14 +778,14 @@ def import_root(root: Path, *, mode: str, out_dir: Path | None, dest_drums: Path
                 pname = name if len(list(lib_for_sfz.rglob("*.dspreset"))) == 1 else f"{name}: {preset.stem}"
                 made.append((pname, out, {"from": preset.name}))
         elif kind_src == "sfz":
-            sfzs = sorted(p for p in lib_for_sfz.rglob("*.sfz") if not is_junk(p))
+            sfzs = program_sfzs(lib_for_sfz)
             for sfz in sfzs:
                 stem = clean_text(sfz.stem)
                 if len(sfzs) == 1:
                     # a single SFZ usually carries the better name ("Aircraft Mallet GM.sfz" inside "GM Versions/")
                     pname = stem if (GENERIC_DIR_RX.match(lib.name.strip()) or len(stem) > len(name)) else name
                 else:
-                    pname = f"{name}: {stem}"
+                    pname = f"{name}: {program_name(sfz.stem)}"
                 made.append((pname, sfz, {"from": "existing sfz"}))
         elif kind_src == "drums":
             lib_files, dropped = drop_variant_copies(lib_for_sfz, lib_files, set(mic_folders(lib_for_sfz, lib_files)))

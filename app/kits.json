@@ -39,6 +39,15 @@
   ],
   "kits": [
     {
+      "name": "MT Power Drum Kit 2",
+      "engine": "carla",
+      "plugin_format": "vst3",
+      "path": "~/.vst3/MT-PowerDrumKit.vst3",
+      "extra_args": [],
+      "hint": "drop the MT-PowerDrumKit.vst3 folder into the Library's Plugins folder (free Linux VST3, mtpowerdrumkit.com)",
+      "note": "GM-mapped acoustic kit with its own mixer; Settings -> Plugin UI to tweak, Save state keeps it"
+    },
+    {
       "name": "GM Studio Kit",
       "engine": "fluidsynth",
       "path": "/usr/share/sounds/sf2/FluidR3_GM.sf2",

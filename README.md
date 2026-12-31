@@ -171,7 +171,10 @@ copy finishes, a message on the screen says what was added, and deleting a folde
 | `Plugins/` | a Linux plugin folder or zip (vendor `install.sh`, or bare `.vst3` / `.clap` / `.lv2` / `.so`) | installed for SoundJam; presets that need it (Omni-84, TONE3000, Decent Sampler) light up |
 
 Zips are unpacked first, including a zip inside a zip (Pianobook downloads often wrap the kit archive with a demo
-video). A second copy of the same samples under another folder name is skipped, and a kit that comes as both an
+video) and Decent Sampler `.dslibrary` containers. A Linux plugin dropped next to the kits (the MT Power Drum Kit
+`.vst3`) is installed as a plugin, not read as a library; a kit unzipped loose at the top of `Drums/` (its `.sfz`
+and sample folders side by side) is picked up as one kit. sforzando/ARIA banks (Virtuosity Drums: `Programs/`,
+`Samples/`) give one preset per playable program (Basic Kit, Full Kit), not one per include file. A second copy of the same samples under another folder name is skipped, and a kit that comes as both an
 "EX" and a "GM" mapping keeps the GM one (the Titan speaks GM). Kits that ship their own `.sfz` are used as they
 are. Loose files in `Drums/` or `Keys/` are ignored (put them in a folder). Mac/Windows junk
 (`__MACOSX`, `.DS_Store`, `Thumbs.db`) is skipped. `soundjam library --list` shows what was imported,

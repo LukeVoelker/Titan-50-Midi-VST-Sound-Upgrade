@@ -47,7 +47,7 @@ KINDS = ("Drums", "Keys", "Guitar", "Plugins")
 SHARE_NAME = "SoundJam"
 DEFAULT_DIRNAME = "soundjam-library"
 README_NAME = "README.txt"
-ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar.gz", ".tgz")
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar.gz", ".tgz", ".dslibrary")   # .dslibrary = Decent Sampler zip
 PARTIAL_SUFFIXES = (".part", ".partial", ".crdownload", ".tmp", ".download", ".!ut")
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "__macosx", README_NAME.lower()}
 SETTLE_SECONDS = 3.0         # a file written this recently is still being copied
@@ -256,7 +256,7 @@ def unpack(archive: Path, log_fn=log.info) -> Path | None:
     tmp.mkdir(parents=True)
     low = archive.name.lower()
     try:
-        if low.endswith(".zip"):
+        if low.endswith((".zip", ".dslibrary")):
             with zipfile.ZipFile(archive) as z:
                 z.extractall(tmp)
         elif low.endswith((".tar.gz", ".tgz")):

@@ -314,6 +314,76 @@ class GenericFolders(unittest.TestCase):
         self.assertEqual(imp.clean_name(root / "Keys" / "Pad Thing" / "Samples", root / "Keys" / "Pad Thing"), "Pad Thing")
 
 
+class MessyDownloadFolder(unittest.TestCase):
+    """A Drums folder with a kit unzipped loose at the top (its .sfz + GM folders), kits in subfolders, a Decent
+    Sampler .dslibrary, and an ARIA-style bank with Programs/ + Samples/."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="impmessy-"))
+        d = self.root / "Drums"
+        # loose kit at the top level
+        for piece in ("GM Kick", "GM Snare"):
+            wav(d / piece / f"{piece[3:]} 01.wav")
+        (d / "Dry and Dirty Donut Stick-GM.sfz").write_text("<region> sample=GM Kick/Kick 01.wav key=36\n<region> sample=GM Snare/Snare 01.wav key=38\n", encoding="utf-8")
+        # a normal kit in its own folder (Kontakt only: built from names)
+        wav(d / "Cassette Kit" / "Kick_L1.wav")
+        wav(d / "Cassette Kit" / "Snare_L1.wav")
+        wav(d / "Cassette Kit" / "HiHat_Closed_L1.wav")
+        (d / "Cassette Kit" / "Cassette Kit.nki").write_bytes(b"\x00")
+        # an ARIA/sforzando bank: Programs/*.sfz with includes in keymaps/, samples in Samples/
+        bank = d / "Virtuosity Drums"
+        wav(bank / "Samples" / "kick" / "k1.wav")
+        (bank / "Programs" / "keymaps").mkdir(parents=True)
+        (bank / "Programs" / "keymaps" / "keymap.sfz").write_text("<control> default_path=../Samples/\n", encoding="utf-8")
+        for prog in ("01-basic-kit", "02-full-kit", "03-kick-mic", "05-oh-mic"):
+            (bank / "Programs" / f"{prog}.sfz").write_text("#include \"keymaps/keymap.sfz\"\n<region> sample=kick/k1.wav key=36\n", encoding="utf-8")
+        (bank / "Virtuosity Drums.bank.xml").write_text("<AriaBank/>", encoding="utf-8")
+        # a Decent Sampler library container
+        import zipfile
+        src = Path(tempfile.mkdtemp(prefix="impmessy-src-")) / "ds"      # outside the import root
+        wav(src / "Samples" / "snare.wav")
+        (src / "API Drums.dspreset").write_text(
+            '<?xml version="1.0"?><DecentSampler><groups><group><sample path="Samples/snare.wav" rootNote="38" loNote="38" hiNote="38"/></group></groups></DecentSampler>',
+            encoding="utf-8")
+        ssf = d / "SSF 02 API Drums v1.3"
+        ssf.mkdir()
+        with zipfile.ZipFile(ssf / "SSF 02 API Drums 1.2.dslibrary", "w") as z:
+            for p in src.rglob("*"):
+                if p.is_file():
+                    z.write(p, p.relative_to(src).as_posix())
+        (ssf / "Read Me.rtf").write_text("x", encoding="utf-8")
+        # a Linux VST3 dropped into the same folder must not turn Drums/ into a "plugin"
+        (d / "MT-PowerDrumKit.vst3" / "Contents" / "x86_64-linux").mkdir(parents=True)
+        (d / "MT-PowerDrumKit.vst3" / "Contents" / "x86_64-linux" / "MT-PowerDrumKit.so").write_bytes(b"\x7fELF")
+
+    def test_everything_is_found_once_with_good_names(self):
+        out = self.root / "out"
+        entries = imp.import_root(self.root, mode="out", out_dir=out, dest_drums=out / "d", dest_keys=out / "k",
+                                  kits_file=None, hint="h", dry_run=False, log=lambda *_: None)
+        names = sorted(e["name"] for _, e in entries)
+        self.assertEqual(names, ["Cassette Kit", "Dry and Dirty Donut Stick-GM", "SSF 02 API Drums",
+                                 "Virtuosity Drums: Basic Kit", "Virtuosity Drums: Full Kit"])
+        for kind, e in entries:
+            self.assertEqual(kind, "drums", e["name"])
+            self.assertTrue(os.path.exists(os.path.expanduser(e["path"])), e["path"])
+        self.assertFalse((self.root / "Drums" / "SSF 02 API Drums v1.3" / "SSF 02 API Drums 1.2").exists(),
+                         "mode out never writes into the source folder")
+        libs, plugins = imp.find_libraries(self.root)
+        self.assertEqual([p.name for p in plugins], ["MT-PowerDrumKit.vst3"])
+
+    def test_in_place_unpacks_the_dslibrary_next_to_itself(self):
+        entries = imp.import_root(self.root / "Drums" / "SSF 02 API Drums v1.3", mode="in-place", out_dir=None,
+                                  dest_drums=self.root, dest_keys=self.root, kits_file=None, hint="h", dry_run=False,
+                                  log=lambda *_: None, force_kind="drums")
+        self.assertEqual([e["name"] for _, e in entries], ["SSF 02 API Drums"])
+        self.assertTrue((self.root / "Drums" / "SSF 02 API Drums v1.3" / "SSF 02 API Drums 1.2" / "API Drums.dspreset").exists())
+
+    def test_program_helpers(self):
+        self.assertEqual(imp.program_name("02-full-kit"), "Full Kit")
+        self.assertEqual(imp.program_name("08-vintage-mic"), "Vintage Mic")
+        self.assertEqual(imp.program_name("GM Kit"), "GM Kit")
+
+
 class RealLibraries(unittest.TestCase):
     def test_every_generated_sfz_points_at_existing_samples(self):
         out = Path(tempfile.mkdtemp(prefix="impreal-"))
@@ -329,6 +399,12 @@ class RealLibraries(unittest.TestCase):
         if (USER_LIBS / "Drums" / "Larry Seyer Acoustic Drums Aircraft Mallet").exists():
             self.assertIn("Larry Seyer Acoustic Drums Aircraft Mallet GM", names)
             self.assertNotIn("Larry Seyer Acoustic Drums Aircraft Mallet EX", names, "same samples as GM: skipped")
+        if (USER_LIBS / "Drums" / "Dry and Dirty Donut Stick-GM.sfz").exists():
+            self.assertIn("Dry and Dirty Donut Stick-GM", names, "a kit unzipped loose at the top of Drums/")
+            self.assertNotIn("GM Kick", names)
+        if (USER_LIBS / "Drums" / "SSF 02 API Drums v1.3").exists():
+            self.assertTrue(any("API Drums" in n for n in names), names)
+        self.assertLess(len(names), 40, "a bank's include files must not become presets")
         for sfz in out.rglob("*.sfz"):
             self.assertEqual(check_samples(sfz), [], sfz.name)
 
