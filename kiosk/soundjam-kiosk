@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# DrumOS kiosk launcher - started on tty1 by drumos-kiosk.service as the DrumOS user.
+# SoundJam kiosk launcher - started on tty1 by soundjam-kiosk.service as the SoundJam user.
 # Starts a minimal compositor (Cage/Wayland by default, Openbox/X11 optional)
-# that runs nothing but the DrumOS touch UI, fullscreen, no cursor, no keyboard needed.
+# that runs nothing but the SoundJam touch UI, fullscreen, no cursor, no keyboard needed.
 set -u
 
-CONF=/etc/drumos/kiosk.conf
+CONF=/etc/soundjam/kiosk.conf
 [ -r "$CONF" ] && . "$CONF"
 BACKEND="${BACKEND:-cage}"
-APP_DIR="${APP_DIR:-/opt/drumos}"
-LOG_TAG="drumos-kiosk"
+APP_DIR="${APP_DIR:-/opt/soundjam}"
+LOG_TAG="soundjam-kiosk"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export QT_QPA_PLATFORMTHEME=""
 export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.*=false}"
-export DRUMOS_KIOSK=1
+export SOUNDJAM_KIOSK=1
 
 log() { echo "$LOG_TAG: $*"; logger -t "$LOG_TAG" "$*" 2>/dev/null || true; }
 

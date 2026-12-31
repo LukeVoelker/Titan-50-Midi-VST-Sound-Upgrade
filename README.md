@@ -1,4 +1,4 @@
-# DrumOS
+# SoundJam
 
 A standalone Linux instrument brain for an Intel NUC with a 5-inch 800x480 touch panel.
 It boots straight into a touch UI, plays a **Simmons Titan 50** (USB MIDI + USB audio)
@@ -8,8 +8,8 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 ```
  Titan 50 / MIDI keyboard ──USB MIDI──┐                              ┌── Titan 50 USB audio
                                       ▼                              │   (or NUC 3.5 mm jack)
-  ┌─ DrumOS ───────────────────────────────────────────────────────┐  │
-  │  midi_router.py  ──► DrumOS_MIDI_Out ─┐                        │  │
+  ┌─ SoundJam ───────────────────────────────────────────────────────┐  │
+  │  midi_router.py  ──► SoundJam_MIDI_Out ─┐                        │  │
   │  (remap, velocity,   (virtual port)   ▼                        │  │
   │   hi-hat, choke)           ┌─ one engine at a time ─┐  ┌─ fx ─┐│  │
   │  engine_manager.py ──────► │ sfizz | DrumGizmo |    │─►│Carla ││──┘
@@ -24,12 +24,23 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **Keys**: GM piano/organ/strings/synth presets from the bundled soundfont (no downloads),
   SFZ instruments (Salamander piano, Rhodes…), LV2 synths (setBfree, ZynAddSubFX, amsynth, Helm…).
 * **Guitar**: pedal/amp/cab/reverb chains built from Guitarix, Calf, Dragonfly LV2 plugins.
-* **Effects** on anything: add `"fx": "hall-reverb"` to a preset.
+* **Master FX** on everything: the FX button switches tape echo, delays, spring/room/plate/hall
+  reverbs, chorus, shimmer... live, for drums, keys and guitar alike (a preset can also carry its own `"fx"`).
+* **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
+  (synthesised with sfizz oscillators, or your own samples via `soundjam sfz <folder>`).
+* **Boot splash** with the SoundJam logo and a loading bar (Plymouth at boot, in-app while audio starts),
+  plus a **startup song**: `app/assets/startup.m4a` (or `.mp3`/`.wav`/`.flac`/`.ogg`, or
+  `~/.config/soundjam/startup.*`) plays through the Titan while the splash loads and stops a moment after
+  the first preset is ready (m4a/aac clips are converted to flac by setup.sh / ffmpeg).
 * One sampler process at a time (4 GB RAM): switching kills the old engine cleanly first.
   Presets that share the same engine file (e.g. two GM programs) hot-swap without a reload.
 * Live drum visualiser (pad hits + velocity + hi-hat pedal), piano visualiser, chain view.
 * MIDI monitor with tap-to-remap pads, saved straight into `kits.json`.
 * Survives USB re-plugs: MIDI inputs are re-opened, audio links re-patched, crashed engines restarted.
+
+![SoundJam splash](docs/screenshots/splash.png)
+![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
+![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
 ## Hardware notes (drivers)
 
@@ -40,16 +51,16 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 | XIITA 5" HDMI + USB touch panel | kernel `hid-multitouch` / `usbhid` | no |
 
 "No driver needed" on the box means *USB class compliant*, which is exactly what the
-Linux kernel supports out of the box. Run `drumos hw` over SSH to see what was detected.
+Linux kernel supports out of the box. Run `soundjam hw` over SSH to see what was detected.
 If touches are mirrored or rotated, uncomment one line in
-`/etc/udev/rules.d/99-drumos-touch.rules`. If the panel shows no picture at boot
+`/etc/udev/rules.d/99-soundjam-touch.rules`. If the panel shows no picture at boot
 (bad EDID), re-run `sudo ./setup.sh --skip-apt --video-mode 800x480@60`.
 
 ## Install (Debian 12 / Ubuntu Server 22.04+)
 
 ```bash
 sudo apt install git
-git clone <this repo> DrumOS && cd DrumOS
+git clone <this repo> SoundJam && cd SoundJam
 sudo ./setup.sh                      # add --x11 for Openbox instead of Cage
 sudo reboot
 ```
@@ -57,18 +68,23 @@ sudo reboot
 `setup.sh` installs PipeWire (+JACK shim, WirePlumber), the engines, Carla and the LV2
 plugin collections, PySide6, Cage, real-time limits, the CPU governor service, earlyoom,
 kernel tuning (`threadirqs`, USB autosuspend off, quiet 1-second boot), generates the
-effect/guitar chains from the installed plugins, and enables `drumos-kiosk.service`.
-Everything is idempotent; re-run it after a `git pull` (or use `drumos update`).
+effect/guitar chains from the installed plugins, and enables `soundjam-kiosk.service`.
+Everything is idempotent; re-run it after a `git pull` (or use `soundjam update`).
 
 Out of the box, **GM Studio Kit** and all **Keys** presets work with no downloads
 (FluidR3 GM soundfont). Free sample libraries:
 
 ```bash
-drumos kits --drums        # Salamander Drumkit (SFZ, 350 MB)
-drumos kits --drumgizmo    # DRSKit 2.1 (DrumGizmo, 2.5 GB)
-drumos kits --piano        # Salamander Grand Piano (SFZ, 1.3 GB)
-drumos kits --rhodes       # jRhodes3c (SFZ, 200 MB)
+soundjam kits --drums        # Salamander Drumkit (SFZ, 350 MB)
+soundjam kits --drumgizmo    # DRSKit 2.1 (DrumGizmo, 2.5 GB)
+soundjam kits --piano        # Salamander Grand Piano (SFZ, 1.3 GB)
+soundjam kits --rhodes       # jRhodes3c (SFZ, 200 MB)
+soundjam kits --mellotron    # Plogue sforzatron Mellotron tapes (SFZ+FLAC, 140 MB)
 ```
+
+Any folder of samples becomes an instrument: `soundjam sfz ~/instruments/my-omnichord` reads the
+pitch from file names (C3.wav, F#4.flac, rr1/rr2 round robins, pp/mf/ff layers) and writes an SFZ;
+`soundjam ds2sfz <folder>` converts Decent Sampler / Pianobook libraries.
 
 More SFZ instruments: <https://sfzinstruments.github.io> (clone into `~/instruments`,
 add a preset with `"engine": "sfizz"`). More DrumGizmo kits: <https://drumgizmo.org/wiki/doku.php?id=kits>.
@@ -78,17 +94,18 @@ add a preset with `"engine": "sfizz"`). More DrumGizmo kits: <https://drumgizmo.
 * Top bar: **Drums / Keys / Guitar** library switch, status, RAM, CPU, latency, ⚙ Settings.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / +, **Out: Titan ↔ 3.5 mm**, **Monitor**, **Restart Audio**
-  (panic: restarts PipeWire and reloads the preset), **⏻** (shutdown / reboot with confirmation).
+* Bottom bar: volume − / slider / +, **Out: Titan ↔ 3.5 mm**, **FX** (master effects chain),
+  **Monitor**, **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts
+  PipeWire and reloads the preset) lives in Settings.
 * Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
   − / + to pick what it should play, **Save**), engine log, test note.
 * Settings: audio output, MIDI input (all devices merged by default), latency 64 / 128 / 256
   samples, auto-load last preset, cursor, visualiser; Carla presets get **Save plugin state**.
 
-Maintenance over SSH: `drumos status | logs | restart | hw | chains | kits | test | edit`.
+Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
 
-## Presets: `~/.config/drumos/kits.json`
+## Presets: `~/.config/soundjam/kits.json`
 
 Three lists: `kits` (Drums), `keys` (Keys), `guitar` (Guitar). After editing, tap
 Settings → **Reload kits.json**.
@@ -118,7 +135,7 @@ Engine specifics:
 | `sfizz` | `.sfz` | `"sfizz": {"preload_size": 8192, "num_voices": 64}` |
 | `drumgizmo` | drumkit `.xml` | midimap auto-detected next to it (`"midimap"` to override); disk streaming on, `"drumgizmo": {"limit": "768M"}` caps RAM; multi-channel kits are summed to stereo (L/R pairs detected by name) |
 | `fluidsynth` | `.sf2` | `"fluidsynth": {"gain": 0.8, "polyphony": 64}`; drums need `force_channel: 10` |
-| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/drumos/carla/<id>/DrumOS_Sampler.carxs` (Settings → Save plugin state, or edit the state with the plugin UI: Settings → Show plugin UI on X11) |
+| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → Save plugin state, or edit the state with the plugin UI: Settings → Show plugin UI on X11) |
 | `carla-rack` | chain name or `.carxp` | a whole plugin chain; add `"audio_in": "guitar"` to feed it from the interface |
 | `custom` | – | `"command": ["drumkv1_jack", "~/kits/x.drumkv1"]` — any JACK program |
 
@@ -127,8 +144,8 @@ preset at `~/.vst3/yabridge/Plugin.vst3` (or the `.so` for VST2).
 
 ### Chains (effects + guitar rigs)
 
-`scripts/make-chains.py` (run by setup, or `drumos chains`) writes Carla rack projects to
-`~/.config/drumos/chains/` from whatever LV2 plugins are installed:
+`scripts/make-chains.py` (run by setup, or `soundjam chains`) writes Carla rack projects to
+`~/.config/soundjam/chains/` from whatever LV2 plugins are installed:
 `hall-reverb`, `plate-reverb`, `chorus-delay`, `compressor`, `studio-glue`,
 `guitar-clean`, `guitar-clean-chorus`, `guitar-crunch`, `guitar-lead`, `guitar-tremolo`, `bass-di`.
 Use them as `"fx": "<name>"` on any preset or as `"path"` of a `carla-rack` guitar preset.
@@ -140,38 +157,38 @@ loads it at boot with all parameters.
 ## Latency
 
 Default 128 samples @ 48 kHz (2.7 ms per period); 64 (1.3 ms) is selectable in Settings
-and restarts the engine. DrumOS pins the PipeWire quantum (`clock.force-quantum`), sets
+and restarts the engine. SoundJam pins the PipeWire quantum (`clock.force-quantum`), sets
 `PIPEWIRE_LATENCY` for every engine, keeps devices from suspending, uses 3×128 USB periods,
 `threadirqs`, the performance governor and real-time limits. If you hear crackles at 64,
-go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d/51-drumos.lua`.
+go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d/51-soundjam.lua`.
 
 ## Architecture
 
 | file | role |
 |---|---|
 | `app/main.py` | PySide6 kiosk UI, scales from an 800x480 design; `--windowed`, `--demo`, `--size WxH`, `--screenshot` |
-| `app/midi_router.py` | python-rtmidi; virtual `DrumOS_MIDI_Out`; merges all hardware inputs; per-preset remap, velocity curve, hi-hat CC4 logic, chokes, transpose, program change; monitor ring buffer |
+| `app/midi_router.py` | python-rtmidi; virtual `SoundJam_MIDI_Out`; merges all hardware inputs; per-preset remap, velocity curve, hi-hat CC4 logic, chokes, transpose, program change; monitor ring buffer |
 | `app/engine_manager.py` | spawns engine (+fx), waits for its PipeWire ports by PID, `pw-link` patching (MIDI, audio in, engine→fx→sink), SIGTERM→SIGKILL kill & swap, crash auto-restart (3/min), hot-plug relink, hot-swap of same-engine presets |
 | `app/pipewire.py` | `pw-dump` graph model, `pw-link`, `wpctl` volume/default sink, `pw-metadata` quantum, stack restart |
 | `app/visualizer.py` | drum pads / piano keys / chain blocks |
 | `app/config.py` | settings + kits.json loading, chain lookup |
-| `kiosk/` | `drumos-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files |
-| `systemd/` | `drumos-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
+| `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files |
+| `systemd/` | `soundjam-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
 | `config/` | PipeWire/WirePlumber drop-ins, limits, sysctl, udev touch template, earlyoom, polkit |
-| `scripts/` | `make-chains.py`, `get-kits.sh`, `hw-check.sh`, `run-tests.sh`, `drumos` helper |
+| `scripts/` | `make-chains.py`, `get-kits.sh`, `hw-check.sh`, `run-tests.sh`, `soundjam` helper |
 | `tests/` | unit tests, performance checks and an end-to-end simulation (`tests/sim/`: fake `pw-dump`/`pw-link`/`wpctl` + fake engines) |
 
-Run the UI on any desktop without hardware: `DRUMOS_DEMO=1 python3 app/main.py --windowed`.
-Run it against the simulator: `DRUMOS_SIM_STATE=/tmp/s.json DRUMOS_SIM_TOOLS=tests/sim/pwsim.py DRUMOS_SIM_ENGINES=tests/sim/fake_engine.py python3 app/main.py --windowed`.
+Run the UI on any desktop without hardware: `SOUNDJAM_DEMO=1 python3 app/main.py --windowed`.
+Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS=tests/sim/pwsim.py SOUNDJAM_SIM_ENGINES=tests/sim/fake_engine.py python3 app/main.py --windowed`.
 
 ## Troubleshooting
 
 | symptom | check |
 |---|---|
-| preset fails with "not installed" | `drumos hw` lists missing engines; `sudo apt install <name>` |
+| preset fails with "not installed" | `soundjam hw` lists missing engines; `sudo apt install <name>` |
 | "Titan 50 USB audio not found - using …" | the Titan was off at boot; it is re-linked automatically when it appears |
-| no sound but everything green | volume slider / mute; `Out:` button points at the right device; `drumos hw` |
+| no sound but everything green | volume slider / mute; `Out:` button points at the right device; `soundjam hw` |
 | crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
 | plugin UI pops over the kiosk | only happens with Settings → Show plugin UI; restart the preset to hide it |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
-| want a shell | Ctrl+Alt+F2 (keyboard) or SSH; `drumos logs` |
+| want a shell | Ctrl+Alt+F2 (keyboard) or SSH; `soundjam logs` |

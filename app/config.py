@@ -1,12 +1,12 @@
 """
-DrumOS - paths, persistent settings and kit definitions.
+SoundJam - paths, persistent settings and kit definitions.
 
-Everything user-editable lives in ~/.config/drumos/:
+Everything user-editable lives in ~/.config/soundjam/:
     kits.json      the kit list (copied from app/kits.json on first run)
     settings.json  UI/audio settings written by the app itself
     carla/<kit>/   per-kit working directory for Carla plugin state (*.carxs)
 
-Set DRUMOS_DEMO=1 to run the UI on a machine without PipeWire/MIDI hardware
+Set SOUNDJAM_DEMO=1 to run the UI on a machine without PipeWire/MIDI hardware
 (all backends are faked) - handy for previewing the interface on a laptop.
 """
 from __future__ import annotations
@@ -20,14 +20,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-log = logging.getLogger("drumos.config")
+log = logging.getLogger("soundjam.config")
 
-APP_NAME = "DrumOS"
+APP_NAME = "SoundJam"
 APP_DIR = Path(__file__).resolve().parent
-DEMO = os.environ.get("DRUMOS_DEMO") == "1"
+DEMO = os.environ.get("SOUNDJAM_DEMO") == "1"
 
-CONFIG_DIR = Path(os.environ.get("DRUMOS_CONFIG_DIR") or (Path.home() / ".config" / "drumos"))
-KITS_FILE = Path(os.environ.get("DRUMOS_KITS") or (CONFIG_DIR / "kits.json"))
+CONFIG_DIR = Path(os.environ.get("SOUNDJAM_CONFIG_DIR") or (Path.home() / ".config" / "soundjam"))
+KITS_FILE = Path(os.environ.get("SOUNDJAM_KITS") or (CONFIG_DIR / "kits.json"))
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 SAMPLE_KITS_FILE = APP_DIR / "kits.json"
 CARLA_STATE_DIR = CONFIG_DIR / "carla"
@@ -35,11 +35,11 @@ CARLA_STATE_DIR = CONFIG_DIR / "carla"
 # Name of the ALSA sequencer client and of the virtual output port created by
 # midi_router.py. PipeWire exposes the port through its ALSA-seq bridge, and
 # engine_manager.py links it to whichever sampler is running.
-MIDI_CLIENT_NAME = "DrumOS"
-MIDI_PORT_NAME = "DrumOS_MIDI_Out"
+MIDI_CLIENT_NAME = "SoundJam"
+MIDI_PORT_NAME = "SoundJam_MIDI_Out"
 
 # JACK client name we ask every engine to use (where the engine lets us).
-ENGINE_CLIENT_NAME = "DrumOS_Sampler"
+ENGINE_CLIENT_NAME = "SoundJam_Sampler"
 
 ENGINES = ("sfizz", "drumgizmo", "fluidsynth", "carla", "carla-rack", "chain", "custom")
 PRESET_TYPES = ("drums", "keys", "guitar")
@@ -62,6 +62,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "analog": r"alsa_output\.pci-.*(analog|hdmi)",
     },
     "fallback_to_default_sink": True,   # if the preferred sink is absent, use the default one
+    "master_fx": "off",                 # global effects chain name (fx-*.carxp) or "off"
+    # ---- startup -----------------------------------------------------------
+    "startup_sound": "auto",            # "auto" = first of ~/.config/soundjam/startup.* or app/assets/startup.*, "" = none
+    "startup_sound_stop_when_ready": True,   # fade out the song once the first preset is playing
+    "startup_sound_stop_on_tap": False,      # ...or only when you tap a preset yourself
     # Capture devices for presets with "audio_in" (guitar chains)
     "source_patterns": {
         "guitar": r"alsa_input\.usb-(?!.*(simmons|titan))",   # any USB audio interface that is not the Titan
@@ -93,13 +98,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 # --------------------------------------------------------------------------- #
 
 def expand_path(p: str | os.PathLike | None) -> str | None:
-    """Expand ~ and $VARS. URIs (lv2 plugins) are returned untouched."""
+    """
+    Expand ~ and $VARS. URIs (lv2 plugins) are returned untouched. A relative
+    path that exists inside the SoundJam tree (e.g. presets/sfz/omnichord/x.sfz)
+    is made absolute so bundled instruments work from any working directory.
+    """
     if p is None:
         return None
     s = str(p)
     if "://" in s:
         return s
-    return os.path.expandvars(os.path.expanduser(s))
+    s = os.path.expandvars(os.path.expanduser(s))
+    if not os.path.isabs(s) and "/" in s and not s.startswith("-"):
+        bundled = APP_DIR.parent / s
+        if bundled.exists():
+            return str(bundled)
+    return s
 
 
 def slugify(name: str) -> str:
@@ -282,7 +296,7 @@ def carla_state_dir(kit: dict) -> Path:
 
 def find_chain(name: str) -> Path | None:
     """
-    Resolve an effects/pedal chain by name or path: ~/.config/drumos/chains/<name>.carxp
+    Resolve an effects/pedal chain by name or path: ~/.config/soundjam/chains/<name>.carxp
     (generated on the device by scripts/make-chains.py), then the bundled presets dir.
     """
     p = Path(expand_path(name))
@@ -293,4 +307,70 @@ def find_chain(name: str) -> Path | None:
         cand = folder / f"{stem}.carxp"
         if cand.exists():
             return cand
+    return None
+
+
+def list_fx_chains() -> list[tuple[str, str]]:
+    """(key, title) of the selectable master-FX chains: fx-*.carxp in the chains dirs."""
+    found: dict[str, str] = {}
+    for folder in (BUNDLED_CHAINS_DIR, CHAINS_DIR):
+        index = folder / "index.json"
+        titles: dict[str, str] = {}
+        try:
+            if index.exists():
+                titles = json.loads(index.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            titles = {}
+        if folder.exists():
+            for f in sorted(folder.glob("fx-*.carxp")):
+                key = f.stem
+                found[key] = titles.get(key) or key[3:].replace("-", " ").title()
+    return sorted(found.items(), key=lambda kv: kv[1])
+
+
+STARTUP_SOUND_EXTS = (".wav", ".flac", ".ogg", ".mp3", ".oga", ".opus")      # what pw-play decodes
+STARTUP_CONVERT_EXTS = (".m4a", ".aac", ".mp4", ".wma", ".aif", ".aiff")      # converted with ffmpeg
+
+
+def _converted_copy(src: Path) -> str | None:
+    """ffmpeg-convert an AAC/M4A clip to FLAC once, cached in the config dir."""
+    dst = CONFIG_DIR / "startup.flac"
+    try:
+        if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+            return str(dst)
+        if shutil.which("ffmpeg") is None:
+            log.warning("startup sound %s needs ffmpeg to convert (apt install ffmpeg)", src.name)
+            return None
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        import subprocess
+        res = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-ar", "48000", "-ac", "2", str(dst)],
+                             capture_output=True, text=True, timeout=120)
+        if res.returncode == 0 and dst.exists():
+            return str(dst)
+        log.warning("ffmpeg conversion failed: %s", res.stderr.strip()[:200])
+    except Exception as exc:
+        log.warning("startup sound conversion failed: %s", exc)
+    return None
+
+
+def find_startup_sound(settings: dict | None = None) -> str | None:
+    """The song played with the splash: user config dir first, then the bundled assets."""
+    choice = (settings or {}).get("startup_sound", "auto")
+    if choice in ("", None, "off", "none"):
+        return None
+    if choice != "auto":
+        p = expand_path(str(choice))
+        if not p or not os.path.exists(p):
+            return None
+        return _converted_copy(Path(p)) if Path(p).suffix.lower() in STARTUP_CONVERT_EXTS else p
+    for folder in (CONFIG_DIR, APP_DIR / "assets"):
+        for ext in STARTUP_SOUND_EXTS:
+            cand = folder / f"startup{ext}"
+            if cand.exists():
+                return str(cand)
+    for folder in (CONFIG_DIR, APP_DIR / "assets"):
+        for ext in STARTUP_CONVERT_EXTS:
+            cand = folder / f"startup{ext}"
+            if cand.exists():
+                return _converted_copy(cand)
     return None

@@ -13,7 +13,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
-os.environ.setdefault("DRUMOS_DEMO", "1")
+os.environ.setdefault("SOUNDJAM_DEMO", "1")
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 
@@ -101,7 +101,7 @@ class GraphParsing(unittest.TestCase):
 
 
 def tearDownModule():
-    print("\n--- DrumOS performance report ---")
+    print("\n--- SoundJam performance report ---")
     for k, v in REPORT.items():
         print(f"  {k:32s} {v}")
 

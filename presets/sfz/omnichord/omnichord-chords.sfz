@@ -1,0 +1,48 @@
+// SoundJam - Omnichord "chord organ" voice (the sustained chord buttons), from sfizz oscillators.
+// Soft pulse waves with slow vibrato and a gentle low-pass: hold a chord and it hums
+// like the OM-84's chord section. Pair with the "chorus-delay" fx chain for the full vibe.
+
+<global>
+ampeg_attack=0.04
+ampeg_decay=0.2
+ampeg_sustain=85
+ampeg_release=0.45
+amp_veltrack=25
+fil_type=lpf_2p
+cutoff=1500
+resonance=1
+lfo01_freq=4.8
+lfo01_pitch=5
+lfo01_fade=0.6
+lfo02_freq=0.9
+lfo02_cutoff=180
+volume=-9
+
+<group>
+sample=*square
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=-6
+pan=-20
+
+<region>
+
+<group>
+sample=*saw
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=6
+pan=20
+volume=-6
+
+<region>
+
+<group>
+sample=*square
+pitch_keycenter=60
+lokey=36 hikey=108
+transpose=-12
+volume=-7
+cutoff=900
+
+<region>

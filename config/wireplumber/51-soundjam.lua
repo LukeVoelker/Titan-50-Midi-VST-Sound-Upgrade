@@ -1,4 +1,4 @@
--- ~/.config/wireplumber/main.lua.d/51-drumos.lua   (WirePlumber 0.4.x - Debian 12 / Ubuntu 22.04-24.04)
+-- ~/.config/wireplumber/main.lua.d/51-soundjam.lua   (WirePlumber 0.4.x - Debian 12 / Ubuntu 22.04-24.04)
 --
 -- 1. Never suspend audio devices: a suspended sink needs ~100 ms to wake up,
 --    which would swallow the first hit after a pause.

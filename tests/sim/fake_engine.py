@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Fake sampler engine for DrumOS simulations.
+Fake sampler engine for SoundJam simulations.
 
 Invoked as `python fake_engine.py <engine-binary> <args...>` through the
-DRUMOS_SIM_ENGINES hook. It behaves like a JACK client: prints some loading
+SOUNDJAM_SIM_ENGINES hook. It behaves like a JACK client: prints some loading
 output, registers its ports in the pwsim state after a delay, then idles until
 SIGTERM (or until its parent disappears on Windows).
 
@@ -30,11 +30,11 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 PORT_LAYOUTS = {
-    "sfizz_jack": ("DrumOS_sfizz", [{"name": "input", "dir": "in", "midi": True},
+    "sfizz_jack": ("SoundJam_sfizz", [{"name": "input", "dir": "in", "midi": True},
                                     {"name": "output_left", "dir": "out"}, {"name": "output_right", "dir": "out"}]),
-    "fluidsynth": ("DrumOS_Sampler", [{"name": "midi_00", "dir": "in", "midi": True},
+    "fluidsynth": ("SoundJam_Sampler", [{"name": "midi_00", "dir": "in", "midi": True},
                                       {"name": "left", "dir": "out"}, {"name": "right", "dir": "out"}]),
-    "carla-single": ("DrumOS_Sampler", [{"name": "events-in", "dir": "in", "midi": True},
+    "carla-single": ("SoundJam_Sampler", [{"name": "events-in", "dir": "in", "midi": True},
                                         {"name": "events-out", "dir": "out", "midi": True},
                                         {"name": "audio-out1", "dir": "out"}, {"name": "audio-out2", "dir": "out"}]),
     "carla-rack": ("Carla", [{"name": "events-in", "dir": "in", "midi": True},

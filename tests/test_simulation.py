@@ -12,18 +12,19 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIM = os.path.join(HERE, "sim")
 sys.path.insert(0, os.path.join(HERE, "..", "app"))
 sys.path.insert(0, SIM)
 
-STATE = os.path.join(tempfile.mkdtemp(prefix="drumos-sim-"), "state.json")
-os.environ["DRUMOS_SIM_STATE"] = STATE
-os.environ["DRUMOS_SIM_TOOLS"] = os.path.join(SIM, "pwsim.py")
-os.environ["DRUMOS_SIM_ENGINES"] = os.path.join(SIM, "fake_engine.py")
-os.environ["DRUMOS_CONFIG_DIR"] = tempfile.mkdtemp(prefix="drumos-simcfg-")
-os.environ.pop("DRUMOS_DEMO", None)
+STATE = os.path.join(tempfile.mkdtemp(prefix="soundjam-sim-"), "state.json")
+os.environ["SOUNDJAM_SIM_STATE"] = STATE
+os.environ["SOUNDJAM_SIM_TOOLS"] = os.path.join(SIM, "pwsim.py")
+os.environ["SOUNDJAM_SIM_ENGINES"] = os.path.join(SIM, "fake_engine.py")
+os.environ["SOUNDJAM_CONFIG_DIR"] = tempfile.mkdtemp(prefix="soundjam-simcfg-")
+os.environ.pop("SOUNDJAM_DEMO", None)
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 
@@ -39,17 +40,17 @@ try:
 except ImportError:
     psutil = None
 
-# the other test modules may have imported with DRUMOS_DEMO=1; force the real paths here
+# the other test modules may have imported with SOUNDJAM_DEMO=1; force the real paths here
 config.DEMO = False
 pw.DEMO = False
 em.DEMO = False
-pw.SIM_TOOLS = os.environ["DRUMOS_SIM_TOOLS"]
-em.SIM_ENGINES = os.environ["DRUMOS_SIM_ENGINES"]
+pw.SIM_TOOLS = os.environ["SOUNDJAM_SIM_TOOLS"]
+em.SIM_ENGINES = os.environ["SOUNDJAM_SIM_ENGINES"]
 
 POSIX = os.name == "posix"
 
 
-FILES = tempfile.mkdtemp(prefix="drumos-simfiles-")
+FILES = tempfile.mkdtemp(prefix="soundjam-simfiles-")
 
 
 def fake_file(name: str) -> str:
@@ -170,9 +171,9 @@ class StartStopSwap(SimBase):
         self.engine.start_kit(kit())
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING), self.engine.status.detail)
         links = pwsim.describe_links(STATE)
-        self.assertIn(("router:DrumOS_MIDI_Out", "DrumOS_sfizz:input"), links)
-        self.assertIn(("DrumOS_sfizz:output_left", "titan:playback_FL"), links)
-        self.assertIn(("DrumOS_sfizz:output_right", "titan:playback_FR"), links)
+        self.assertIn(("router:SoundJam_MIDI_Out", "SoundJam_sfizz:input"), links)
+        self.assertIn(("SoundJam_sfizz:output_left", "titan:playback_FL"), links)
+        self.assertIn(("SoundJam_sfizz:output_right", "titan:playback_FR"), links)
         self.assertEqual(len(links), 3)
         self.assertEqual(pwsim.load_state(STATE)["default_sink"], "titan")
         self.assertIn("Titan 50", self.engine.status.detail)
@@ -194,7 +195,7 @@ class StartStopSwap(SimBase):
         self.assertEqual(len(registered), 1)
         self.assertIn(registered[0], family(self.engine, pid_b))
         links = pwsim.describe_links(STATE)
-        self.assertIn(("DrumOS_Sampler:left", "titan:playback_FL"), links)
+        self.assertIn(("SoundJam_Sampler:left", "titan:playback_FL"), links)
         self.assertEqual(len(links), 3)
 
     def test_rapid_switching_leaves_exactly_one_engine(self):
@@ -265,7 +266,7 @@ class Failures(SimBase):
             self.assertTrue(wait_state(self.engine, em.EngineState.FAILED))
             self.assertIn("not installed", self.engine.status.detail)
         finally:
-            em.SIM_ENGINES = os.environ["DRUMOS_SIM_ENGINES"]
+            em.SIM_ENGINES = os.environ["SOUNDJAM_SIM_ENGINES"]
 
     def test_load_timeout_kills_engine(self):
         os.environ["SIM_LOAD_DELAY"] = "20"
@@ -312,7 +313,7 @@ class Failures(SimBase):
             self.assertTrue(wait_state(self.engine, em.EngineState.FAILED))
             self.assertIn("not installed", self.engine.status.detail)
         finally:
-            em.SIM_ENGINES = os.environ["DRUMOS_SIM_ENGINES"]
+            em.SIM_ENGINES = os.environ["SOUNDJAM_SIM_ENGINES"]
 
     @unittest.skipUnless(POSIX, "needs POSIX signals / process groups")
     def test_engine_ignoring_sigterm_gets_sigkilled(self):
@@ -334,13 +335,13 @@ class Routing(SimBase):
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
         self.assertIn("Titan 50 USB audio not found", self.engine.status.warning)
         links = pwsim.describe_links(STATE)
-        self.assertIn(("DrumOS_sfizz:output_left", "analog:playback_FL"), links)
+        self.assertIn(("SoundJam_sfizz:output_left", "analog:playback_FL"), links)
         # the drummer plugs the Titan in
         pwsim.set_knob("titan_present", True, STATE)
-        self.assertTrue(wait_for(lambda: ("DrumOS_sfizz:output_left", "titan:playback_FL") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("SoundJam_sfizz:output_left", "titan:playback_FL") in pwsim.describe_links(STATE),
                                  timeout=8, engine=self.engine))
         links = pwsim.describe_links(STATE)
-        self.assertNotIn(("DrumOS_sfizz:output_left", "analog:playback_FL"), links)
+        self.assertNotIn(("SoundJam_sfizz:output_left", "analog:playback_FL"), links)
         self.assertTrue(wait_for(lambda: self.engine.status.warning == "", 4, self.engine))
         self.assertEqual(pwsim.load_state(STATE)["default_sink"], "titan")
 
@@ -348,25 +349,25 @@ class Routing(SimBase):
         self.engine.start_kit(kit())
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
         pwsim.set_knob("titan_present", False, STATE)
-        self.assertTrue(wait_for(lambda: ("DrumOS_sfizz:output_left", "analog:playback_FL") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("SoundJam_sfizz:output_left", "analog:playback_FL") in pwsim.describe_links(STATE),
                                  timeout=8, engine=self.engine))
         self.assertTrue(wait_for(lambda: "not found" in self.engine.status.warning, 4, self.engine))
         pwsim.set_knob("titan_present", True, STATE)
-        self.assertTrue(wait_for(lambda: ("DrumOS_sfizz:output_left", "titan:playback_FL") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("SoundJam_sfizz:output_left", "titan:playback_FL") in pwsim.describe_links(STATE),
                                  timeout=8, engine=self.engine))
 
     def test_output_toggle_moves_links(self):
         self.engine.start_kit(kit())
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
         self.engine.set_audio_output("analog")
-        self.assertTrue(wait_for(lambda: ("DrumOS_sfizz:output_right", "analog:playback_FR") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("SoundJam_sfizz:output_right", "analog:playback_FR") in pwsim.describe_links(STATE),
                                  timeout=6, engine=self.engine))
         links = pwsim.describe_links(STATE)
-        self.assertNotIn(("DrumOS_sfizz:output_right", "titan:playback_FR"), links)
-        self.assertEqual(len([l for l in links if l[0].startswith("DrumOS_sfizz:output")]), 2)
+        self.assertNotIn(("SoundJam_sfizz:output_right", "titan:playback_FR"), links)
+        self.assertEqual(len([l for l in links if l[0].startswith("SoundJam_sfizz:output")]), 2)
         self.assertTrue(wait_for(lambda: pwsim.load_state(STATE)["default_sink"] == "analog", 4, self.engine))
         self.engine.set_audio_output("titan")
-        self.assertTrue(wait_for(lambda: ("DrumOS_sfizz:output_right", "titan:playback_FR") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("SoundJam_sfizz:output_right", "titan:playback_FR") in pwsim.describe_links(STATE),
                                  timeout=6, engine=self.engine))
 
     def test_drumgizmo_multichannel_mixdown(self):
@@ -391,7 +392,7 @@ class Routing(SimBase):
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
         self.assertIn("MIDI port not visible", self.engine.status.warning)
         pwsim.set_knob("router_port", True, STATE)
-        self.assertTrue(wait_for(lambda: ("router:DrumOS_MIDI_Out", "DrumOS_sfizz:input") in pwsim.describe_links(STATE),
+        self.assertTrue(wait_for(lambda: ("router:SoundJam_MIDI_Out", "SoundJam_sfizz:input") in pwsim.describe_links(STATE),
                                  timeout=8, engine=self.engine))
 
     def test_carla_lv2_command_and_state_dir(self):
@@ -421,14 +422,15 @@ class ChainsAndGuitar(SimBase):
         self.engine.start_kit(k)
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING, timeout=12), self.engine.status.detail)
         links = pwsim.describe_links(STATE)
-        self.assertIn(("router:DrumOS_MIDI_Out", "DrumOS_Sampler:midi_00"), links)
-        self.assertIn(("DrumOS_Sampler:left", "Carla:audio-in1"), links)
-        self.assertIn(("DrumOS_Sampler:right", "Carla:audio-in2"), links)
+        self.assertIn(("router:SoundJam_MIDI_Out", "SoundJam_Sampler:midi_00"), links)
+        self.assertIn(("SoundJam_Sampler:left", "Carla:audio-in1"), links)
+        self.assertIn(("SoundJam_Sampler:right", "Carla:audio-in2"), links)
         self.assertIn(("Carla:audio-out1", "titan:playback_FL"), links)
         self.assertIn(("Carla:audio-out2", "titan:playback_FR"), links)
-        self.assertNotIn(("DrumOS_Sampler:left", "titan:playback_FL"), links)
+        self.assertNotIn(("SoundJam_Sampler:left", "titan:playback_FL"), links)
         self.assertEqual(len(links), 5)
-        self.assertIn("+fx", self.engine.status.detail)
+        self.assertIn("+hall-reverb", self.engine.status.detail)
+        self.assertEqual(self.engine.status.fx, "hall-reverb")
         self.assertEqual(len([p for p in self.spawned if pid_alive(p)]), 1)   # status.pid = engine only
         procs = [m.pid for m in self.engine._procs]
         self.assertEqual(len(procs), 2)
@@ -474,6 +476,45 @@ class ChainsAndGuitar(SimBase):
         self.assertTrue(wait_for(lambda: ("guitar:capture_FL", "Carla:audio-in1") in pwsim.describe_links(STATE),
                                  timeout=8, engine=self.engine))
         self.assertTrue(wait_for(lambda: self.engine.status.warning == "", 4, self.engine))
+
+    def test_master_fx_swaps_live_without_restarting_engine(self):
+        hall = self.chain_file("fx-hall")
+        self.chain_file("fx-tape-echo")
+        import config as cfg
+        cfg.CHAINS_DIR = Path(hall).parent
+        try:
+            self.engine.start_kit(kit("Piano", engine="fluidsynth", path="gm.sf2"))
+            self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING, timeout=12))
+            eng_pid = self.engine._procs[0].pid
+            self.assertIn(("SoundJam_Sampler:left", "titan:playback_FL"), pwsim.describe_links(STATE))
+            # turn the master FX on: an fx process appears, engine keeps its pid, dry link disappears
+            self.engine.set_master_fx("fx-hall")
+            self.assertTrue(wait_for(lambda: ("Carla:audio-out1", "titan:playback_FL") in pwsim.describe_links(STATE),
+                                     timeout=12, engine=self.engine), self.engine.status.detail)
+            links = pwsim.describe_links(STATE)
+            self.assertIn(("SoundJam_Sampler:left", "Carla:audio-in1"), links)
+            self.assertNotIn(("SoundJam_Sampler:left", "titan:playback_FL"), links)
+            self.assertEqual(self.engine._procs[0].pid, eng_pid)
+            self.assertEqual(len(self.engine._procs), 2)
+            self.assertEqual(self.engine.status.fx, "fx-hall")
+            self.assertIn("+fx-hall", self.engine.status.detail)
+            fx_pid = self.engine._procs[1].pid
+            # swap to another chain: old fx process dies, engine untouched
+            self.engine.set_master_fx("fx-tape-echo")
+            self.assertTrue(wait_for(lambda: len(self.engine._procs) == 2 and self.engine._procs[1].pid != fx_pid
+                                     and self.engine.status.fx == "fx-tape-echo"
+                                     and ("Carla:audio-out1", "titan:playback_FL") in pwsim.describe_links(STATE),
+                                     timeout=12, engine=self.engine))
+            self.assertTrue(wait_for(lambda: not pid_alive(fx_pid), 4))
+            self.assertEqual(self.engine._procs[0].pid, eng_pid)
+            # off: back to a direct engine -> sink link
+            self.engine.set_master_fx("off")
+            self.assertTrue(wait_for(lambda: ("SoundJam_Sampler:left", "titan:playback_FL") in pwsim.describe_links(STATE)
+                                     and len(self.engine._procs) == 1, timeout=10, engine=self.engine))
+            self.assertEqual(self.engine.status.fx, "")
+            self.assertEqual(self.settings["master_fx"], "off")
+        finally:
+            cfg.CHAINS_DIR = Path(os.environ["SOUNDJAM_CONFIG_DIR"]) / "chains"
 
     def test_missing_chain_name_is_a_clear_error(self):
         k = kit("Nope", engine="carla-rack", path=None)

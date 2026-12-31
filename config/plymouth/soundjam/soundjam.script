@@ -1,0 +1,55 @@
+// SoundJam Plymouth theme: the splash image scaled to the panel plus a green loading bar.
+// Installed by setup.sh to /usr/share/plymouth/themes/soundjam (needs the "splash" kernel parameter).
+
+Window.SetBackgroundTopColor(0.04, 0.04, 0.04);
+Window.SetBackgroundBottomColor(0.04, 0.04, 0.04);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+
+splash = Image("splash.png");
+scale = Math.Min(screen_w / splash.GetWidth(), screen_h / splash.GetHeight());
+splash_scaled = splash.Scale(splash.GetWidth() * scale, splash.GetHeight() * scale);
+splash_sprite = Sprite(splash_scaled);
+splash_sprite.SetX((screen_w - splash_scaled.GetWidth()) / 2);
+splash_sprite.SetY((screen_h - splash_scaled.GetHeight()) / 2);
+splash_sprite.SetZ(0);
+
+// loading bar: dark track, green fill (matches the UI accent)
+bar_w = screen_w * 0.6;
+bar_h = Math.Max(6, screen_h * 0.018);
+bar_x = (screen_w - bar_w) / 2;
+bar_y = screen_h * 0.92;
+
+track_img = Image.Text("", 0, 0, 0);   // placeholder so the variable exists
+track = Sprite();
+track.SetImage(Image("bar-track.png").Scale(bar_w, bar_h));
+track.SetPosition(bar_x, bar_y, 10);
+
+fill = Sprite();
+fill_img = Image("bar-fill.png");
+fill.SetPosition(bar_x, bar_y, 11);
+
+progress = 0;
+fun refresh_callback() {
+    // Plymouth gives real progress during boot via boot_progress; while idle,
+    // creep forward slowly so the bar is never frozen.
+    if (progress < 0.95) progress = progress + 0.0015;
+    w = Math.Max(2, bar_w * progress);
+    fill.SetImage(fill_img.Scale(w, bar_h));
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun boot_progress_callback(duration, p) {
+    if (p > progress) progress = p;
+}
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+fun quit_callback() {
+    fill.SetImage(fill_img.Scale(bar_w, bar_h));
+}
+Plymouth.SetQuitFunction(quit_callback);
+
+// hide text prompts/messages: this is an appliance
+fun message_callback(text) { }
+Plymouth.SetMessageFunction(message_callback);

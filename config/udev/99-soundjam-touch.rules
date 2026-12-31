@@ -1,4 +1,4 @@
-# /etc/udev/rules.d/99-drumos-touch.rules
+# /etc/udev/rules.d/99-soundjam-touch.rules
 #
 # USB HDMI touch panels (XIITA / Waveshare style) show up as a USB HID
 # touchscreen handled by the kernel's hid-multitouch driver - no vendor driver.

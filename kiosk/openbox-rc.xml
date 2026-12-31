@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- DrumOS kiosk Openbox config: no decorations, no keybindings, every window fullscreen. -->
+<!-- SoundJam kiosk Openbox config: no decorations, no keybindings, every window fullscreen. -->
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <focus>
     <focusNew>yes</focusNew>

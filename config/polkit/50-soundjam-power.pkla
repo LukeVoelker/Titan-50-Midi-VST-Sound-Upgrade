@@ -1,6 +1,6 @@
-# /etc/polkit-1/localauthority/50-local.d/50-drumos-power.pkla (polkit 0.105, Ubuntu 22.04)
-[DrumOS kiosk user may power off and reboot]
-Identity=unix-user:@DRUMOS_USER@
+# /etc/polkit-1/localauthority/50-local.d/50-soundjam-power.pkla (polkit 0.105, Ubuntu 22.04)
+[SoundJam kiosk user may power off and reboot]
+Identity=unix-user:@SOUNDJAM_USER@
 Action=org.freedesktop.login1.power-off;org.freedesktop.login1.power-off-multiple-sessions;org.freedesktop.login1.reboot;org.freedesktop.login1.reboot-multiple-sessions
 ResultAny=yes
 ResultInactive=yes

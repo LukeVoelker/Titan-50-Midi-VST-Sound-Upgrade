@@ -1,5 +1,5 @@
 """
-DrumOS - thin, dependency-free wrappers around the PipeWire command line tools.
+SoundJam - thin, dependency-free wrappers around the PipeWire command line tools.
 
     pw-dump      -> Graph (nodes, ports, links, clients, default sink)
     pw-link      -> connect / disconnect ports
@@ -9,7 +9,7 @@ DrumOS - thin, dependency-free wrappers around the PipeWire command line tools.
 
 Everything here is synchronous and may block for a few tens of milliseconds
 (pw-dump on a small graph), so engine_manager.py calls it from worker threads.
-In DEMO mode (DRUMOS_DEMO=1) a fake graph is returned so the UI runs anywhere.
+In DEMO mode (SOUNDJAM_DEMO=1) a fake graph is returned so the UI runs anywhere.
 """
 from __future__ import annotations
 
@@ -26,12 +26,12 @@ from typing import Iterable
 
 from config import DEMO
 
-log = logging.getLogger("drumos.pipewire")
+log = logging.getLogger("soundjam.pipewire")
 
-# Simulation hook: when DRUMOS_SIM_TOOLS points at a python script, every
+# Simulation hook: when SOUNDJAM_SIM_TOOLS points at a python script, every
 # command line tool (pw-dump, pw-link, wpctl, pw-metadata, systemctl) is run as
 # `python <script> <tool> <args...>` instead. See tests/sim/pwsim.py.
-SIM_TOOLS = os.environ.get("DRUMOS_SIM_TOOLS")
+SIM_TOOLS = os.environ.get("SOUNDJAM_SIM_TOOLS")
 
 
 def tool_argv(tool: str, args: list[str]) -> list[str]:
@@ -455,6 +455,19 @@ def system_power(action: str) -> bool:
         return False
 
 
+def play_file(path: str, target: int | None = None) -> subprocess.Popen | None:
+    """Start playing an audio file (wav/flac/ogg/mp3) with pw-play; returns the process or None."""
+    if DEMO:
+        return None
+    args = ["--target", str(target), path] if target is not None else [path]
+    try:
+        return subprocess.Popen(tool_argv("pw-play", args), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        log.warning("pw-play failed: %s", exc)
+        return None
+
+
 def tools_available() -> dict[str, bool]:
     if SIM_TOOLS:
         return {t: True for t in ("pw-dump", "pw-link", "wpctl", "pw-metadata")}
@@ -492,8 +505,8 @@ def _demo_graph() -> Graph:
         {"id": 60, "type": "PipeWire:Interface:Node", "info": {"props": {
             "node.name": "Midi-Bridge", "media.class": "Midi/Bridge"}}},
         {"id": 61, "type": "PipeWire:Interface:Port", "info": {"direction": "output", "props": {
-            "node.id": 60, "port.name": "DrumOS:(capture_0) DrumOS_MIDI_Out",
-            "port.alias": "DrumOS:DrumOS_MIDI_Out", "format.dsp": "8 bit raw midi"}}},
+            "node.id": 60, "port.name": "SoundJam:(capture_0) SoundJam_MIDI_Out",
+            "port.alias": "SoundJam:SoundJam_MIDI_Out", "format.dsp": "8 bit raw midi"}}},
     ]
     # fake engine owned by every live child pid we know about (see engine_manager demo)
     for i, pid in enumerate(sorted(_demo_engine_pids)):
@@ -501,13 +514,17 @@ def _demo_graph() -> Graph:
         objs += [
             {"id": base, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": pid}}},
             {"id": base + 1, "type": "PipeWire:Interface:Node", "info": {"props": {
-                "node.name": "DrumOS_Sampler", "client.id": base}}},
+                "node.name": "SoundJam_Sampler", "client.id": base}}},
             {"id": base + 2, "type": "PipeWire:Interface:Port", "info": {"direction": "input", "props": {
                 "node.id": base + 1, "port.name": "input", "format.dsp": "8 bit raw midi"}}},
             {"id": base + 3, "type": "PipeWire:Interface:Port", "info": {"direction": "output", "props": {
                 "node.id": base + 1, "port.name": "output_left", "format.dsp": "32 bit float mono audio"}}},
             {"id": base + 4, "type": "PipeWire:Interface:Port", "info": {"direction": "output", "props": {
                 "node.id": base + 1, "port.name": "output_right", "format.dsp": "32 bit float mono audio"}}},
+            {"id": base + 5, "type": "PipeWire:Interface:Port", "info": {"direction": "input", "props": {
+                "node.id": base + 1, "port.name": "audio-in1", "format.dsp": "32 bit float mono audio"}}},
+            {"id": base + 6, "type": "PipeWire:Interface:Port", "info": {"direction": "input", "props": {
+                "node.id": base + 1, "port.name": "audio-in2", "format.dsp": "32 bit float mono audio"}}},
         ]
     _ = os
     return _parse_dump(objs)

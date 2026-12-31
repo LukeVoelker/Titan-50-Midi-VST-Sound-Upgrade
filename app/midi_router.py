@@ -1,7 +1,7 @@
 """
-DrumOS - software MIDI remapper.
+SoundJam - software MIDI remapper.
 
-Titan 50 / MIDI keyboard (USB-MIDI, ALSA seq) ---> MidiRouter ---> "DrumOS_MIDI_Out" (virtual ALSA port)
+Titan 50 / MIDI keyboard (USB-MIDI, ALSA seq) ---> MidiRouter ---> "SoundJam_MIDI_Out" (virtual ALSA port)
                                                                        |
                                              PipeWire ALSA-seq bridge  |  pw-link (engine_manager.py)
                                                                        v
@@ -56,7 +56,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from config import DEMO, MIDI_CLIENT_NAME, MIDI_PORT_NAME
 
-log = logging.getLogger("drumos.midi")
+log = logging.getLogger("soundjam.midi")
 
 try:  # python-rtmidi is only needed on the real device
     import rtmidi  # type: ignore

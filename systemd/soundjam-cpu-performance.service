@@ -1,7 +1,7 @@
 # Keep the CPU at full clock: frequency scaling adds latency spikes under a light,
 # bursty load like a drum sampler.
 [Unit]
-Description=DrumOS: set CPU frequency governor to performance
+Description=SoundJam: set CPU frequency governor to performance
 After=multi-user.target
 
 [Service]

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-Fake PipeWire tool chain for DrumOS simulations.
+Fake PipeWire tool chain for SoundJam simulations.
 
-Emulates the command line tools DrumOS shells out to (pw-dump, pw-link, wpctl,
+Emulates the command line tools SoundJam shells out to (pw-dump, pw-link, wpctl,
 pw-metadata, systemctl) on top of a JSON state file, so the real subprocess
 code paths in app/pipewire.py and app/engine_manager.py get exercised without
 PipeWire or audio hardware. Point the app at it with:
 
-    DRUMOS_SIM_STATE=/tmp/sim.json DRUMOS_SIM_TOOLS=tests/sim/pwsim.py \\
-    DRUMOS_SIM_ENGINES=tests/sim/fake_engine.py python3 app/main.py --windowed
+    SOUNDJAM_SIM_STATE=/tmp/sim.json SOUNDJAM_SIM_TOOLS=tests/sim/pwsim.py \\
+    SOUNDJAM_SIM_ENGINES=tests/sim/fake_engine.py python3 app/main.py --windowed
 
 State knobs (edit the JSON or use the Python API from tests):
     titan_present / analog_present   hot-plug the USB and on-board sinks
-    router_port                      whether the ALSA-seq bridge shows DrumOS_MIDI_Out
+    router_port                      whether the ALSA-seq bridge shows SoundJam_MIDI_Out
     down_until                       pw-dump fails until this monotonic timestamp
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ import os
 import sys
 import time
 
-STATE_PATH = os.environ.get("DRUMOS_SIM_STATE") or os.path.join(os.path.dirname(__file__), "sim-state.json")
+STATE_PATH = os.environ.get("SOUNDJAM_SIM_STATE") or os.path.join(os.path.dirname(__file__), "sim-state.json")
 
 try:
     import psutil  # type: ignore
@@ -198,8 +198,8 @@ def build_dump(st: dict) -> list[dict]:
         "node.name": "Midi-Bridge", "media.class": "Midi/Bridge"}}})
     if st["router_port"]:
         objs.append({"id": IDS["bridge"] + 1, "type": "PipeWire:Interface:Port", "info": {"direction": "output", "props": {
-            "node.id": IDS["bridge"], "port.name": "DrumOS:(capture_0) DrumOS_MIDI_Out",
-            "port.alias": "DrumOS:DrumOS_MIDI_Out", "format.dsp": "8 bit raw midi"}}})
+            "node.id": IDS["bridge"], "port.name": "SoundJam:(capture_0) SoundJam_MIDI_Out",
+            "port.alias": "SoundJam:SoundJam_MIDI_Out", "format.dsp": "8 bit raw midi"}}})
     for pid, eng in st["engines"].items():
         base = ENGINE_BASE + eng["slot"] * ENGINE_STRIDE
         objs.append({"id": base, "type": "PipeWire:Interface:Client", "info": {"props": {
@@ -241,7 +241,7 @@ def unregister_engine(pid: int, path: str = STATE_PATH) -> None:
 # --------------------------------------------------------------------------- #
 
 def describe_links(path: str = STATE_PATH) -> list[tuple[str, str]]:
-    """Human readable (out, in) pairs, e.g. ('DrumOS_sfizz:output_left', 'titan:playback_FL')."""
+    """Human readable (out, in) pairs, e.g. ('SoundJam_sfizz:output_left', 'titan:playback_FL')."""
     st = load_state(path)
     _prune(st)
     names: dict[int, str] = {}
@@ -251,7 +251,7 @@ def describe_links(path: str = STATE_PATH) -> list[tuple[str, str]]:
     if st["analog_present"]:
         names[IDS["analog"] + 1] = "analog:playback_FL"
         names[IDS["analog"] + 2] = "analog:playback_FR"
-    names[IDS["bridge"] + 1] = "router:DrumOS_MIDI_Out"
+    names[IDS["bridge"] + 1] = "router:SoundJam_MIDI_Out"
     names[IDS["guitar"] + 1] = "guitar:capture_FL"
     names[IDS["guitar"] + 2] = "guitar:capture_FR"
     for eng in st["engines"].values():
@@ -331,6 +331,10 @@ def main(argv: list[str]) -> int:
                 return 0
             print(f"unknown wpctl command {sub}", file=sys.stderr)
             return 1
+
+        if tool == "pw-play":
+            st["events"].append(["PLAY", args[-1] if args else ""])
+            return 0
 
         if tool == "pw-metadata":
             # pw-metadata -n settings 0 key value

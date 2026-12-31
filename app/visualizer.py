@@ -1,5 +1,5 @@
 """
-DrumOS - live drum visualiser.
+SoundJam - live drum visualiser.
 
 A schematic top-down kit. Each pad lights up when its note arrives, with the
 flash size/brightness following velocity and fading out over ~400 ms. Shows
@@ -20,13 +20,13 @@ from PySide6.QtWidgets import QWidget
 
 from midi_router import note_name
 
-ACCENT = QColor("#3ddc97")
+ACCENT = QColor("#5ad85a")
 ACCENT_HOT = QColor("#ffd166")
-BG = QColor("#12151b")
-PAD_BASE = QColor("#262c36")
-PAD_RING = QColor("#3a4350")
-TEXT = QColor("#d9dee7")
-DIM = QColor("#7d8793")
+BG = QColor("#0c0c0c")
+PAD_BASE = QColor("#1e1e1e")
+PAD_RING = QColor("#343434")
+TEXT = QColor("#f0f0e0")
+DIM = QColor("#9a9a90")
 
 
 @dataclass
@@ -387,7 +387,7 @@ class KeyboardVisualizer(QWidget):
                 f3 = QFont(self.font())
                 f3.setPixelSize(max(9, int(kw * 0.55)))
                 p.setFont(f3)
-                p.setPen(QPen(QColor("#3a4350")))
+                p.setPen(QPen(QColor("#343434")))
                 p.drawText(QRectF(r.left(), r.bottom() - kw * 0.9, r.width(), kw * 0.8),
                            Qt.AlignmentFlag.AlignCenter, f"C{n // 12 - 1}")
         bw = kw * 0.62

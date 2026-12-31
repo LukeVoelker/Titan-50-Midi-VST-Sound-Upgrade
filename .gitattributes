@@ -13,3 +13,8 @@ scripts/* text eol=lf
 *.png binary
 *.jpg binary
 *.sf2 binary
+*.mp3 binary
+*.wav binary
+*.flac binary
+*.ogg binary
+*.m4a binary

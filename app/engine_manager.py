@@ -1,5 +1,5 @@
 """
-DrumOS - "kill & swap" audio engine manager.
+SoundJam - "kill & swap" audio engine manager.
 
 Only one sound engine runs at a time (4 GB RAM). Loading a preset:
 
@@ -8,7 +8,7 @@ Only one sound engine runs at a time (4 GB RAM). Loading a preset:
        (+ an optional effects chain: `carla-rack -n chain.carxp`, headless)
     3. poll `pw-dump` until the processes' JACK ports exist (matched by PID,
        so client names do not matter)
-    4. pw-link   DrumOS_MIDI_Out        -> engine MIDI input
+    4. pw-link   SoundJam_MIDI_Out        -> engine MIDI input
                  [audio source]         -> engine audio input      (guitar presets)
                  engine audio outputs   -> [fx chain] -> chosen sink (Titan 50 USB / 3.5 mm)
     5. keep watching: relink after USB re-plugs, restart a crashed engine
@@ -53,10 +53,10 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
-log = logging.getLogger("drumos.engine")
+log = logging.getLogger("soundjam.engine")
 
 # Simulation hook: run engines as `python <script> <engine> <args...>` (tests/sim/fake_engine.py)
-SIM_ENGINES = os.environ.get("DRUMOS_SIM_ENGINES")
+SIM_ENGINES = os.environ.get("SOUNDJAM_SIM_ENGINES")
 
 
 def resolve_argv(argv: list[str]) -> list[str] | None:
@@ -96,6 +96,7 @@ class EngineStatus:
     pid: int | None = None
     since: float = field(default_factory=time.monotonic)
     warning: str = ""
+    fx: str = ""                 # active effects chain name ("" = none)
 
     def copy(self) -> "EngineStatus":
         return EngineStatus(**self.__dict__)
@@ -247,9 +248,24 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
     raise KitError(f"unknown engine {engine!r}")
 
 
+def active_fx_name(kit: dict | None, settings: dict) -> str:
+    """The preset's own chain wins; otherwise the global master FX selection."""
+    fx = (kit or {}).get("fx") or settings.get("master_fx") or ""
+    return "" if str(fx).lower() in ("", "off", "none") else str(fx)
+
+
+def fx_display_name(fx: str) -> str:
+    """'~/chains/my-rig.carxp' -> 'my-rig'; chain names pass through."""
+    if not fx:
+        return ""
+    if "/" in fx or "\\" in fx or fx.lower().endswith(".carxp"):
+        return Path(fx).stem
+    return fx
+
+
 def build_fx_command(kit: dict, settings: dict) -> tuple[list[str], dict, str | None] | None:
-    """Optional effects chain process (carla-rack headless) for any preset."""
-    fx = kit.get("fx")
+    """Optional effects chain process (carla-rack headless) after any engine."""
+    fx = active_fx_name(kit, settings)
     if not fx:
         return None
     path = expand_path(str(fx))
@@ -582,73 +598,24 @@ class EngineManager(QObject):
                 return
 
         self._log.clear()
-        specs = [("engine", argv, env, cwd)]
-        if fx_cmd:
-            specs.append(("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2]))
         engine_midi = kit["engine"] not in ("carla-rack", "chain") or not kit.get("audio_in")
-        for role, cmd, cenv, ccwd in specs:
-            resolved = resolve_argv(cmd) or cmd
-            if DEMO:
-                resolved = [sys.executable, "-c", "import time\nwhile True: time.sleep(1)"]
-            self._log.append("$ " + " ".join(cmd))
-            self.log_line.emit(self._log[-1])
-            try:
-                popen_kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env=cenv, cwd=ccwd, text=True, bufsize=1)
-                if os.name == "posix":
-                    popen_kw["start_new_session"] = True
-                proc = subprocess.Popen(resolved, **popen_kw)
-            except OSError as exc:
-                self._stop_all_sync()
-                self._fail(f"could not start {cmd[0]}: {exc}")
-                return
-            managed = Managed(role, proc,
-                              needs_midi_in=(role == "engine" and engine_midi),
-                              needs_audio_in=(role == "fx") or (role == "engine" and bool(kit.get("audio_in"))),
-                              needs_audio_out=True)
-            with self._proc_lock:
-                self._procs.append(managed)
-            threading.Thread(target=self._pump_output, args=(proc, role), name=f"{role}-log", daemon=True).start()
-            if DEMO:
-                threading.Timer(1.5, pw.demo_register_engine, args=(proc.pid, True)).start()
+        try:
+            self._spawn("engine", argv, env, cwd, needs_midi_in=engine_midi,
+                        needs_audio_in=bool(kit.get("audio_in")))
+            if fx_cmd:
+                self._spawn("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2], needs_midi_in=False, needs_audio_in=True)
+        except OSError as exc:
+            self._stop_all_sync()
+            self._fail(f"could not start engine: {exc}")
+            return
         main = self._main()
         assert main is not None
-        self._set(EngineState.LOADING, "Loading samples...", pid=main.pid)
+        self._set(EngineState.LOADING, "Loading samples...", pid=main.pid,
+                  fx=fx_display_name(active_fx_name(kit, self.settings)))
 
         timeout = float(self.settings.get("engine_load_timeout_s", 240))
-        deadline = time.monotonic() + timeout
-        graph = None
-        started = time.monotonic()
-        while time.monotonic() < deadline:
-            if gen != self._gen:              # superseded by a newer start/stop
-                self._stop_all_sync()
-                return
-            dead = self._any_dead()
-            if dead is not None:
-                m, rc = dead
-                self._stop_all_sync()
-                what = "effects chain" if m.role == "fx" else "engine"
-                self._fail(f"{what} exited with code {rc} while loading: {self._error_summary()}")
-                return
-            try:
-                graph = pw.dump()
-            except pw.PipeWireError as exc:
-                self._set(detail=f"Waiting for PipeWire ({exc})")
-                time.sleep(1.0)
-                continue
-            self._attach_nodes(graph)
-            if all(m.ready() for m in self._procs):
-                break
-            elapsed = int(time.monotonic() - started)
-            self._set(detail=f"Loading samples... {elapsed}s" if elapsed > 2 else "Loading samples...")
-            time.sleep(0.15 if elapsed < 3 else 0.4)
-        else:
-            self._stop_all_sync()
-            self._fail(f"timed out after {int(timeout)}s waiting for the engine's ports")
-            return
-
-        if gen != self._gen:
-            self._stop_all_sync()
+        graph = self._wait_ready(gen, timeout, "Loading samples...")
+        if graph is None:
             return
         self._set(EngineState.PATCHING, "Connecting MIDI and audio...")
         detail, warning = self._ensure_links(graph)
@@ -658,6 +625,102 @@ class EngineManager(QObject):
         self.settings["last_kit"] = kit["id"]
         save_settings(self.settings)
         log.info("preset '%s' running (pid %s)", kit["name"], main.pid)
+
+    def _spawn(self, role: str, cmd: list[str], env: dict, cwd: str | None,
+               needs_midi_in: bool, needs_audio_in: bool) -> Managed:
+        resolved = resolve_argv(cmd) or cmd
+        if DEMO:
+            resolved = [sys.executable, "-c", "import time\nwhile True: time.sleep(1)"]
+        self._log.append("$ " + " ".join(cmd))
+        self.log_line.emit(self._log[-1])
+        popen_kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        env=env, cwd=cwd, text=True, bufsize=1)
+        if os.name == "posix":
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(resolved, **popen_kw)
+        managed = Managed(role, proc, needs_midi_in=needs_midi_in, needs_audio_in=needs_audio_in, needs_audio_out=True)
+        with self._proc_lock:
+            self._procs.append(managed)
+        threading.Thread(target=self._pump_output, args=(proc, role), name=f"{role}-log", daemon=True).start()
+        if DEMO:
+            threading.Timer(1.5, pw.demo_register_engine, args=(proc.pid, True)).start()
+        return managed
+
+    def _wait_ready(self, gen: int, timeout: float, label: str) -> pw.Graph | None:
+        """Poll pw-dump until every managed process has its ports. None = aborted/failed (state already set)."""
+        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        while time.monotonic() < deadline:
+            if gen != self._gen:              # superseded by a newer start/stop
+                self._stop_all_sync()
+                return None
+            dead = self._any_dead()
+            if dead is not None:
+                m, rc = dead
+                self._stop_all_sync()
+                what = "effects chain" if m.role == "fx" else "engine"
+                self._fail(f"{what} exited with code {rc} while loading: {self._error_summary()}")
+                return None
+            try:
+                graph = pw.dump()
+            except pw.PipeWireError as exc:
+                self._set(detail=f"Waiting for PipeWire ({exc})")
+                time.sleep(1.0)
+                continue
+            self._attach_nodes(graph)
+            with self._proc_lock:
+                ready = all(m.ready() for m in self._procs)
+            if ready:
+                return graph
+            elapsed = int(time.monotonic() - started)
+            self._set(detail=f"{label} {elapsed}s" if elapsed > 2 else label)
+            time.sleep(0.15 if elapsed < 3 else 0.4)
+        self._stop_all_sync()
+        self._fail(f"timed out after {int(timeout)}s waiting for the engine's ports")
+        return None
+
+    # ---- master FX (global effects chain) -----------------------------------
+    def set_master_fx(self, name: str | None) -> None:
+        """Select the global effects chain ('off' = none). Swaps the fx process live."""
+        self.settings["master_fx"] = name or "off"
+        save_settings(self.settings)
+        if self._kit is not None and self.status.state == EngineState.RUNNING:
+            threading.Thread(target=self._swap_fx, name="fx-swap", daemon=True).start()
+
+    def _swap_fx(self) -> None:
+        with self._start_lock:
+            kit = self._kit
+            gen = self._gen
+            if kit is None or self.status.state != EngineState.RUNNING:
+                return
+            with self._proc_lock:
+                old = [m for m in self._procs if m.role == "fx"]
+                self._procs = [m for m in self._procs if m.role != "fx"]
+            for m in old:
+                self._kill_process(m.proc)
+            try:
+                fx_cmd = build_fx_command(kit, self.settings)
+            except KitError as exc:
+                self._relink_safe()
+                self._set(warning=str(exc), fx="")
+                return
+            if fx_cmd is None:
+                self._set(fx="")
+                self._relink_safe()
+                return
+            self._set(detail="Loading effects...", fx=fx_display_name(active_fx_name(kit, self.settings)))
+            try:
+                self._spawn("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2], needs_midi_in=False, needs_audio_in=True)
+            except OSError as exc:
+                self._set(warning=f"could not start effects: {exc}", fx="")
+                self._relink_safe()
+                return
+            graph = self._wait_ready(gen, 30.0, "Loading effects...")
+            if graph is None:
+                return
+            detail, warning = self._ensure_links(graph)
+            if gen == self._gen:
+                self._set(EngineState.RUNNING, detail, warning=warning)
 
     def _run_restart_audio(self, kit: dict | None, gen: int) -> None:
         with self._start_lock:
@@ -814,6 +877,14 @@ class EngineManager(QObject):
                 break
             wanted |= self._want_links(last_outs, stage.audio_in(), kit.get("audio_out") if stage is chain[1] else None)
             last_outs = stage.audio_out()
+        if sink is not None and len(chain) > 1:
+            # with an fx stage the dry engine must not also reach the sink
+            sink_ids = {n.id for n in graph.sinks()}
+            for p in main.audio_out():
+                for lnk in graph.links_from(p.id):
+                    dst = graph.ports.get(lnk.in_port)
+                    if dst is not None and dst.node_id in sink_ids:
+                        pw.unlink(lnk.id)
         if sink is not None:
             sink_label = sink.display_name
             if not last_outs:
@@ -844,7 +915,7 @@ class EngineManager(QObject):
         self.status.sink_name = sink_label
         detail = f"-> {sink_label}" if sink_label else "no audio output"
         if len(chain) > 1:
-            detail = "+fx " + detail
+            detail = f"+{fx_display_name(active_fx_name(kit, self.settings)) or 'fx'} " + detail
         return detail, "; ".join(w for w in warnings if w)
 
     # ---- process helpers ---------------------------------------------------

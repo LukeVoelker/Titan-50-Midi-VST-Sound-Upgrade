@@ -50,7 +50,7 @@ def run(uris: str, out: str, *extra: str) -> subprocess.CompletedProcess:
 
 class MakeChains(unittest.TestCase):
     def test_full_plugin_set_builds_every_chain(self):
-        out = tempfile.mkdtemp(prefix="drumos-chains-")
+        out = tempfile.mkdtemp(prefix="soundjam-chains-")
         res = run(URIS_FULL, out)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         files = sorted(f for f in os.listdir(out) if f.endswith(".carxp"))
@@ -72,7 +72,7 @@ class MakeChains(unittest.TestCase):
             self.assertEqual(p.find("Data/Active").text, "Yes")
 
     def test_missing_plugins_skip_optional_steps_and_required_chains(self):
-        out = tempfile.mkdtemp(prefix="drumos-chains-")
+        out = tempfile.mkdtemp(prefix="soundjam-chains-")
         res = run(URIS_CALF_ONLY, out)
         files = sorted(f for f in os.listdir(out) if f.endswith(".carxp"))
         self.assertIn("hall-reverb.carxp", files)             # Calf Reverb is an accepted fallback
@@ -81,18 +81,18 @@ class MakeChains(unittest.TestCase):
         self.assertIn("SKIP", res.stdout)
 
     def test_no_plugins_returns_nonzero(self):
-        out = tempfile.mkdtemp(prefix="drumos-chains-")
+        out = tempfile.mkdtemp(prefix="soundjam-chains-")
         res = run("# nothing installed\n", out)
         self.assertNotEqual(res.returncode, 0)
         self.assertEqual([f for f in os.listdir(out) if f.endswith(".carxp")], [])
 
     def test_chain_visualizer_reads_generated_file(self):
         sys.path.insert(0, os.path.join(HERE, "..", "app"))
-        os.environ.setdefault("DRUMOS_DEMO", "1")
+        os.environ.setdefault("SOUNDJAM_DEMO", "1")
         from PySide6.QtWidgets import QApplication
         _ = QApplication.instance() or QApplication([])
         from visualizer import ChainVisualizer
-        out = tempfile.mkdtemp(prefix="drumos-chains-")
+        out = tempfile.mkdtemp(prefix="soundjam-chains-")
         run(URIS_FULL, out)
         blocks = ChainVisualizer.blocks_from_carxp(os.path.join(out, "guitar-lead.carxp"))
         self.assertEqual(blocks, ["Distortion", "Amp", "Cabinet", "Delay", "Reverb"])

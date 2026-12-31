@@ -1,0 +1,60 @@
+// SoundJam - Omnichord "strumplate" (harp) voice, built from sfizz's internal oscillators.
+// The Suzuki Omnichord makes its sound with simple pulse waves; this models the
+// plucky strumplate: bright attack, quick decay into a soft sustain, light vibrato,
+// two slightly detuned layers for the characteristic shimmer. No samples needed.
+// Play chord notes on a keyboard; a quick arpeggio upwards sounds like a strum.
+
+<control>
+default_path=
+
+<global>
+ampeg_attack=0.002
+ampeg_decay=0.9
+ampeg_sustain=18
+ampeg_release=0.35
+amp_veltrack=70
+fil_type=lpf_2p
+cutoff=2600
+resonance=4
+fileg_depth=2400
+fileg_attack=0.001
+fileg_decay=0.5
+fileg_sustain=0
+fileg_release=0.3
+lfo01_freq=5.6
+lfo01_pitch=6
+lfo01_fade=0.25
+volume=-6
+
+<group>
+sample=*square
+oscillator_multi=1
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=-4
+pan=-15
+amp_velcurve_1=0.3
+
+<region>
+
+<group>
+sample=*square
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=5
+pan=15
+volume=-3
+amp_velcurve_1=0.3
+
+<region>
+
+// sub octave gives the body of the real unit's output transformer
+<group>
+sample=*triangle
+pitch_keycenter=60
+lokey=36 hikey=108
+transpose=-12
+volume=-10
+cutoff=1200
+
+<region>

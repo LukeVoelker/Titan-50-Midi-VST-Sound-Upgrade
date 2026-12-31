@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate DrumOS effect / guitar-pedal chains as Carla rack projects (.carxp).
+Generate SoundJam effect / guitar-pedal chains as Carla rack projects (.carxp).
 
 Carla's rack mode processes plugins serially (input -> plugin 1 -> ... -> output),
 so a chain is just an ordered list of LV2 plugins. Plugin URIs differ between
@@ -8,7 +8,7 @@ distro versions, so every step is a list of regular expressions matched against
 the LV2 plugins actually installed (`lv2ls`); the first match is used and a
 missing optional step is skipped.
 
-    scripts/make-chains.py                   # write ~/.config/drumos/chains/*.carxp
+    scripts/make-chains.py                   # write ~/.config/soundjam/chains/*.carxp
     scripts/make-chains.py --list            # show what would be built
     scripts/make-chains.py --uris uris.txt   # use a URI list instead of lv2ls (tests)
 
@@ -40,6 +40,14 @@ COMP = ("Compressor", [r"gx_compressor", r"calf.*Compressor$", r"x42.*darc", r"l
 EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False)
 TREM = ("Tremolo", [r"gx_tremolo", r"gx_tubetremelo", r"calf.*Pulsator"], False)
 LIMIT = ("Limiter", [r"x42.*dpl", r"calf.*Limiter$", r"lsp.*limiter_stereo", r"zam.*ZaMaximX2"], False)
+TAPE = ("Tape Echo", [r"tapeDelay|tape_delay|tapedelay", r"gx_tubedelay", r"gx_echo_stereo", r"gx_mbecho",
+                      r"calf.*VintageDelay", r"mda.*Delay$", r"zam.*ZamDelay"], True)
+DDELAY = ("Digital Delay", [r"gx_digital_delay", r"calf.*VintageDelay", r"gx_delay_stereo", r"mda.*Delay$",
+                            r"zam.*ZamDelay", r"lsp.*comp_delay_stereo"], True)
+SPRING = ("Spring Reverb", [r"gx_reverb_stereo", r"gx_zita_rev1", r"urn:dragonfly:room", r"calf.*Reverb$"], True)
+ROOM = ("Room Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo"], True)
+AMBIENCE = ("Ambience", [r"urn:dragonfly:early", r"urn:dragonfly:room", r"calf.*Reverb$"], True)
+SHIMMER = ("Shimmer", [r"gx_shimmizita", r"urn:dragonfly:hall", r"calf.*Reverb$"], True)
 
 CHAINS: dict[str, tuple[str, list]] = {
     # effects for drums / keys (insert after the engine with "fx": "<name>")
@@ -55,6 +63,19 @@ CHAINS: dict[str, tuple[str, list]] = {
     "guitar-lead":          ("Lead + Delay", [DIST, AMP, CAB, DELAY, REVERB_ROOM]),
     "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM, REVERB_ROOM]),
     "bass-di":              ("Bass DI + Comp", [COMP, EQ, LIMIT]),
+    # master FX menu (the FX button lists every fx-* chain that could be built)
+    "fx-tape-echo":     ("Tape Echo", [TAPE]),
+    "fx-digital-delay": ("Digital Delay", [DDELAY]),
+    "fx-echo-hall":     ("Echo + Hall", [TAPE, REVERB_HALL]),
+    "fx-spring":        ("Spring Reverb", [SPRING]),
+    "fx-room":          ("Room", [ROOM]),
+    "fx-plate":         ("Plate", [REVERB_PLATE]),
+    "fx-hall":          ("Hall", [REVERB_HALL]),
+    "fx-ambience":      ("Ambience", [AMBIENCE]),
+    "fx-shimmer":       ("Shimmer", [SHIMMER]),
+    "fx-chorus":        ("Chorus", [CHORUS]),
+    "fx-chorus-hall":   ("Chorus + Hall", [CHORUS, REVERB_HALL]),
+    "fx-tremolo":       ("Tremolo", [TREM]),
 }
 
 HEADER = """<?xml version='1.0' encoding='UTF-8'?>
@@ -127,7 +148,7 @@ def build_chain(key: str, uris: list[str]) -> tuple[str | None, list[str], list[
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=os.path.expanduser("~/.config/drumos/chains"), help="output directory")
+    ap.add_argument("--out", default=os.path.expanduser("~/.config/soundjam/chains"), help="output directory")
     ap.add_argument("--uris", help="file with one LV2 URI per line instead of running lv2ls")
     ap.add_argument("--list", action="store_true", help="only show what would be generated")
     ap.add_argument("--only", nargs="*", help="generate only these chain names")
@@ -139,6 +160,7 @@ def main() -> int:
     if not args.list:
         out.mkdir(parents=True, exist_ok=True)
     built = 0
+    index: dict[str, str] = {}
     for key in (args.only or list(CHAINS)):
         if key not in CHAINS:
             print(f"  unknown chain {key}")
@@ -151,8 +173,17 @@ def main() -> int:
         print(f"  OK    {key:22s} {title:22s} " + " -> ".join(used) + ("   (" + "; ".join(notes) + ")" if notes else ""))
         if not args.list:
             (out / f"{key}.carxp").write_text(xml, encoding="utf-8")
+        index[key] = title
         built += 1
     if not args.list:
+        import json
+        existing = {}
+        try:
+            existing = json.loads((out / "index.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        existing.update(index)
+        (out / "index.json").write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
         print(f"{built} chain(s) written to {out}")
     return 0 if built else 1
 

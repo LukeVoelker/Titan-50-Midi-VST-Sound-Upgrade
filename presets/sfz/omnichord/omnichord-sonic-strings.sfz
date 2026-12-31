@@ -1,0 +1,49 @@
+// SoundJam - Omnichord "Sonic Strings" voice: the OM-84's brighter, string-like strumplate
+// setting. Detuned saws with a slow filter sweep and longer release.
+
+<global>
+ampeg_attack=0.005
+ampeg_decay=1.4
+ampeg_sustain=30
+ampeg_release=0.9
+amp_veltrack=60
+fil_type=lpf_2p
+cutoff=1900
+resonance=6
+fileg_depth=1800
+fileg_attack=0.002
+fileg_decay=0.9
+fileg_sustain=20
+fileg_release=0.6
+lfo01_freq=5.2
+lfo01_pitch=8
+lfo01_fade=0.4
+volume=-7
+
+<group>
+sample=*saw
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=-7
+pan=-25
+
+<region>
+
+<group>
+sample=*saw
+pitch_keycenter=60
+lokey=24 hikey=108
+tune=7
+pan=25
+
+<region>
+
+<group>
+sample=*square
+pitch_keycenter=60
+lokey=24 hikey=108
+transpose=12
+volume=-14
+cutoff=3000
+
+<region>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DrumOS hardware check: what did Linux detect? Run over SSH:  drumos hw
+# SoundJam hardware check: what did Linux detect? Run over SSH:  soundjam hw
 # Class-compliant USB audio/MIDI (Titan 50, most guitar interfaces) uses the kernel's
 # built-in snd-usb-audio driver - nothing to download. USB HID touch panels use hid-multitouch.
 set -u
@@ -25,9 +25,9 @@ arecord -l 2>/dev/null | grep -E '^card' | sed 's/^/  in:  /' || echo "  no capt
 grep -qi -E 'simmons|titan' /proc/asound/cards 2>/dev/null && ok "Titan 50 USB audio detected" || bad "Titan 50 USB audio not detected (powered on? cable?)"
 
 hr "MIDI (ALSA sequencer)"
-aconnect -l 2>/dev/null | grep -E '^client' | grep -v -E 'System|Midi Through|DrumOS' | sed 's/^/  /' || echo "  no MIDI devices"
+aconnect -l 2>/dev/null | grep -E '^client' | grep -v -E 'System|Midi Through|SoundJam' | sed 's/^/  /' || echo "  no MIDI devices"
 aconnect -l 2>/dev/null | grep -q -i -E 'titan|simmons' && ok "Titan 50 MIDI detected" || bad "Titan 50 MIDI not detected"
-aconnect -l 2>/dev/null | grep -q 'DrumOS_MIDI_Out' && ok "DrumOS virtual port exists (app is running)" || echo "  (DrumOS app not running - no virtual port yet)"
+aconnect -l 2>/dev/null | grep -q 'SoundJam_MIDI_Out' && ok "SoundJam virtual port exists (app is running)" || echo "  (SoundJam app not running - no virtual port yet)"
 
 hr "PipeWire"
 if wpctl status >/dev/null 2>&1; then
@@ -54,5 +54,5 @@ for b in sfizz_jack drumgizmo fluidsynth carla-single carla-rack lv2ls; do
     command -v "$b" >/dev/null && ok "$b" || bad "$b missing"
 done
 [ -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ] && ok "FluidR3_GM.sf2 (GM Studio Kit + Keys presets work out of the box)" || bad "fluid-soundfont-gm missing"
-ls "$HOME/.config/drumos/chains/"*.carxp >/dev/null 2>&1 && ok "$(ls "$HOME"/.config/drumos/chains/*.carxp | wc -l) effect/guitar chains generated" || bad "no chains yet (drumos chains)"
+ls "$HOME/.config/soundjam/chains/"*.carxp >/dev/null 2>&1 && ok "$(ls "$HOME"/.config/soundjam/chains/*.carxp | wc -l) effect/guitar chains generated" || bad "no chains yet (soundjam chains)"
 echo

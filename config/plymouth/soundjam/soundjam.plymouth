@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=SoundJam
+Description=SoundJam boot splash with loading bar
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/soundjam
+ScriptFile=/usr/share/plymouth/themes/soundjam/soundjam.script

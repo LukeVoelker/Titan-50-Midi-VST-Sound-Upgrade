@@ -1,7 +1,7 @@
 #!/bin/sh
-# X11 fallback session for DrumOS (BACKEND=openbox in /etc/drumos/kiosk.conf).
-APP_DIR="${APP_DIR:-/opt/drumos}"
-CONF=/etc/drumos/kiosk.conf
+# X11 fallback session for SoundJam (BACKEND=openbox in /etc/soundjam/kiosk.conf).
+APP_DIR="${APP_DIR:-/opt/soundjam}"
+CONF=/etc/soundjam/kiosk.conf
 [ -r "$CONF" ] && . "$CONF"
 
 xset s off

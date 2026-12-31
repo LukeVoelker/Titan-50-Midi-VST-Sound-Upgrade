@@ -6,3 +6,7 @@ venv/
 tests/sim/sim-state.json*
 /presets/chains/*.carxp
 .DS_Store
+
+!docs/screenshots/*.png
+!app/assets/*.png
+!config/plymouth/soundjam/*.png

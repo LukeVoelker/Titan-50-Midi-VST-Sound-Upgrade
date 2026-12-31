@@ -1,4 +1,4 @@
-# /etc/default/earlyoom - DrumOS: if a kit really does not fit in 4 GB, kill the
-# sampler (DrumOS reports "engine exited" and keeps running) instead of letting
+# /etc/default/earlyoom - SoundJam: if a kit really does not fit in 4 GB, kill the
+# sampler (SoundJam reports "engine exited" and keeps running) instead of letting
 # the whole box freeze with no keyboard attached.
 EARLYOOM_ARGS="-r 0 -m 4 -s 100 --prefer '(^|/)(drumgizmo|sfizz_jack|fluidsynth|carla-bridge-native|yabridge-host.*)$' --avoid '(^|/)(pipewire|wireplumber|cage|Xorg|openbox|systemd.*|dbus.*)$'"

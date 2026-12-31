@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
-os.environ.setdefault("DRUMOS_DEMO", "1")
-os.environ.setdefault("DRUMOS_CONFIG_DIR", tempfile.mkdtemp(prefix="drumos-test-"))
+os.environ.setdefault("SOUNDJAM_DEMO", "1")
+os.environ.setdefault("SOUNDJAM_CONFIG_DIR", tempfile.mkdtemp(prefix="soundjam-test-"))
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 
@@ -46,7 +46,7 @@ SAMPLE_DUMP = [
         "media.class": "Audio/Sink"}}},
     port(41, 40, "playback_FL", "input", channel="FL"), port(42, 40, "playback_FR", "input", channel="FR"),
     {"id": 50, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "Midi-Bridge"}}},
-    port(51, 50, "DrumOS:(capture_0) DrumOS_MIDI_Out", "output", "8 bit raw midi", alias="DrumOS:DrumOS_MIDI_Out"),
+    port(51, 50, "SoundJam:(capture_0) SoundJam_MIDI_Out", "output", "8 bit raw midi", alias="SoundJam:SoundJam_MIDI_Out"),
     {"id": 60, "type": "PipeWire:Interface:Link", "info": {"output-port-id": 22, "input-port-id": 41}},
     {"id": 99, "type": "PipeWire:Interface:Node"},  # object without props must not crash the parser
 ]
@@ -141,7 +141,7 @@ class Commands(unittest.TestCase):
         argv, env, cwd = em.build_command(kit, self.settings)
         self.assertEqual(argv[:5], ["fluidsynth", "-a", "jack", "-m", "jack"])
         self.assertNotIn("-i", argv)
-        self.assertIn("audio.jack.id=DrumOS_Sampler", argv)
+        self.assertIn("audio.jack.id=SoundJam_Sampler", argv)
 
     def test_drumgizmo_with_explicit_midimap_and_streaming(self):
         kit = {"id": "k", "name": "k", "engine": "drumgizmo", "path": "/kits/DRSKit/DRSKit.xml",
@@ -172,7 +172,7 @@ class Commands(unittest.TestCase):
                "extra_args": []}
         argv, env, cwd = em.build_command(kit, self.settings)
         self.assertEqual(argv, ["carla-single", "native", "lv2", "http://gareus.org/oss/lv2/avldrums#BlackPearl"])
-        self.assertEqual(env["CARLA_CLIENT_NAME"], "DrumOS_Sampler")
+        self.assertEqual(env["CARLA_CLIENT_NAME"], "SoundJam_Sampler")
         self.assertTrue(Path(cwd).is_dir())
 
     def test_carla_vst3_guess_and_show_ui(self):
