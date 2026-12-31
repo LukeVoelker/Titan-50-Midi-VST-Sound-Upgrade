@@ -91,9 +91,19 @@ filter_pkgs() {       # drop names this distro does not have, warn about them
     echo "${out[@]:-}"
 }
 
+# apt: wait for the unattended-upgrades lock a fresh Ubuntu holds for minutes after boot, make sure the
+# "universe" component (Carla, the plugins, jalv) is enabled, and never hide apt's own error text
+APT="apt-get -o DPkg::Lock::Timeout=900"
 if [ "$SKIP_APT" -eq 0 ]; then
+    if command -v add-apt-repository >/dev/null 2>&1 && ! apt-cache policy 2>/dev/null | grep -q '/universe'; then
+        log "enabling the universe repository"
+        add-apt-repository -y universe >/dev/null 2>&1 || warn "could not enable universe (add-apt-repository failed)"
+    fi
+    if fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
+        log "another package manager is running (first-boot updates?) - waiting for it"
+    fi
     log "apt update"
-    apt-get update -qq
+    $APT update -qq || { warn "apt update failed - no network, or a mirror problem"; $APT update; }
 
     BASE="sudo curl ca-certificates unzip p7zip-full git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
@@ -132,14 +142,23 @@ if [ "$SKIP_APT" -eq 0 ]; then
     fi
     log "installing packages"
     # shellcheck disable=SC2086
-    if ! apt-get install -y --no-install-recommends $PKGS; then
-        warn "one install run failed; installing the packages one by one to find the bad one"
+    if ! $APT install -y --no-install-recommends $PKGS; then
+        warn "the install run failed (apt's message is above); trying the packages one by one"
+        failed=()
         for p in $PKGS; do
-            apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || warn "could not install $p (skipped)"
+            if ! out="$($APT install -y --no-install-recommends "$p" 2>&1)"; then
+                failed+=("$p")
+                line="$(printf '%s\n' "$out" | grep -E '^E:|Unable to locate|no installation candidate|Could not get lock|not found' | head -n1)"
+                warn "could not install $p: ${line:-see apt output}"
+                case "$out" in *"Could not get lock"*|*"Temporary failure resolving"*|*"Failed to fetch"*)
+                    die "apt cannot work right now (${line:-lock / network}). Wait a minute (first-boot updates) or check the network, then run setup.sh again." ;;
+                esac
+            fi
         done
+        [ ${#failed[@]} -eq 0 ] || warn "skipped packages: ${failed[*]}"
     fi
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
-    apt-get install -y pipewire-jack >/dev/null 2>&1 || true
+    $APT install -y pipewire-jack >/dev/null 2>&1 || true
 fi
 
 # ----------------------------------------------------------------------------- sfizz (built from source)
@@ -210,7 +229,7 @@ PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/v
 if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; then
     warn "python3-pyside6 / python3-rtmidi not usable from apt - creating a pip venv (needs internet, ~150 MB)"
     # shellcheck disable=SC2046
-    apt-get install -y --no-install-recommends $(filter_pkgs python3-dev build-essential libasound2-dev libjack-jackd2-dev \
+    $APT install -y --no-install-recommends $(filter_pkgs python3-dev build-essential libasound2-dev libjack-jackd2-dev \
         libxkbcommon0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxcb-render-util0 \
         libwayland-egl1 libfontconfig1 libdbus-1-3 libglib2.0-0 libglib2.0-0t64) 2>/dev/null || true
     sudo -u "$SOUNDJAM_USER" python3 -m venv --system-site-packages "$INSTALL_DIR/venv"
