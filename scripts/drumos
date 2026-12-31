@@ -37,6 +37,8 @@ case "${1:-status}" in
     kits)   as_kuser bash "$APP_DIR/scripts/get-kits.sh" "${@:2}" ;;
     test)   as_kuser bash "$APP_DIR/scripts/run-tests.sh" "${@:2}" ;;
     edit)   as_kuser "${EDITOR:-nano}" "$KHOME/.config/drumos/kits.json" ;;
-    update) cd "$APP_DIR" && sudo -u "$KUSER" git pull --ff-only && sudo ./setup.sh --skip-apt --user "$KUSER" ;;
+    update) SRC="${SRC_DIR:-$APP_DIR}"
+            [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/drumos/kiosk.conf)"; exit 1; }
+            (cd "$SRC" && git pull --ff-only) && (cd "$SRC" && sudo ./setup.sh --skip-apt --user "$KUSER") ;;
     *) sed -n '2,14p' "$0" ;;
 esac

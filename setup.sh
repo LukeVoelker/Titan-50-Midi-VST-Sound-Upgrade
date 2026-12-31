@@ -113,8 +113,10 @@ fi
 # ----------------------------------------------------------------------------- app files
 log "installing DrumOS to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
-rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude '*.png' \
-      "$SRC_DIR/" "$INSTALL_DIR/"
+if [ "$(readlink -f "$SRC_DIR")" != "$(readlink -f "$INSTALL_DIR")" ]; then
+    rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude '*.png' \
+          "$SRC_DIR/" "$INSTALL_DIR/"
+fi
 chmod +x "$INSTALL_DIR"/kiosk/drumos-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$INSTALL_DIR"/kiosk/xinitrc \
          "$INSTALL_DIR"/kiosk/openbox-autostart "$INSTALL_DIR"/scripts/* "$INSTALL_DIR"/setup.sh \
          "$INSTALL_DIR"/app/main.py 2>/dev/null || true
@@ -226,6 +228,8 @@ if [ ! -f /etc/drumos/kiosk.conf ]; then
     install -m 644 "$SRC_DIR/config/kiosk.conf" /etc/drumos/kiosk.conf
 fi
 sed -i -E "s/^BACKEND=.*/BACKEND=$BACKEND/; s|^APP_DIR=.*|APP_DIR=$INSTALL_DIR|" /etc/drumos/kiosk.conf
+grep -q '^SRC_DIR=' /etc/drumos/kiosk.conf && sed -i -E "s|^SRC_DIR=.*|SRC_DIR=$SRC_DIR|" /etc/drumos/kiosk.conf \
+    || printf '\n# source checkout used by `drumos update`\nSRC_DIR=%s\n' "$SRC_DIR" >> /etc/drumos/kiosk.conf
 SESSION_TYPE=wayland; [ "$BACKEND" = "openbox" ] && SESSION_TYPE=x11
 sed "s/@DRUMOS_USER@/$DRUMOS_USER/g; s/@SESSION_TYPE@/$SESSION_TYPE/g" \
     "$SRC_DIR/systemd/drumos-kiosk.service" > /etc/systemd/system/drumos-kiosk.service
