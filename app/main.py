@@ -47,6 +47,7 @@ import health  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
 import plugin_window  # noqa: E402
+import reports  # noqa: E402
 import tracks_session  # noqa: E402
 import tone3000  # noqa: E402
 import tuner as tunermod  # noqa: E402
@@ -1795,6 +1796,7 @@ class SettingsPage(QWidget):
         right = column("System")
         self.r_update = add(right, SettingRow("Software update", win.update_or_check))
         self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong, what is left to do"))
+        self.r_share = add(right, SettingRow("Share reports with the developer", self._share_menu))
         self.r_library = add(right, SettingRow("Library", self._library, value=""))
         self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
         self.r_kits = add(right, SettingRow("Download kits and plugins", lambda: win.download_kits()))
@@ -1847,11 +1849,14 @@ class SettingsPage(QWidget):
         self.r_about.set_value(f"{self._version} · {ip or host + '.local'}")
         self.refresh_stats()
         self.refresh_jobs()
+        self._share_state = reports.status()
+        if not self.win.job_running("share-connect"):
+            self.r_share.set_value(reports.describe(self._share_state, auto=bool(s.get("share_auto", True))))
 
     def refresh_jobs(self) -> None:
         """The update / USB / download rows show the background job's progress, or what is left to fetch."""
         job = self.win.job
-        rows = {"update": self.r_update, "usb": self.r_usb, "kits": self.r_kits}
+        rows = {"update": self.r_update, "usb": self.r_usb, "kits": self.r_kits, "share-connect": self.r_share}
         for kind, row in rows.items():
             if job is not None and job.kind == kind and (job.running or (job.finished_at and time.monotonic() - job.finished_at < 120)):
                 row.set_value(("▶ " if job.running else "") + job.status())
@@ -1863,6 +1868,8 @@ class SettingsPage(QWidget):
                 row.set_value("")
             elif kind == "update":
                 self.show_update_state(self.win.updates.last)
+            elif kind == "share-connect":
+                self.r_share.set_value(reports.describe(auto=bool(self.win.settings.get("share_auto", True))))
 
     def refresh_stats(self) -> None:
         self.r_stats.set_value(self.win.sys_text or "—")
@@ -1908,6 +1915,35 @@ class SettingsPage(QWidget):
         self.win.settings[key] = not self.win.settings.get(key, True)
         row.set_on(self.win.settings[key])
         config.save_settings(self.win.settings)
+
+    def _share_menu(self) -> None:
+        """Not connected: the one-time GitHub code. Connected: share now, share with a note, automatic on/off,
+        disconnect."""
+        st = reports.status()
+        if not st["connected"]:
+            if not st["gh"]:
+                self.win.toast("Run Software update first: it installs the GitHub tool this needs", 6000)
+                return
+            self.win.connect_reports()
+            return
+        auto = bool(self.win.settings.get("share_auto", True))
+        key = ListDialog.pick(self.win, "Share reports", [
+            ("Share a report now", "now"), ("Share with a note…", "note"),
+            (f"After a crash, share by itself: {'ON' if auto else 'OFF'}", "auto"),
+            (f"Disconnect GitHub ({st['login']})", "off")])
+        if key == "now":
+            self.win.share_report("manual")
+        elif key == "note":
+            import tracks_ui
+            d = tracks_ui.TextDialog(self.win, "What happened? (goes to the developer)", "", limit=120)
+            if d.exec() and d.text.strip():
+                self.win.share_report("manual", d.text.strip())
+        elif key == "auto":
+            self.win.settings["share_auto"] = not auto
+            config.save_settings(self.win.settings)
+        elif key == "off":
+            self.win.disconnect_reports()
+        self.refresh()
 
     def _toggle_plugin_auto(self) -> None:
         on = not self.win.settings.get("plugin_ui_auto", False)
@@ -2115,6 +2151,7 @@ class MainWindow(QMainWindow):
     tracks_message = Signal(str)       # a toast from the tracks session (any thread)
     volume_read = Signal(float, bool)  # wpctl answered (from the volume-read thread)
     program_change = Signal(int)         # MIDI program change from the pads / keyboard (MIDI thread -> UI)
+    report_shared = Signal(bool, str)    # a crash report went out (or not): from the sharing thread
 
     def __init__(self, settings: dict, windowed: bool = False, splash: bool = True):
         super().__init__()
@@ -2153,6 +2190,14 @@ class MainWindow(QMainWindow):
         self.touch_timer.setInterval(5000)
         self.touch_timer.timeout.connect(self._touch_watchdog)
         QTimer.singleShot(8000, self.touch_timer.start)  # after the first seconds: the seat needs a moment at start
+        self._share_busy = False                        # crash reports to the developer (reports.py)
+        self.report_shared.connect(self._on_report_shared)
+        self._share_timer = QTimer(self)                 # every 10 min: send what waits in the outbox
+        self._share_timer.setInterval(600000)
+        self._share_timer.timeout.connect(self.auto_share)
+        if not config.DEMO or reports.FAKE_REMOTE:
+            QTimer.singleShot(30000, self.auto_share)        # after a crash: the report goes out by itself
+            self._share_timer.start()
         self.plugin_window = plugin_window.PluginWindow(self.engine, self)   # a plugin's own window, with a way back
         self.plugin_window.prev.connect(lambda: self.step_kit(-1))
         self.plugin_window.next.connect(lambda: self.step_kit(+1))
@@ -3103,6 +3148,82 @@ class MainWindow(QMainWindow):
                       -1: "Not everything arrived: check the network (Settings → System check) and run it again; "
                           "partial downloads resume."},
                      on_done=finished)
+
+    # ---- crash reports to the developer --------------------------------------
+    def share_report(self, kind: str = "manual", note: str = "", why: str = "") -> bool:
+        """Share the crash report + logs over the internet (reports.py): a file in the private GitHub repository
+        the instrument made. Runs the one-time connection first when there is none. True = sharing started."""
+        if not reports.status()["connected"] and not reports.FAKE_REMOTE:
+            self.connect_reports(then_share=(kind, note))
+            return False
+        if self._share_busy:
+            self.toast("Still sharing the previous report…")
+            return False
+        self._share_busy = True
+        settings = dict(self.settings)
+
+        def work() -> None:
+            try:
+                ok, msg = reports.send(settings, kind, note, why)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("sharing a report failed")
+                ok, msg = False, f"Could not share the report: {exc}"
+            self.report_shared.emit(ok, msg)
+        threading.Thread(target=work, name="share-report", daemon=True).start()
+        return True
+
+    def auto_share(self) -> None:
+        """By itself: after a crash (the previous run died, the crash handler's record, a traceback or a bad exit
+        in the log) a report is captured and sent, at most one per 10 minutes; reports that waited offline go too."""
+        st = reports.status()
+        if self._share_busy or not st["connected"]:
+            return
+        auto = bool(self.settings.get("share_auto", True))
+        if not auto and not st["outbox"]:
+            return
+        self._share_busy = True
+        settings, unclean = dict(self.settings), self.unclean_start
+
+        def work() -> None:
+            try:
+                if auto:
+                    ok, msg = reports.auto_send(settings, unclean)
+                else:
+                    sent, err = reports.flush()
+                    ok, msg = bool(sent), (f"Shared {len(sent)} waiting report{'s' if len(sent) != 1 else ''}" if sent else err)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("automatic report failed")
+                ok, msg = False, str(exc)
+            self.report_shared.emit(ok, msg if (ok or msg.startswith("Saved")) else "")   # quiet when there was nothing to do
+        threading.Thread(target=work, name="share-auto", daemon=True).start()
+
+    def _on_report_shared(self, ok: bool, msg: str) -> None:
+        self._share_busy = False
+        if msg:
+            self.toast(msg, 6000)
+        if self.pages.currentIndex() == self.page_index.get("settings"):
+            self.settings_page.refresh()
+
+    def connect_reports(self, then_share: tuple | None = None) -> None:
+        """GitHub's device login on the panel: a code to type on the phone, then the private repository is made."""
+        if self.job_running("share-connect"):
+            self.show_job()
+            return
+        argv = [sys.executable, str(config.APP_DIR / "reports.py"), "connect"]
+
+        def finished(code: int) -> None:
+            self.settings_page.refresh()
+            if code == 0 and then_share:
+                self.share_report(*then_share)
+        self.run_job("share-connect", "Connect GitHub for crash reports", argv,
+                     {0: "Connected. Crash reports now reach the developer by themselves.",
+                      1: "Not connected: the code ran out or the page was not confirmed. Try again.",
+                      130: "Stopped.", 143: "Stopped.", -1: "Not connected - see the lines above."},
+                     on_done=finished)
+
+    def disconnect_reports(self) -> None:
+        self.toast(reports.disconnect(), 6000)
+        self.settings_page.refresh()
 
     def update_or_check(self) -> None:
         last = self.updates.last

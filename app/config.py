@@ -100,6 +100,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "plugin_ui_minutes": 5,         # without the plugin bar, the window closes by itself after this long
     "favourites": [],               # preset ids shown on the ★ tab, in order; MIDI program change n picks favourite n
     "midi_program_favourites": True,
+    # ---- crash reports to the developer (reports.py) -----------------------
+    "share_auto": True,             # after a crash, a report (crash report + logs) goes to the private GitHub repository by itself
     # ---- library -----------------------------------------------------------
     "library_dir": "",              # "" = ~/soundjam-library (Drums/Keys/Guitar/Plugins, shared as \\<host>\SoundJam)
 }

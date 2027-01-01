@@ -1,0 +1,636 @@
+"""
+SoundJam - sharing crash reports and logs with the developer over the internet, without photos.
+
+One-time connection (Settings → "Share reports with the developer", or `soundjam connect`): GitHub's device
+login runs on the instrument (`gh auth login`), the panel shows an 8-character code, you type it on your phone
+at github.com/login/device. The instrument then makes a *private* repository <you>/soundjam-reports on your
+GitHub account, and every report is one text file in it (reports/2027-01-01_223412-crash.txt). Nothing else of
+yours is touched; "Disconnect" logs the instrument out again.
+
+Reports go out
+  - by themselves after a crash: the app finds new crash evidence when it starts (the previous run died, the
+    crash handler's record, a traceback or a bad exit in the log) and the crash handler sends one when the screen
+    gives up - at most one automatic capture per 10 minutes;
+  - on demand: Share in the crash report, Settings → Share reports, `soundjam share "what happened"`.
+
+A report = the crash report + the System check + settings + the raw log of this boot (and the tail of the previous
+boot) + the kernel log, with IP and MAC addresses and any password-looking value blanked. A report captured while
+offline waits in the outbox and goes when the network is back (the app retries every 10 minutes).
+
+The developer reads them with:  git clone https://github.com/<you>/soundjam-reports
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import config
+
+log = logging.getLogger("soundjam.reports")
+
+REPO_NAME = "soundjam-reports"
+REPORTS_DIR = config.CONFIG_DIR / "reports"
+OUTBOX = REPORTS_DIR / "outbox"
+SENT = REPORTS_DIR / "sent"
+STATE_FILE = REPORTS_DIR / "state.json"
+AUTO_MARK = REPORTS_DIR / "auto-captured"      # when the last automatic capture was made (and what it saw)
+AUTO_GAP_S = 600                              # at most one automatic capture per 10 minutes
+KEEP_SENT = 30
+MAX_REPORT_BYTES = 800_000                    # GitHub's contents API takes 1 MB; keep a margin for base64
+CRASH_RECORD = "/var/lib/soundjam/last-crash.txt"
+FAKE_REMOTE = os.environ.get("SOUNDJAM_REPORTS_FAKE_REMOTE")   # tests / demo: 'upload' = copy into this folder
+
+GH_ENV = {"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "CLICOLOR": "0",
+          "TERM": "dumb", "BROWSER": "true", "GIT_TERMINAL_PROMPT": "0"}
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CODE = re.compile(r"code:?\s*([A-Z0-9]{4}-[A-Z0-9]{4})", re.I)
+
+
+# --------------------------------------------------------------------------- #
+# state
+# --------------------------------------------------------------------------- #
+
+def _dirs() -> None:
+    for d in (REPORTS_DIR, OUTBOX, SENT):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st: dict) -> None:
+    try:
+        _dirs()
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        tmp.replace(STATE_FILE)
+    except OSError as exc:
+        log.warning("could not save the reports state: %s", exc)
+
+
+def gh_path() -> str | None:
+    return shutil.which("gh")
+
+
+def status() -> dict:
+    """What the Settings row and `soundjam reports` show. Reads the saved state only (no network)."""
+    st = load_state()
+    outbox = sorted(p.name for p in OUTBOX.glob("*.txt")) if OUTBOX.is_dir() else []
+    connected = bool(st.get("login") and st.get("repo") and st.get("connected", True))
+    return {"connected": connected, "login": st.get("login", ""), "repo": st.get("repo", ""),
+            "url": f"https://github.com/{st['repo']}" if st.get("repo") else "",
+            "last_shared": st.get("last_shared", ""), "last_path": st.get("last_path", ""),
+            "last_error": st.get("last_error", ""), "outbox": outbox, "gh": bool(gh_path() or FAKE_REMOTE or config.DEMO)}
+
+
+def describe(st: dict | None = None, auto: bool = True) -> str:
+    """One short line for the Settings row."""
+    s = st or status()
+    if not s["connected"]:
+        return "not connected · tap to set up" if s["gh"] else "needs a software update first"
+    bits = [s["login"]]
+    if s["outbox"]:
+        bits.append(f"{len(s['outbox'])} waiting")
+    elif s["last_shared"]:
+        bits.append("last " + (s["last_shared"][11:16] if s["last_shared"][:10] == time.strftime("%Y-%m-%d") else s["last_shared"][:10]))
+    bits.append("auto" if auto else "manual only")
+    return " · ".join(bits)
+
+
+# --------------------------------------------------------------------------- #
+# the text of a report
+# --------------------------------------------------------------------------- #
+
+def scrub(text: str) -> str:
+    """Blank what has no business leaving the house: IPv4/IPv6 addresses (loopback stays), MAC addresses,
+    password/psk/token values. Times like 22:28:35 are left alone."""
+    text = re.sub(r"\b(?!127\.)(?!0\.0\.0\.0\b)\d{1,3}(?:\.\d{1,3}){3}\b", "x.x.x.x", text)
+    text = re.sub(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b", "xx:xx:xx:xx:xx:xx", text)
+
+    def v6(m: re.Match) -> str:
+        s = m.group(0)                                   # 22:28:35 and xwm.c:592: stay; fe80::1, 2001:db8:0:1:2:3 go
+        return "x::x" if ("::" in s or s.count(":") >= 4) else s
+    text = re.sub(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])", v6, text)
+    text = re.sub(r"(?i)\b(password|passwd|psk|token|secret|api[_-]?key)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)", r"\1\2<hidden>", text)
+    return text
+
+
+def _journalctl(args: list[str], timeout: float = 12.0) -> str:
+    """The raw journal, everything (no 'since the last Clear' mark): as the kiosk user, sudo -n as a fallback."""
+    if not sys.platform.startswith("linux") or not shutil.which("journalctl"):
+        return ""
+    for argv in (["journalctl", *args], ["sudo", "-n", "journalctl", *args]):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0 and "No journal files" not in (r.stderr or ""):
+            return r.stdout
+    return ""
+
+
+def _tail_chars(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[-limit:]
+    return "… (older lines left out)\n" + cut[cut.find("\n") + 1:]
+
+
+def _read(path: str | Path, limit: int = 20000) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[:limit]
+    except OSError:
+        return ""
+
+
+def _uptime() -> str:
+    try:
+        secs = float(Path("/proc/uptime").read_text().split()[0])
+        return f"up {int(secs // 3600)} h {int(secs % 3600 // 60)} min"
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def build(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> str:
+    """The whole report as one text. Takes a few seconds (the System check runs its probes)."""
+    import health
+    settings = settings if settings is not None else config.load_settings()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        import updates
+        version = updates.version_string()
+    except Exception:  # noqa: BLE001
+        version = "?"
+    try:
+        import socket
+        host = socket.gethostname()
+    except OSError:
+        host = "?"
+    head = [f"SoundJam report  {stamp}  kind: {kind}  {version}  host {host}  {_uptime()}".rstrip(),
+            f"sent by: {'the instrument itself' if kind.startswith('crash') else 'a tap on Share'}"]
+    if note:
+        head.append(f"note from the player: {note}")
+    if why:
+        head.append(f"why now: {why}")
+    parts: list[str] = ["\n".join(head)]
+
+    def section(title: str, body: str, empty: str = "not available here") -> None:
+        parts.append(f"\n\n==== {title} ====\n" + (body.rstrip("\n") if body.strip() else "   " + empty))
+
+    try:
+        section("Crash report (what the panel shows)", health.crash_report(settings))
+    except Exception as exc:  # noqa: BLE001
+        section("Crash report (what the panel shows)", f"could not build it: {exc!r}")
+    try:
+        checks = health.run_checks({"settings": settings})
+        section("System check", health.report_text(checks))
+    except Exception as exc:  # noqa: BLE001
+        section("System check", f"could not run it: {exc!r}")
+    section("settings.json", _read(config.SETTINGS_FILE, 12000), "no settings file yet")
+    section("kiosk.conf / VERSION / backend", "\n".join(x for x in (
+        _read("/etc/soundjam/kiosk.conf", 3000), "VERSION: " + _read(config.APP_DIR.parent / "VERSION", 200).strip(),
+        "DISPLAY=" + os.environ.get("DISPLAY", "") + "  WAYLAND_DISPLAY=" + os.environ.get("WAYLAND_DISPLAY", ""),
+        "crash handler's record:\n" + _read(CRASH_RECORD, 6000)) if x.strip()))
+    section("Log: this boot (app, kiosk, compositor; newest last)",
+            _tail_chars(_journalctl(["-b", "-t", "soundjam-kiosk", "-u", "soundjam-kiosk.service", "-u", "soundjam-kiosk-failed.service",
+                                     "--no-pager", "-o", "short-iso", "-n", "1200"]), 380_000))
+    section("Log: previous boot (tail)",
+            _tail_chars(_journalctl(["-b", "-1", "-t", "soundjam-kiosk", "-u", "soundjam-kiosk.service", "--no-pager", "-o", "short-iso", "-n", "300"]), 80_000),
+            "none (first boot, or the journal does not keep old boots)")
+    section("Kernel log: USB, audio, display (tail)", _tail_chars(_journalctl(["-k", "-b", "--no-pager", "-o", "short-iso", "-n", "120"]), 30_000))
+    text = scrub("".join(parts)) + "\n"
+    if len(text.encode("utf-8")) > MAX_REPORT_BYTES:
+        text = text.encode("utf-8")[:MAX_REPORT_BYTES].decode("utf-8", "ignore") + "\n… (cut: the report was over the size limit)\n"
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# capture (local) and upload (GitHub)
+# --------------------------------------------------------------------------- #
+
+def report_name(kind: str, when: float | None = None) -> str:
+    kind = re.sub(r"[^a-z0-9-]+", "-", kind.lower()).strip("-") or "report"
+    return time.strftime("%Y-%m-%d_%H%M%S", time.localtime(when)) + f"-{kind}.txt"
+
+
+def capture(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> Path:
+    """Write a report into the outbox (the freshest logs, now) - sent by flush()."""
+    _dirs()
+    text = build(settings, kind, note, why)
+    p = OUTBOX / report_name(kind)
+    n = 1
+    while p.exists():
+        n += 1
+        p = OUTBOX / report_name(kind).replace(".txt", f"-{n}.txt")
+    p.write_text(text, encoding="utf-8")
+    log.info("report captured: %s (%d KB)", p.name, len(text) // 1024)
+    return p
+
+
+def _gh(args: list[str], timeout: float = 60.0, input_text: str | None = None) -> tuple[int, str, str]:
+    gh = gh_path()
+    if not gh:
+        return 127, "", "gh is not installed"
+    env = dict(os.environ, **GH_ENV)
+    try:
+        r = subprocess.run([gh, *args], capture_output=True, text=True, timeout=timeout, env=env,
+                           input=input_text, errors="replace")
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out (no network?)"
+    except OSError as exc:
+        return 126, "", str(exc)
+    return r.returncode, r.stdout, r.stderr
+
+
+def classify_error(text: str) -> str:
+    """'offline' | 'auth' | 'missing' | 'exists' | 'other' from gh's complaint."""
+    t = (text or "").lower()
+    if re.search(r"could not resolve|no such host|dial tcp|network is unreachable|connection refused|tls handshake|timed out|"
+                 r"temporary failure|i/o timeout|error connecting|no route to host", t):
+        return "offline"
+    if re.search(r"http 401|bad credentials|not logged in|authentication|gh auth login|token", t):
+        return "auth"
+    if "http 404" in t or "not found" in t:
+        return "missing"
+    if "http 422" in t and "sha" in t:
+        return "exists"
+    return "other"
+
+
+def _upload(path: Path, st: dict) -> tuple[bool, str]:
+    """One file → reports/<name> in the private repo. Returns (ok, url or reason)."""
+    if FAKE_REMOTE:
+        dest = Path(FAKE_REMOTE)
+        if not dest.is_dir():
+            return False, "offline (fake remote missing)"
+        shutil.copy2(path, dest / path.name)
+        return True, f"fake://{REPO_NAME}/reports/{path.name}"
+    repo = st.get("repo") or ""
+    if not repo:
+        return False, "not connected"
+    body = {"message": f"SoundJam report {path.name}",
+            "content": base64.b64encode(path.read_bytes()).decode("ascii")}
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(body, f)
+        tmp = f.name
+    try:
+        rc, out, err = _gh(["api", "-X", "PUT", f"repos/{repo}/contents/reports/{path.name}", "--input", tmp,
+                            "--jq", ".content.html_url"], timeout=120)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if rc == 0:
+        return True, out.strip() or f"https://github.com/{repo}/blob/main/reports/{path.name}"
+    return False, (err or out).strip()[:300] or f"gh exited with {rc}"
+
+
+def flush(limit: int = 6) -> tuple[list[str], str]:
+    """Send what waits in the outbox, oldest first; stop at the first failure (offline stays offline).
+    Returns (names sent, error text or '')."""
+    _dirs()
+    st = load_state()
+    if not (st.get("login") and st.get("repo")) and not FAKE_REMOTE:
+        return [], "not connected"
+    sent: list[str] = []
+    error = ""
+    lock = None
+    if sys.platform.startswith("linux"):
+        try:
+            import fcntl
+            lock = open(REPORTS_DIR / ".lock", "w")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except (OSError, ImportError):
+            lock = None
+    def done(p: Path, info: str) -> None:
+        shutil.move(str(p), str(SENT / p.name))
+        sent.append(p.name)
+        st.update(last_shared=time.strftime("%Y-%m-%d %H:%M:%S"), last_path=f"reports/{p.name}", last_url=info,
+                  last_error="", connected=True)
+        log.info("report shared: %s", info)
+
+    try:
+        for p in sorted(OUTBOX.glob("*.txt"))[:limit]:
+            ok, info = _upload(p, st)
+            if ok:
+                done(p, info)
+                continue
+            kind = classify_error(info)
+            if kind == "missing":                       # the repository is gone: make it again, try once more
+                made, why = ensure_repo(st)
+                if made:
+                    ok, info = _upload(p, st)
+                    if ok:
+                        done(p, info)
+                        continue
+                    kind = classify_error(info)
+                else:
+                    info = why
+            if kind == "exists":
+                new = OUTBOX / p.name.replace(".txt", f"-{int(time.time()) % 1000}.txt")
+                p.rename(new)
+                continue
+            if kind == "auth":
+                st["connected"] = False
+                error = "GitHub login expired or revoked: connect again (Settings → Share reports)"
+            elif kind == "offline":
+                error = "offline: the report waits and goes when the network is back"
+            else:
+                error = info
+            st["last_error"] = error
+            log.warning("report not shared (%s): %s", kind, info)
+            break
+        save_state(st)
+    finally:
+        if lock is not None:
+            lock.close()
+    for old in sorted(SENT.glob("*.txt"))[:-KEEP_SENT]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return sent, error
+
+
+def send(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> tuple[bool, str]:
+    """Capture now and send (plus anything older in the outbox). Returns (ok, one line for the screen)."""
+    st = status()
+    if not st["connected"] and not FAKE_REMOTE:
+        return False, "Not connected: Settings → Share reports with the developer (a one-time code on your phone)"
+    try:
+        p = capture(settings, kind, note, why)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("could not capture a report")
+        return False, f"Could not write the report: {exc}"
+    sent, error = flush()
+    if p.name in sent:
+        more = f" (+{len(sent) - 1} older)" if len(sent) > 1 else ""
+        return True, f"Shared as reports/{p.name}{more}"
+    return False, f"Saved, not sent yet - {error}" if error else "Saved, not sent yet"
+
+
+# --------------------------------------------------------------------------- #
+# automatic reports after a crash
+# --------------------------------------------------------------------------- #
+
+def _auto_mark() -> tuple[float, str]:
+    try:
+        raw = AUTO_MARK.read_text(encoding="utf-8").strip().split("\n", 1)
+        return float(raw[0]), (raw[1] if len(raw) > 1 else "")
+    except (OSError, ValueError):
+        return 0.0, ""
+
+
+def mark_auto(why: str = "") -> None:
+    try:
+        _dirs()
+        AUTO_MARK.write_text(f"{time.time():.0f}\n{why}", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def crash_evidence(since: float, unclean_start: bool = False, record: str | None = None, journal: str | None = None) -> str:
+    """What says that something crashed after `since` (epoch seconds): the crash handler's record, a traceback or a
+    bad exit of the screen in this boot's log, the app's own run marker. '' when nothing did."""
+    hits: list[str] = []
+    rec = record if record is not None else _read(CRASH_RECORD, 4000)
+    if rec:
+        when = next((ln[6:].strip() for ln in rec.splitlines() if ln.startswith("when: ")), "")
+        try:
+            t = time.mktime(time.strptime(when, "%Y-%m-%d %H:%M:%S")) if when else 0.0
+        except ValueError:
+            t = 0.0
+        if t > since:
+            what = next((ln[6:].strip() for ln in rec.splitlines() if ln.startswith("what: ")), "the screen gave up")
+            hits.append(f"crash handler {when}: {what[:120]}")
+    if journal is None and sys.platform.startswith("linux"):
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)) if since > 0 else None
+        args = ["-b", "-t", "soundjam-kiosk", "-u", "soundjam-kiosk.service", "--no-pager", "-o", "short-iso", "-n", "1500"]
+        journal = _journalctl(["--since", stamp, *args] if stamp else args)
+    for ln in (journal or "").splitlines():
+        if "Traceback (most recent call last)" in ln:
+            hits.append("a Python traceback in the log " + (ln[:16] if ln[:4].isdigit() else ""))
+            break
+    for ln in reversed((journal or "").splitlines()):
+        if "Main process exited" in ln and not re.search(r"status=0/SUCCESS|status=15/TERM|status=143|code=killed, status=15", ln):
+            hits.append("the screen exited badly: " + re.sub(r"^.*?\]: ", "", ln)[:110])
+            break
+        if re.search(r"Assertion|Segmentation fault|core dumped|Aborted \(core", ln):
+            hits.append("a program died hard: " + re.sub(r"^.*?\]: ", "", ln)[:110])
+            break
+    if unclean_start and not hits:
+        hits.append("the previous run of the app did not end cleanly")
+    return "; ".join(hits)
+
+
+def auto_capture_due(unclean_start: bool = False, now: float | None = None) -> tuple[bool, str]:
+    """Should the app capture a crash report by itself now? Not within 10 minutes of the last automatic one."""
+    now = time.time() if now is None else now
+    last, _why = _auto_mark()
+    if now - last < AUTO_GAP_S:
+        return False, ""
+    since = last if last > 0 else now - 48 * 3600
+    why = crash_evidence(since, unclean_start)
+    return bool(why), why
+
+
+def auto_send(settings: dict | None = None, unclean_start: bool = False, kind: str = "crash", force: bool = False) -> tuple[bool, str]:
+    """The automatic path: capture when a crash is in evidence (or `force`, the crash handler's case), then flush.
+    Also flushes an older outbox even when nothing new happened."""
+    if force:
+        why = crash_evidence(0, unclean_start) or "the crash handler ran"
+        due = True
+    else:
+        due, why = auto_capture_due(unclean_start)
+    if due:
+        mark_auto(why)
+        return send(settings, kind, "", why)
+    sent, error = flush()
+    if sent:
+        return True, f"Shared {len(sent)} waiting report{'s' if len(sent) != 1 else ''}"
+    return False, error
+
+
+# --------------------------------------------------------------------------- #
+# connecting: GitHub's device login, the private repository
+# --------------------------------------------------------------------------- #
+
+def parse_device_code(line: str) -> str | None:
+    m = _CODE.search(_ANSI.sub("", line))
+    return m.group(1).upper() if m else None
+
+
+def logged_in() -> bool:
+    if config.DEMO and not gh_path():
+        return bool(load_state().get("login"))
+    rc, _o, _e = _gh(["auth", "status", "-h", "github.com"], timeout=20)
+    return rc == 0
+
+
+def ensure_repo(st: dict) -> tuple[bool, str]:
+    """The private repository exists (made here when it does not). Fills st['repo']."""
+    if FAKE_REMOTE or (config.DEMO and not gh_path()):
+        st.setdefault("repo", f"{st.get('login', 'demo')}/{REPO_NAME}")
+        return True, ""
+    login = st.get("login") or ""
+    if not login:
+        rc, out, err = _gh(["api", "user", "--jq", ".login"], timeout=30)
+        if rc != 0:
+            return False, (err or out).strip()[:200]
+        login = out.strip()
+        st["login"] = login
+    repo = f"{login}/{REPO_NAME}"
+    rc, _o, _e = _gh(["repo", "view", repo, "--json", "name"], timeout=30)
+    if rc != 0:
+        rc, out, err = _gh(["repo", "create", REPO_NAME, "--private", "--description",
+                            "SoundJam crash reports and logs (made by the instrument)"], timeout=60)
+        if rc != 0 and "already exists" not in (err + out).lower():
+            return False, (err or out).strip()[:200]
+    st["repo"] = repo
+    return True, ""
+
+
+def connect(progress=print) -> tuple[bool, str]:
+    """Run the device login when needed, then make sure the repository exists; `progress` gets every line for the
+    screen (PROGRESS lines carry the code). Blocks until done (the code is good for about 15 minutes)."""
+    st = load_state()
+    if config.DEMO and not gh_path():
+        progress("PROGRESS -1 Code DEMO-1234 · type it at github.com/login/device")
+        progress("On your phone or PC open:   github.com/login/device")
+        progress("and type this code:          DEMO-1234")
+        time.sleep(0.6)
+        st.update(login="demo", repo=f"demo/{REPO_NAME}", connected=True, connected_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        save_state(st)
+        progress("Connected (demo). Reports go to https://github.com/demo/soundjam-reports")
+        return True, "connected"
+    gh = gh_path()
+    if not gh:
+        progress("The GitHub tool (gh) is not installed yet: run Software update once, it installs it.")
+        return False, "gh missing"
+    if not logged_in():
+        progress("PROGRESS -1 Asking GitHub for a code…")
+        env = dict(os.environ, **GH_ENV)
+        try:
+            proc = subprocess.Popen([gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web",
+                                     "--skip-ssh-key", "--insecure-storage"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, errors="replace", env=env, bufsize=1)
+        except OSError as exc:
+            progress(f"could not start gh: {exc}")
+            return False, str(exc)
+        code = None
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = _ANSI.sub("", raw).rstrip()
+            if not line.strip():
+                continue
+            c = parse_device_code(line)
+            if c and not code:
+                code = c
+                progress(f"PROGRESS -1 Code {code} · type it at github.com/login/device")
+                progress("On your phone or PC open:   github.com/login/device")
+                progress(f"and type this code:          {code}")
+                progress("Then press Continue / Authorize on that page. Waiting here (up to 15 minutes)…")
+                continue
+            if "Press Enter" in line or "copy your one-time code" in line:
+                continue
+            progress(line)
+        proc.wait()
+        if proc.returncode != 0:
+            progress("GitHub did not complete the login (the code ran out, or the page was not confirmed). Try again.")
+            return False, "login failed"
+        if not logged_in():
+            progress("gh says the login did not stick. Try again.")
+            return False, "login did not stick"
+    progress("PROGRESS -1 Logged in · making the private reports repository…")
+    rc, out, err = _gh(["api", "user", "--jq", ".login"], timeout=30)
+    if rc != 0:
+        progress("Logged in, but GitHub did not answer who you are: " + (err or out).strip()[:160])
+        return False, "no login name"
+    st["login"] = out.strip()
+    ok, why = ensure_repo(st)
+    if not ok:
+        progress("Could not make the repository: " + why)
+        return False, why
+    st.update(connected=True, connected_at=time.strftime("%Y-%m-%d %H:%M:%S"), last_error="")
+    save_state(st)
+    progress(f"Connected as {st['login']}. Reports go to https://github.com/{st['repo']} (private).")
+    progress("Tell the developer that address once; from now on crashes arrive there by themselves.")
+    return True, "connected"
+
+
+def disconnect() -> str:
+    st = load_state()
+    if gh_path():
+        _gh(["auth", "logout", "-h", "github.com"], timeout=20, input_text="y\n")
+    st.update(connected=False, login="", repo="")
+    save_state(st)
+    return "Disconnected: the instrument is logged out of GitHub (the repository stays on your account)"
+
+
+# --------------------------------------------------------------------------- #
+# command line: soundjam share / connect / reports
+# --------------------------------------------------------------------------- #
+
+def _main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    cmd = argv[0] if argv else "status"
+    if cmd == "status":
+        s = status()
+        print(f"connected: {'yes, as ' + s['login'] if s['connected'] else 'no'}"
+              + (f"\nrepository: {s['url']}" if s["url"] else "")
+              + (f"\nlast shared: {s['last_shared']}  {s['last_path']}" if s["last_shared"] else "")
+              + (f"\nwaiting in the outbox: {', '.join(s['outbox'])}" if s["outbox"] else "")
+              + (f"\nlast error: {s['last_error']}" if s["last_error"] else ""))
+        return 0
+    if cmd == "connect":
+        ok, _why = connect(lambda line: print(line, flush=True))
+        return 0 if ok else 1
+    if cmd == "disconnect":
+        print(disconnect())
+        return 0
+    if cmd == "evidence":
+        last, _w = _auto_mark()
+        print(crash_evidence(last) or "no crash in evidence")
+        return 0
+    if cmd in ("send", "share", "flush"):
+        kind, note, auto, force = "manual", "", False, False
+        rest = list(argv[1:])
+        while rest:
+            a = rest.pop(0)
+            if a == "--kind" and rest:
+                kind = rest.pop(0)
+            elif a == "--note" and rest:
+                note = rest.pop(0)
+            elif a == "--auto":
+                auto, force = True, True
+            else:
+                note = (note + " " + a).strip()
+        if cmd == "flush":
+            sent, error = flush()
+            print(f"sent: {', '.join(sent) or 'nothing'}" + (f"\n{error}" if error else ""))
+            return 0 if not error else 1
+        ok, msg = auto_send(None, False, kind, force=force) if auto else send(None, kind, note)
+        print(msg)
+        return 0 if ok else 1
+    print("usage: reports.py status | connect | disconnect | send [--kind K] [--note TEXT] [--auto] | flush | evidence")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

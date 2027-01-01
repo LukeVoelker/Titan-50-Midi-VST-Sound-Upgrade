@@ -88,10 +88,11 @@ def frameless(dialog: QDialog, w: int, h: int) -> None:
 class TextDialog(QDialog):
     ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 
-    def __init__(self, parent, title: str, text: str = ""):
+    def __init__(self, parent, title: str, text: str = "", limit: int = 60):
         super().__init__(parent)
         frameless(self, 760, 400)
         self.text = text
+        self.limit = limit
         self.shift = not text
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(14), px(10), px(14), px(10))
@@ -142,7 +143,7 @@ class TextDialog(QDialog):
         self.display.setText(self.text + "▏")
 
     def _key(self, ch: str) -> None:
-        if len(self.text) >= 60:
+        if len(self.text) >= self.limit:
             return
         self.text += ch.upper() if self.shift and ch.isalpha() else ch
         if self.shift:
@@ -1712,17 +1713,24 @@ class CrashReportDialog(QDialog):
         lay.setSpacing(px(6))
         head = QHBoxLayout()
         head.setSpacing(px(6))
-        head.addWidget(heading("Crash report"), 1)
-        self.status_lbl = QLabel("reading the log…")
+        head.addWidget(heading("Crash report"))
+        self.status_lbl = QLabel("")
         self.status_lbl.setObjectName("stat")
-        head.addWidget(self.status_lbl)
-        head.addWidget(flat("Refresh", self.run, width=90))
-        head.addWidget(flat("Save", self._save, width=80))
-        self.clear_btn = flat("Clear all", self._clear, width=90)
+        self.status_lbl.setProperty("fit", "elide")
+        self.status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        head.addWidget(self.status_lbl, 1)
+        head.addWidget(flat("Refresh", self.run, width=84))
+        head.addWidget(flat("Share", self._share, width=76))
+        head.addWidget(flat("Save", self._save, width=66))
+        self.clear_btn = flat("Clear all", self._clear, width=88)
         head.addWidget(self.clear_btn)
-        head.addWidget(M.mk_button("Close", "accent", self.accept, width=110))
+        head.addWidget(M.mk_button("Close", "accent", self.accept, width=100))
         lay.addLayout(head)
         self._clear_armed = False
+        self._status = ""
+        shared = getattr(win, "report_shared", None)
+        if shared is not None:
+            shared.connect(self._shared)
         from PySide6.QtWidgets import QPlainTextEdit
         self.text = QPlainTextEdit()
         self.text.setObjectName("cmdlog")
@@ -1739,8 +1747,35 @@ class CrashReportDialog(QDialog):
         self.cleared = False
         QTimer.singleShot(50, self.run)
 
+    def set_status(self, text: str) -> None:
+        self._status = text
+        fm = self.status_lbl.fontMetrics()
+        self.status_lbl.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(self.status_lbl.width(), px(150))))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.set_status(self._status)
+
+    def _share(self) -> None:
+        """Send this report and the logs to the developer over the internet (reports.py); connects first if needed."""
+        if self.win.share_report("manual"):
+            self.set_status("sharing…")
+
+    def _shared(self, ok: bool, msg: str) -> None:
+        if msg:
+            self.set_status(msg)
+
+    def done(self, r: int) -> None:
+        shared = getattr(self.win, "report_shared", None)
+        if shared is not None:
+            try:
+                shared.disconnect(self._shared)
+            except (RuntimeError, TypeError):
+                pass
+        super().done(r)
+
     def run(self) -> None:
-        self.status_lbl.setText("reading the log…")
+        self.set_status("reading the log…")
 
         def work():
             try:
@@ -1754,7 +1789,7 @@ class CrashReportDialog(QDialog):
         self._report = text
         self.text.setPlainText(text)
         n = sum(1 for ln in text.splitlines() if ln.startswith("== "))
-        self.status_lbl.setText(f"{len(text.splitlines())} lines · {n} sections · scroll with a finger")
+        self.set_status(f"{len(text.splitlines())} lines · {n} sections · Share sends it to the developer")
 
     def _save(self) -> None:
         p = health.save_crash_report(self.win.settings)
