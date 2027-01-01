@@ -108,10 +108,14 @@ class LoopTakes(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = self.tmpdir.name
+        self._env = {k: os.environ.get(k) for k in ("SOUNDJAM_LIBRARY_DIR", "SOUNDJAM_CONFIG_DIR")}
 
     def tearDown(self):
-        os.environ.pop("SOUNDJAM_LIBRARY_DIR", None)
-        os.environ.pop("SOUNDJAM_CONFIG_DIR", None)
+        for k, v in self._env.items():                 # put back what other test modules rely on
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.tmpdir.cleanup()
 
     def test_count_in_take_becomes_a_track_and_the_song_is_saved(self):
@@ -243,10 +247,14 @@ class SongTakes(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = self.tmpdir.name
+        self._env = {k: os.environ.get(k) for k in ("SOUNDJAM_LIBRARY_DIR", "SOUNDJAM_CONFIG_DIR")}
 
     def tearDown(self):
-        os.environ.pop("SOUNDJAM_LIBRARY_DIR", None)
-        os.environ.pop("SOUNDJAM_CONFIG_DIR", None)
+        for k, v in self._env.items():                 # put back what other test modules rely on
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.tmpdir.cleanup()
 
     def test_free_take_overdub_trim_and_end(self):

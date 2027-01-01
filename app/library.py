@@ -62,7 +62,7 @@ STATE_FILE = config.CONFIG_DIR / "library-state.json"
 
 README_TEXT = """SoundJam Library
 ================
-Drop things into these folders (from Windows: \\\\soundjam\\SoundJam, or a USB stick + Settings -> Import USB stick).
+Drop things into these folders (from Windows: \\\\soundjam\\SoundJam, or a USB stick + Settings -> Import from a USB stick).
 SoundJam notices within about half a minute, converts what it has to, and the presets appear on the screen.
 
   Drums/    one folder per drum kit: Kontakt / Logic / Pianobook / plain WAV folders, or the .zip you downloaded
@@ -70,7 +70,7 @@ SoundJam notices within about half a minute, converts what it has to, and the pr
   Keys/     one folder per instrument: pitched samples (C3.wav, F#4.wav ...), a Decent Sampler library,
             an SFZ instrument, or the .zip  -> instrument preset(s)
   Guitar/   NAM captures (.nam: pedals, heads, cabinets) and impulse responses (.wav) for TONE3000.
-            Open them from the TONE3000 window (Settings -> Plugin UI), then Save state.
+            Open them from the TONE3000 window (Settings -> Open the plugin window now), then Back.
   Plugins/  Linux plugin folders or zips (the vendor's install.sh, or bare .vst3 / .clap / .lv2 / .so files)
             -> installed for SoundJam; presets that need the plugin light up
 

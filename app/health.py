@@ -236,7 +236,7 @@ def check_presets(ctx: dict) -> list[Check]:
     if plugin_like:
         out.append(Check("todo", "Presets", "plugins not installed: " + ", ".join(k["name"] for k in plugin_like[:6]),
                          "the plugin folders come with the Library (Plugins) or from their vendors",
-                         "Settings -> Rescan library installs any plugin found in the Library's Plugins folder; "
+                         "Settings -> Library -> Rescan installs any plugin found in the Library's Plugins folder; "
                          "otherwise: " + (plugin_like[0].get("missing_hint") or ""), "rescan"))
     if chains:
         out.append(Check("todo", "Presets", f"{len(chains)} guitar chains not generated", "", "soundjam chains", "chains"))
@@ -253,13 +253,13 @@ def check_library(ctx: dict) -> list[Check]:
     except Exception as exc:  # noqa: BLE001
         return [Check("warn", "Library", "library unknown", str(exc)[:120])]
     if not root.exists():
-        return [Check("todo", "Library", f"Library folder missing: {root}", "", "Settings -> Rescan library creates it", "rescan")]
+        return [Check("todo", "Library", f"Library folder missing: {root}", "", "Settings -> Library -> Rescan creates it", "rescan")]
     total = 0
     busy = []
     for kind in ("Drums", "Keys", "Guitar", "Plugins"):
         d = root / kind
         if not d.exists():
-            out.append(Check("todo", "Library", f"{kind}: folder missing", "", "Settings -> Rescan library", "rescan"))
+            out.append(Check("todo", "Library", f"{kind}: folder missing", "", "Settings -> Library -> Rescan", "rescan"))
             continue
         n_files = 0
         size = 0
@@ -277,13 +277,13 @@ def check_library(ctx: dict) -> list[Check]:
         total += size
         entries = [p.name for p in d.iterdir() if not p.name.startswith(".")]
         if n_files == 0:
-            out.append(Check("todo", "Library", f"{kind}: empty", "", "copy the Library's %s folder onto a USB stick, then Settings -> Import USB stick" % kind, "import-usb"))
+            out.append(Check("todo", "Library", f"{kind}: empty", "", "copy the Library's %s folder onto a USB stick, then Settings -> Import from a USB stick" % kind, "import-usb"))
         else:
             if time.time() - newest < 120:
                 busy.append(kind)
             out.append(Check("ok", "Library", f"{kind}: {len(entries)} items, {n_files} files, {_mb(size)}"))
     if busy:
-        out.append(Check("warn", "Library", "files still arriving in " + ", ".join(busy), "a copy or unpack is in progress", "wait a minute, then Rescan library"))
+        out.append(Check("warn", "Library", "files still arriving in " + ", ".join(busy), "a copy or unpack is in progress", "wait a minute, then Settings -> Library -> Rescan"))
     try:
         import tracks
         rec = tracks.recordings_dir(ctx.get("settings"))
@@ -394,14 +394,14 @@ def check_tracks(ctx: dict) -> list[Check]:
     if not sess.available:
         return [Check("warn", "Looper", "audio layers off", sess.why, "soundjam update installs numpy/scipy and pipewire-bin", "update")]
     if not sess.started:
-        return [Check("info", "Looper", "audio layers start with the Loop page")]
+        return [Check("info", "Looper", "audio layers start with the Loop or Record page")]
     if not sess.active:
-        return [Check("warn", "Looper", "audio layer engine not running", sess.error, "open the Loop page again; soundjam errors shows the reason")]
+        return [Check("warn", "Looper", "audio layer engine not running", sess.error, "open the Loop or Record page again; soundjam errors shows the reason")]
     c = sess.client
     out = [Check("ok", "Looper", sess.status_text)]
     if c is not None and c.rt is not None and not c.rt_measured:
         out.append(Check("warn", "Looper", "layer alignment is estimated, not measured", "the loopback test did not run",
-                         "Settings -> Restart Audio, then open the Loop page again"))
+                         "Settings -> Restart audio, then open the Loop page again"))
     out.append(Check("info", "Looper", f"recording from: {sess.source_label()}"))
     return out
 

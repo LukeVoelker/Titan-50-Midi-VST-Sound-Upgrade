@@ -209,7 +209,7 @@ done
 
 if [ $want_omni -eq 1 ]; then
     vendor_plugin "Omni-84" 'Omni-84*' "$OMNI_SRC" omni84 "$HOME/.vst3/Omni-84.vst3" "https://store.dehlimusikk.no/l/omni-84, free / pay what you want" \
-        "Keys presets 'Omni-84 ...' and the drum kit 'Omni-84 Rhythm Box' are now available (Settings -> Reload kits.json)." || exit 1
+        "Keys presets 'Omni-84 ...' and the drum kit 'Omni-84 Rhythm Box' are now available (Settings -> Reload the presets)." || exit 1
     data="${XDG_DATA_HOME:-$HOME/.local/share}/DehliMusikk/Omni-84"
     [ -z "$OMNI_SRC" ] && [ ! -d "$HOME/.vst3/Omni-84.vst3" ] || echo "   samples: $([ -f "$data/samples.pak" ] && echo "$data/samples.pak" || echo MISSING)"
 fi

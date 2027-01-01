@@ -33,7 +33,7 @@ from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal,
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
-    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
+    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QScroller, QSizePolicy, QSlider, QStackedWidget,
     QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
@@ -43,6 +43,7 @@ import config  # noqa: E402
 import fxchain  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
+import plugin_window  # noqa: E402
 import tracks_session  # noqa: E402
 import tone3000  # noqa: E402
 import tuner as tunermod  # noqa: E402
@@ -158,6 +159,24 @@ QPushButton[kind="toggle"]:pressed {{ background: {ACCENT}; color: {BG}; }}
 QPushButton[kind="small"] {{ min-height: {p(38)}px; padding: {p(2)}px {p(8)}px; font-size: {p(14)}px; }}
 QPushButton[kind="small"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
 QPushButton[kind="small"]:pressed {{ background: {ACCENT}; color: {BG}; }}
+QPushButton[kind="tab"] {{ min-height: {p(54)}px; font-size: {p(16)}px; }}
+QPushButton[kind="tab"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
+QPushButton[kind="go"] {{ min-height: {p(84)}px; font-size: {p(22)}px; font-weight: bold; border: 3px solid {ACCENT};
+                         border-radius: {p(16)}px; background: {ACCENT_DIM}; color: {ACCENT_LIGHT}; }}
+QPushButton[kind="go"][state="rec"] {{ border-color: #ff6b5a; background: #3a1512; color: #ffb4a2; }}
+QPushButton[kind="go"][state="play"] {{ border-color: #3a3a3a; background: #161616; color: {TEXT}; }}
+QPushButton[kind="go"][state="dim"] {{ border-color: #3a3a3a; background: #161616; color: {TEXT}; font-size: {p(18)}px; }}
+QPushButton[kind="go"]:pressed {{ background: {ACCENT}; color: {BG}; border-color: {ACCENT_LIGHT}; }}
+QPushButton[kind="go"]:disabled {{ color: #555; border-color: #202020; background: #111; }}
+QPushButton[kind="row"] {{ text-align: left; min-height: {p(44)}px; padding: 0; border-radius: {p(8)}px; }}
+QPushButton[kind="row"][on="true"] {{ border-color: {ACCENT}; }}
+QPushButton[kind="row"]:disabled {{ color: {TEXT}; background: #101010; border-color: #1e1e1e; }}
+QPushButton[kind="row"]:pressed {{ padding: 0; }}
+QLabel#rowlabel {{ font-size: {p(15)}px; color: {TEXT}; background: transparent; }}
+QLabel#rowvalue {{ font-family: {MONO}; font-size: {p(14)}px; color: {ACCENT_LIGHT}; background: transparent; }}
+QPushButton[kind="row"]:pressed QLabel {{ color: {BG}; }}
+QLabel#big {{ font-family: {MONO}; font-size: {p(26)}px; font-weight: bold; color: {TEXT}; }}
+QLabel#bigdim {{ font-family: {MONO}; font-size: {p(15)}px; color: {DIM}; }}
 QPushButton[kind="flat"] {{ min-height: {p(26)}px; max-height: {p(30)}px; padding: {p(1)}px {p(8)}px; font-size: {p(14)}px; }}
 QPushButton[kind="flat"][on="true"] {{ background: {ACCENT_DIM}; border-color: {ACCENT}; color: {ACCENT_LIGHT}; }}
 QPushButton[kind="flat"]:pressed {{ background: {ACCENT}; color: {BG}; }}
@@ -291,6 +310,31 @@ class SpeakerIcon(QWidget):
             p.setPen(QPen(QColor(DANGER), 2))
             p.drawLine(QPointF(cx + s * 0.1, cy - s * 0.2), QPointF(cx + s * 0.5, cy + s * 0.2))
             p.drawLine(QPointF(cx + s * 0.5, cy - s * 0.2), QPointF(cx + s * 0.1, cy + s * 0.2))
+        p.end()
+
+
+class PowerButton(QPushButton):
+    """The power symbol drawn by hand: DejaVu Sans on the device has no ⏻ glyph."""
+
+    def __init__(self, slot=None):
+        super().__init__("")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setProperty("kind", "danger")
+        self.setFixedWidth(D.px(58))
+        if slot:
+            self.clicked.connect(slot)
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = min(self.width(), self.height()) * 0.22
+        cx, cy = self.width() / 2, self.height() / 2
+        pen = QPen(QColor("#ffb4a2" if not self.isDown() else BG), max(2.0, D.px(2.5)))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawArc(QRectF(cx - r, cy - r, 2 * r, 2 * r), 120 * 16, 300 * 16)
+        p.drawLine(QPointF(cx, cy - r - D.px(1)), QPointF(cx, cy - r * 0.15))
         p.end()
 
 
@@ -494,7 +538,7 @@ class KitBrowser(QWidget):
         self.failed_id: str | None = None
         self.is_fav = lambda kid: False       # set by the window
         self.on_star = None                   # fn(kit): toggle favourite
-        self.empty_text = "No presets in this library.\nEdit ~/.config/soundjam/kits.json,\nthen Settings → Reload kits."
+        self.empty_text = "No presets in this library.\nEdit ~/.config/soundjam/kits.json,\nthen Settings → Reload the presets."
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -899,7 +943,9 @@ class FXPage(QWidget):
         head.addStretch(1)
         self.note = QLabel("")
         self.note.setObjectName("stat")
-        head.addWidget(self.note)
+        self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.note, 1)
         root.addLayout(head)
 
         cols = QHBoxLayout()
@@ -938,8 +984,9 @@ class FXPage(QWidget):
         foot.setSpacing(D.px(8))
         foot.addWidget(mk_button("‹ Back", None, lambda: win.show_page("kits"), width=110))
         foot.addWidget(mk_button("Both off", None, self._all_off, width=120))
-        self.hint = QLabel("Changes apply a second after you stop moving a slider; the sound keeps playing.")
+        self.hint = QLabel("Applies a second after you let go of a slider")
         self.hint.setObjectName("stat")
+        self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         foot.addWidget(self.hint, 1)
         root.addLayout(foot)
@@ -1210,7 +1257,108 @@ class MonitorPage(QWidget):
 # settings page
 # --------------------------------------------------------------------------- #
 
+class ListDialog(QDialog):
+    """Pick one of a few options: a vertical list of big buttons, the current one lit."""
+
+    def __init__(self, title: str, options: list[tuple[str, str]], current: str | None, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.result_key: str | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(D.px(20), D.px(16), D.px(20), D.px(16))
+        lay.setSpacing(D.px(8))
+        t = QLabel(title)
+        t.setObjectName("heading")
+        lay.addWidget(t)
+        for label, key in options:
+            b = ToggleButton(label, key == current, small=True)
+            b.setMinimumHeight(D.px(50))
+            b.clicked.connect(lambda _=False, k=key: self._pick(k))
+            lay.addWidget(b)
+        lay.addSpacing(D.px(4))
+        lay.addWidget(mk_button("Cancel", None, self.reject))
+        self.setFixedWidth(D.px(460))
+
+    def _pick(self, key: str) -> None:
+        self.result_key = key
+        self.accept()
+
+    @staticmethod
+    def pick(parent, title: str, options: list[tuple[str, str]], current: str | None = None) -> str | None:
+        d = ListDialog(title, options, current, parent)
+        d.exec()
+        return d.result_key
+
+
+class SettingRow(QPushButton):
+    """One settings line: what it is on the left, its current value on the right, tap to change it.
+    Toggle rows show ON / OFF. Full width, so no label is ever cut off."""
+
+    def __init__(self, label: str, slot=None, value: str = "", toggle: bool = False):
+        super().__init__("")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setProperty("kind", "row")
+        self.setFixedHeight(D.px(44))
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(D.px(12), 0, D.px(12), 0)
+        lay.setSpacing(D.px(8))
+        self.lbl = QLabel(label)
+        self.lbl.setObjectName("rowlabel")
+        self.lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        lay.addWidget(self.lbl, 1)
+        self.val = QLabel("")
+        self.val.setObjectName("rowvalue")
+        self.val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.val.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        lay.addWidget(self.val)
+        self._value = value
+        self.is_toggle = toggle
+        self.set_value(value)
+        if slot is not None:
+            self.clicked.connect(slot)
+
+    def set_value(self, text: str) -> None:
+        self._value = text
+        fm = self.val.fontMetrics()
+        self.val.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(D.px(120), int(self.width() * 0.5))))
+
+    def set_on(self, on: bool) -> None:
+        self.set_value("ON" if on else "OFF")
+        if self.property("on") != ("true" if on else "false"):
+            self.setProperty("on", "true" if on else "false")
+            refresh_style(self)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.set_value(self._value)
+
+
+def _scroll_column() -> tuple[QScrollArea, QVBoxLayout]:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }")
+    area.viewport().setAutoFillBackground(False)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    QScroller.grabGesture(area.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+    QScroller.grabGesture(area.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
+    inner = QWidget()
+    inner.setAutoFillBackground(False)
+    lay = QVBoxLayout(inner)
+    lay.setContentsMargins(0, 0, D.px(4), 0)
+    lay.setSpacing(D.px(4))
+    lay.addStretch(1)
+    area.setWidget(inner)
+    return area, lay
+
+
 class SettingsPage(QWidget):
+    """Two columns of settings rows (sound and instrument on the left, the system on the right). Each row shows
+    its value; a tap opens the choice or flips the switch. Diagnostics live on the System check page."""
+
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
@@ -1218,117 +1366,59 @@ class SettingsPage(QWidget):
         s = win.settings
         root = QVBoxLayout(self)
         root.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
-        root.setSpacing(D.px(8))
-
+        root.setSpacing(D.px(6))
         cols = QHBoxLayout()
         cols.setSpacing(D.px(8))
-        self.sink_panel, self.sink_box = self._panel("Audio output  (3.5 mm jack)")
-        cols.addWidget(self.sink_panel, 2)
-        self.midi_panel, self.midi_box = self._panel("MIDI input")
-        cols.addWidget(self.midi_panel, 2)
 
-        right = QFrame()
-        right.setObjectName("panel")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
-        rl.setSpacing(D.px(4))
-        h2 = QLabel("Latency @ 48 kHz")
-        h2.setObjectName("heading")
-        rl.addWidget(h2)
-        lrow = QHBoxLayout()
-        lrow.setSpacing(D.px(6))
-        self.lat_btns: dict[int, ToggleButton] = {}
-        for frames in config.LATENCY_CHOICES:
-            ms = frames / s.get("sample_rate", 48000) * 1000
-            b = ToggleButton(f"{frames} · {ms:.1f} ms", s["latency_frames"] == frames, kind="flat")
-            b.setFixedHeight(D.px(36))
-            b.clicked.connect(lambda _=False, f=frames: self._set_latency(f))
-            self.lat_btns[frames] = b
-            lrow.addWidget(b)
-        rl.addLayout(lrow)
-        orow = QHBoxLayout()
-        orow.setSpacing(D.px(6))
-        self.autoload = ToggleButton("Auto-load", s.get("autoload_last_kit", True), kind="flat")
-        self.autoload.clicked.connect(lambda: self._flip("autoload_last_kit", self.autoload))
-        self.cursor = ToggleButton("No cursor", s.get("hide_cursor", True), kind="flat")
-        self.cursor.clicked.connect(lambda: (self._flip("hide_cursor", self.cursor), win.apply_cursor()))
-        self.vis = ToggleButton("Visualiser", s.get("show_visualizer", True), kind="flat")
-        self.vis.clicked.connect(lambda: (self._flip("show_visualizer", self.vis), win.apply_visualizer()))
-        self.prog = ToggleButton("Prog→★", s.get("midi_program_favourites", True), kind="flat")
-        self.prog.clicked.connect(lambda: self._flip("midi_program_favourites", self.prog))
-        for b in (self.autoload, self.cursor, self.vis, self.prog):
-            b.setFixedHeight(D.px(36))
-            orow.addWidget(b)
-        rl.addLayout(orow)
-        def flat(text: str, slot) -> QPushButton:       # one-line action buttons: 36 px keeps six rows on 480 px
-            b = mk_button(text, "flat", slot)
-            b.setFixedHeight(D.px(36))
-            return b
-        trow = QHBoxLayout()
-        trow.setSpacing(D.px(6))
-        trow.addWidget(flat("Calibrate touch", lambda: win.start_calibration(first_run=False)))
-        trow.addWidget(flat("Reset touch", win.reset_calibration))
-        trow.addWidget(flat("System check", lambda: win.show_page("health")))
-        rl.addLayout(trow)
-        self.lib_lbl = QLabel("")
-        self.lib_lbl.setObjectName("stat")
-        self.lib_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        rl.addWidget(self.lib_lbl)
-        lib_row = QHBoxLayout()
-        lib_row.setSpacing(D.px(6))
-        lib_row.addWidget(flat("Rescan library", win.rescan_library))
-        lib_row.addWidget(flat("Import USB stick", win.import_usb))
-        lib_row.addWidget(flat("Demos", lambda: win.show_page("demos")))
-        rl.addLayout(lib_row)
-        rl.addStretch(1)
-        self.carla_save = flat("Save state", self._save_plugin)
-        self.carla_reset = flat("Reset state", self._reset_plugin)
-        self.carla_ui = flat("Plugin window…", self.win.open_plugin_window)
-        for b in (self.carla_save, self.carla_reset, self.carla_ui):
-            b.setVisible(False)
-        crow = QHBoxLayout()
-        crow.setSpacing(D.px(6))
-        crow.addWidget(self.carla_save)
-        crow.addWidget(self.carla_reset)
-        crow.addWidget(self.carla_ui)
-        rl.addLayout(crow)
-        cols.addWidget(right, 3)
+        def column(title: str):
+            panel = QFrame()
+            panel.setObjectName("panel")
+            pl = QVBoxLayout(panel)
+            pl.setContentsMargins(D.px(8), D.px(6), D.px(4), D.px(6))
+            pl.setSpacing(D.px(4))
+            h = QLabel(title)
+            h.setObjectName("heading")
+            pl.addWidget(h)
+            area, lay = _scroll_column()
+            pl.addWidget(area, 1)
+            cols.addWidget(panel, 1)
+            return lay
+
+        def add(lay, row: SettingRow) -> SettingRow:
+            lay.insertWidget(lay.count() - 1, row)
+            return row
+
+        left = column("Sound and instrument")
+        self.r_output = add(left, SettingRow("Audio output", self._pick_sink))
+        self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
+        self.r_latency = add(left, SettingRow("Latency", self._pick_latency))
+        self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
+        self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
+        self.r_prog = add(left, SettingRow("Titan kit buttons pick ★ favourites", lambda: self._flip("midi_program_favourites", self.r_prog), toggle=True))
+        self.r_vis = add(left, SettingRow("Kit and keyboard picture", lambda: (self._flip("show_visualizer", self.r_vis), win.apply_visualizer()), toggle=True))
+        self.r_cursor = add(left, SettingRow("Hide the mouse pointer", lambda: (self._flip("hide_cursor", self.r_cursor), win.apply_cursor()), toggle=True))
+        self.r_plugin_auto = add(left, SettingRow("Presets open their plugin window", self._toggle_plugin_auto, toggle=True))
+        self.r_plugin_win = add(left, SettingRow("Open the plugin window now", lambda: win.open_plugin_window(), value="− / + / Back stay on screen"))
+        self.r_plugin_state = add(left, SettingRow("Plugin settings", self._plugin_state, value="save or reset"))
+        self.r_restart = add(left, SettingRow("Restart audio", win.restart_audio, value="PipeWire and the preset"))
+
+        right = column("System")
+        self.r_update = add(right, SettingRow("Software update", win.update_or_check))
+        self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong, what is left to do"))
+        self.r_library = add(right, SettingRow("Library", self._library, value=""))
+        self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
+        self.r_touch = add(right, SettingRow("Touch screen", self._touch))
+        self.r_demos = add(right, SettingRow("Demos and loops", lambda: win.show_page("demos")))
+        self.r_monitor = add(right, SettingRow("MIDI monitor", lambda: win.show_page("monitor"), value="what the pads send"))
+        self.r_reload = add(right, SettingRow("Reload the presets", win.reload_kits, value="kits.json and the Library"))
+        self.r_stats = add(right, SettingRow("Memory and CPU", None))
+        self.r_stats.setEnabled(False)
+        self.r_about = add(right, SettingRow("SoundJam", None))
+        self.r_about.setEnabled(False)
         root.addLayout(cols, 1)
-
-        foot = QHBoxLayout()
-        foot.setSpacing(D.px(8))
-        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=88))
-        foot.addWidget(mk_button("Reload", None, win.reload_kits, width=88))
-        foot.addWidget(mk_button("Restart Audio", "danger", win.restart_audio, width=140))
-        self.update_btn = mk_button("Check for updates", None, win.update_or_check, width=150)
-        foot.addWidget(self.update_btn)
-        foot.addStretch(1)
-        self.net_lbl = QLabel("")
-        ver = self.net_lbl
         self._version = updates.version_string()
-        self._refresh_net()
         self.show_update_state(win.updates.last)
-        ver.setObjectName("stat")
-        ver.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        ver.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        foot.addWidget(ver, 1)
-        root.addLayout(foot)
-
-    @staticmethod
-    def _panel(title: str) -> tuple[QFrame, QVBoxLayout]:
-        panel = QFrame()
-        panel.setObjectName("panel")
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
-        lay.setSpacing(D.px(6))
-        h = QLabel(title)
-        h.setObjectName("heading")
-        lay.addWidget(h)
-        box = QVBoxLayout()
-        box.setSpacing(D.px(6))
-        lay.addLayout(box)
-        lay.addStretch(1)
-        return panel, box
+        self.refresh()
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
@@ -1336,84 +1426,120 @@ class SettingsPage(QWidget):
         if self.win.updates.stale(300):
             self.win.updates.check_now()
 
+    # ---- values ------------------------------------------------------------
+    def _sink_entries(self) -> list[tuple[str, str]]:
+        entries = [("analog", "NUC 3.5 mm / HDMI (auto)"), ("titan", "Titan 50 USB (auto)")]
+        for _id, name, desc in self.win.engine.known_sinks()[:4]:
+            entries.append((name, (desc or name)[:34]))
+        return entries
+
     def refresh(self) -> None:
         s = self.win.settings
-        _clear_layout(self.sink_box)
         current = s.get("audio_output", "analog")
-        entries = [("analog", "NUC 3.5 mm / HDMI (auto)"), ("titan", "Titan 50 USB (auto)")]
-        for _id, name, desc in self.win.engine.known_sinks()[:2]:
-            entries.append((name, (desc or name)[:24]))
-        for key, label in entries:
-            b = ToggleButton(label, current == key, small=True)
-            b.clicked.connect(lambda _=False, k=key: self._set_sink(k))
-            self.sink_box.addWidget(b)
-        _clear_layout(self.midi_box)
+        self.r_output.set_value(dict(self._sink_entries()).get(current, str(current)))
         exact = s.get("midi_input_exact") or ""
-        b = ToggleButton("All devices (auto)", not exact, small=True)
-        b.clicked.connect(lambda: self._set_midi(""))
-        self.midi_box.addWidget(b)
-        for name in self.win.router.available_inputs()[:3]:
-            tb = ToggleButton((name.split(":")[0] if ":" in name else name)[:24], exact == name, small=True)
-            tb.clicked.connect(lambda _=False, n=name: self._set_midi(n))
-            self.midi_box.addWidget(tb)
-        for frames, tb in self.lat_btns.items():
-            tb.set_on(s["latency_frames"] == frames)
+        self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")
+        frames = int(s.get("latency_frames", 128))
+        self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
+        self.r_fx.set_value(fxchain.describe_master(s))
+        self.r_autoload.set_on(s.get("autoload_last_kit", True))
+        self.r_prog.set_on(s.get("midi_program_favourites", True))
+        self.r_vis.set_on(s.get("show_visualizer", True))
+        self.r_cursor.set_on(s.get("hide_cursor", True))
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"
-        self.carla_save.setVisible(is_carla)
-        self.carla_reset.setVisible(is_carla)
-        self.carla_ui.setVisible(is_carla and bool(os.environ.get("DISPLAY")))
-        self._refresh_net()
-
-    def _refresh_net(self) -> None:
+        has_display = bool(os.environ.get("DISPLAY") or config.DEMO)
+        self.r_plugin_auto.setVisible(has_display)
+        self.r_plugin_auto.set_on(bool(s.get("plugin_ui_auto", False)))
+        self.r_plugin_win.setVisible(is_carla and has_display)
+        self.r_plugin_state.setVisible(is_carla)
         host, ip = library.net_info()
-        self.lib_lbl.setText(f"Network folder: {library.share_path(host)}")
-        text = f"{host}.local · {ip or 'no network'}"
-        if len(text) > 34:
-            text = ip or f"{host}.local"
-        self.net_lbl.setText(f"{self._version}\n{text}")
+        self.r_library.set_value(library.share_path(host))
+        self.r_touch.set_value("calibrated" if tuple(s.get("touch_matrix") or calibration.IDENTITY) != tuple(calibration.IDENTITY) else "default")
+        self.r_about.set_value(f"{self._version} · {ip or host + '.local'}")
+        self.refresh_stats()
+
+    def refresh_stats(self) -> None:
+        self.r_stats.set_value(self.win.sys_text or "—")
 
     def show_update_state(self, res: dict | None) -> None:
-        """'Update now (3)' in green when GitHub is ahead, otherwise a plain 'Check for updates'."""
+        """'Update now (3)' in the accent colour when GitHub is ahead, otherwise a plain 'check now'."""
         behind = int(res.get("behind", 0)) if res and res.get("ok") else 0
-        b = self.update_btn
-        b.setText(f"Update now ({behind})" if behind else "Check for updates")
-        b.setProperty("kind", "accent" if behind else None)
-        b.style().unpolish(b)
-        b.style().polish(b)
+        self.r_update.set_value(f"UPDATE NOW ({behind} new)" if behind else ("up to date · check again" if res and res.get("ok") else "check now"))
+        want = "true" if behind else "false"
+        if self.r_update.property("on") != want:
+            self.r_update.setProperty("on", want)
+            refresh_style(self.r_update)
 
-    def _set_sink(self, key: str) -> None:
-        self.win.engine.set_audio_output(key)
-        self.win.toast("Audio output changed")
-        self.refresh()
+    # ---- actions -----------------------------------------------------------
+    def _pick_sink(self) -> None:
+        key = ListDialog.pick(self.win, "Audio output", self._sink_entries(), self.win.settings.get("audio_output", "analog"))
+        if key is not None:
+            self.win.engine.set_audio_output(key)
+            self.win.toast("Audio output changed")
+            self.refresh()
 
-    def _set_midi(self, name: str) -> None:
-        self.win.router.set_input_selection(name)
-        config.save_settings(self.win.settings)
-        self.refresh()
+    def _pick_midi(self) -> None:
+        opts = [("All devices (auto)", "")]
+        for name in self.win.router.available_inputs()[:6]:
+            opts.append(((name.split(":")[0] if ":" in name else name)[:34], name))
+        key = ListDialog.pick(self.win, "MIDI input", opts, self.win.settings.get("midi_input_exact") or "")
+        if key is not None:
+            self.win.router.set_input_selection(key)
+            config.save_settings(self.win.settings)
+            self.refresh()
 
-    def _set_latency(self, frames: int) -> None:
-        if frames == self.win.settings["latency_frames"]:
-            return
-        self.win.engine.set_latency(frames)
-        self.win.toast(f"Latency {frames} samples - reloading preset")
-        self.refresh()
+    def _pick_latency(self) -> None:
+        rate = self.win.settings.get("sample_rate", 48000)
+        opts = [(f"{f} samples · {f / rate * 1000:.1f} ms" + ("   (tightest)" if f == min(config.LATENCY_CHOICES) else ""), str(f))
+                for f in config.LATENCY_CHOICES]
+        key = ListDialog.pick(self.win, "Latency (lower = tighter, more crackle risk)", opts, str(self.win.settings["latency_frames"]))
+        if key is not None and int(key) != self.win.settings["latency_frames"]:
+            self.win.engine.set_latency(int(key))
+            self.win.toast(f"Latency {key} samples - reloading preset")
+            self.refresh()
 
-    def _flip(self, key: str, btn: ToggleButton) -> None:
+    def _flip(self, key: str, row: SettingRow) -> None:
         self.win.settings[key] = not self.win.settings.get(key, True)
-        btn.set_on(self.win.settings[key])
+        row.set_on(self.win.settings[key])
         config.save_settings(self.win.settings)
 
-    def _save_plugin(self) -> None:
-        ok = self.win.engine.save_plugin_state()
-        self.win.toast("Plugin state saved" if ok else "No Carla plugin running")
+    def _toggle_plugin_auto(self) -> None:
+        on = not self.win.settings.get("plugin_ui_auto", False)
+        self.win.settings["plugin_ui_auto"] = on
+        config.save_settings(self.win.settings)
+        self.r_plugin_auto.set_on(on)
+        self.win.toast("Plugin windows open with every preset tap" if on else "Plugin windows only from Settings")
 
-    def _reset_plugin(self) -> None:
-        """Forget the saved plugin state and reload the preset in its initial state."""
-        kit = self.win.engine.current_kit
-        n = self.win.engine.reset_plugin_state()
-        if kit:
-            self.win.engine.start_kit(kit, force=True)
-        self.win.toast(f"Plugin state reset ({n} file{'s' if n != 1 else ''}), reloading" if n else "Nothing to reset")
+    def _plugin_state(self) -> None:
+        key = ListDialog.pick(self.win, "Plugin settings (what was changed in its window)",
+                              [("Save now", "save"), ("Reset to the plugin's defaults", "reset")])
+        if key == "save":
+            ok = self.win.engine.save_plugin_state()
+            self.win.toast("Plugin settings saved" if ok else "No plugin running")
+        elif key == "reset":
+            kit = self.win.engine.current_kit
+            n = self.win.engine.reset_plugin_state()
+            if kit:
+                self.win.engine.start_kit(kit, force=True)
+            self.win.toast(f"Plugin settings reset ({n} file{'s' if n != 1 else ''}), reloading" if n else "Nothing to reset")
+
+    def _library(self) -> None:
+        host, _ip = library.net_info()
+        key = ListDialog.pick(self.win, f"Library   {library.share_path(host)}",
+                              [("Rescan the Library folder", "rescan"), ("Import from a USB stick", "usb")])
+        if key == "rescan":
+            self.win.rescan_library()
+        elif key == "usb":
+            self.win.import_usb()
+
+    def _touch(self) -> None:
+        key = ListDialog.pick(self.win, "Touch screen",
+                              [("Calibrate (tap three targets)", "cal"), ("Reset to the default", "reset")])
+        if key == "cal":
+            self.win.start_calibration(first_run=False)
+        elif key == "reset":
+            self.win.reset_calibration()
+
 
 class BeatLamps(QWidget):
     """One lamp per beat of the bar; the current one lights, beat 1 brighter; a moving fill shows the fraction."""
@@ -1607,9 +1733,11 @@ class MainWindow(QMainWindow):
         self.looper = loopermod.Looper(self.router, self.click, settings)
         self.tuner = tunermod.Tuner(settings)
         self.engine = EngineManager(settings, self)
-        self._plugin_window_timer = QTimer(self)          # takes the screen back from a plugin window
-        self._plugin_window_timer.setSingleShot(True)
-        self._plugin_window_timer.timeout.connect(self.close_plugin_window)
+        self.plugin_window = plugin_window.PluginWindow(self.engine, self)   # a plugin's own window, with a way back
+        self.plugin_window.prev.connect(lambda: self.step_kit(-1))
+        self.plugin_window.next.connect(lambda: self.step_kit(+1))
+        self.plugin_window.back.connect(self.close_plugin_window)
+        self.plugin_window.closed.connect(lambda: QTimer.singleShot(1500, self.raise_window))
         self.tracks = tracks_session.TracksSession(settings, self.looper, self.engine, fake=config.DEMO,
                                                    on_change=self.tracks_changed.emit, on_message=self.tracks_message.emit)
         self.tracks_message.connect(lambda text: self.toast(text, 5000))
@@ -1669,11 +1797,13 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self)
         import tracks_ui
         tracks_ui.M = sys.modules[__name__]
-        self.looper_page = tracks_ui.TracksPage(self)
+        self.loop_page = tracks_ui.TakePage(self, "loop")
+        self.record_page = tracks_ui.TakePage(self, "song")
         self.demos_page = tracks_ui.DemosPage(self)
         self.health_page = tracks_ui.HealthPage(self)
-        for page in (self.kits_page, self.fx_page, self.monitor_page, self.settings_page, self.looper_page,
-                     self.demos_page, self.health_page):
+        self.page_index = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3, "loop": 4, "record": 5, "demos": 6, "health": 7}
+        for page in (self.kits_page, self.fx_page, self.monitor_page, self.settings_page, self.loop_page,
+                     self.record_page, self.demos_page, self.health_page):
             self.pages.addWidget(page)
         self.toast_lbl = QLabel("", self)
         self.toast_lbl.setObjectName("toast")
@@ -1730,12 +1860,13 @@ class MainWindow(QMainWindow):
         h.setSpacing(D.px(4))
         logo = QLabel("SoundJam")
         logo.setObjectName("title")
+        logo.setMinimumWidth(logo.fontMetrics().horizontalAdvance("SoundJam") + D.px(4))
         h.addWidget(logo)
         h.addSpacing(D.px(6))
         self.mode_btns: dict[str, ToggleButton] = {}
         for key, label in MODE_LABELS.items():
             b = ToggleButton(label, False, kind="mode")
-            b.setFixedWidth(D.px(70 if key != "live" else 58))
+            b.setFixedWidth(max(D.px(58 if key == "live" else 70), b.fontMetrics().horizontalAdvance(label) + D.px(26)))
             if key == "live":
                 b.setStyleSheet(f"font-size: {D.px(24)}px; padding-bottom: {D.px(3)}px;")   # the star reads small at 16 px
             b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
@@ -1758,9 +1889,9 @@ class MainWindow(QMainWindow):
         self.lat_lbl.setObjectName("stat")
         self.lat_lbl.setFixedWidth(D.px(96))
         self.lat_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        h.addWidget(self.ram_lbl)
-        h.addWidget(self.cpu_lbl)
-        h.addWidget(self.lat_lbl)
+        # RAM / CPU / latency moved off the bar (Settings → Memory and CPU, System check); the labels stay as the
+        # place update_stats() writes to.
+        self.sys_text = ""
         return bar
 
     def _build_bottombar(self) -> QFrame:
@@ -1773,7 +1904,7 @@ class MainWindow(QMainWindow):
         self.vol_down = mk_button("−", "icon", lambda: self.nudge_volume(-1))
         self.slider = TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
-        self.slider.setFixedWidth(D.px(170))
+        self.slider.setFixedWidth(D.px(116))
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.slider.sliderPressed.connect(lambda: setattr(self, "_slider_busy", True))
         self.slider.sliderReleased.connect(self._slider_released)
@@ -1789,24 +1920,30 @@ class MainWindow(QMainWindow):
         h.addWidget(self.vol_down)
         h.addWidget(self.slider)
         h.addWidget(self.vol_up)
-        h.addWidget(self.vol_lbl)
-        self.fx_btn = mk_button("FX: off", "big", lambda: self.show_page("fx"), width=124)
-        h.addWidget(self.fx_btn)
-        self.mon_btn = mk_button("Monitor", "big", lambda: self.show_page("monitor"), width=96)
-        h.addWidget(self.mon_btn)
-        self.loop_btn = mk_button("Loop", "big", lambda: self.show_page("looper"), width=84)
-        h.addWidget(self.loop_btn)
+        self.vol_lbl.hide()                           # the icon shows the level and mute; the number is in the log
         h.addStretch(1)
-        gear = mk_button("⚙", "big", lambda: self.show_page("settings"), width=60)
+        # the pages as tabs: the lit one is the page on screen; Kits is home
+        self.tab_btns: dict[str, ToggleButton] = {}
+        for key, label, width in (("kits", "Kits", 76), ("fx", "FX", 66), ("loop", "Loop", 90), ("record", "Record", 106)):
+            b = ToggleButton(label, key == "kits", kind="tab")
+            b.setFixedWidth(D.px(width))
+            b.clicked.connect(lambda _=False, k=key: self.show_page(k))
+            self.tab_btns[key] = b
+            h.addWidget(b)
+        self.fx_btn = self.tab_btns["fx"]
+        self.loop_btn = self.tab_btns["loop"]
+        gear = ToggleButton("⚙", False, kind="tab")
+        gear.setFixedWidth(D.px(58))
         gear.setStyleSheet(f"font-size: {D.px(24)}px;")
-        self.gear_badge = QLabel("", gear)            # green dot: an update is waiting
+        gear.clicked.connect(lambda: self.show_page("settings"))
+        self.tab_btns["settings"] = gear
+        self.gear_badge = QLabel("", gear)            # dot: an update is waiting
         self.gear_badge.setFixedSize(D.px(12), D.px(12))
         self.gear_badge.setStyleSheet(f"background: {ACCENT}; border-radius: {D.px(6)}px; border: 1px solid {BG};")
-        self.gear_badge.move(D.px(60) - D.px(17), D.px(5))
+        self.gear_badge.move(D.px(58) - D.px(17), D.px(5))
         self.gear_badge.hide()
         h.addWidget(gear)
-        self.power_btn = mk_button("⏻", "danger", self.power_menu, width=60)
-        self.power_btn.setStyleSheet(f"font-size: {D.px(22)}px;")
+        self.power_btn = PowerButton(self.power_menu)
         h.addWidget(self.power_btn)
         return bar
 
@@ -1924,14 +2061,15 @@ class MainWindow(QMainWindow):
 
     # ---- navigation --------------------------------------------------------
     def show_page(self, name: str) -> None:
-        idx = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3, "looper": 4, "demos": 5, "health": 6}[name]
-        self.pages.setCurrentIndex(idx)
-        self.mon_btn.setText("‹ Kits" if name != "kits" else "Monitor")
-        try:
-            self.mon_btn.clicked.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        self.mon_btn.clicked.connect((lambda: self.show_page("kits")) if name != "kits" else (lambda: self.show_page("monitor")))
+        name = {"looper": "loop"}.get(name, name)
+        self.pages.setCurrentIndex(self.page_index[name])
+        lit = {"monitor": "settings", "health": "settings", "demos": "settings"}.get(name, name)
+        for key, b in self.tab_btns.items():
+            b.set_on(key == lit)
+
+    def current_page(self) -> str:
+        idx = self.pages.currentIndex()
+        return next((k for k, v in self.page_index.items() if v == idx), "kits")
 
     def toast(self, text: str, ms: int = 2500) -> None:
         """Short message at the top of the screen. Long texts (the 'not installed' hints) wrap to the screen
@@ -2040,7 +2178,8 @@ class MainWindow(QMainWindow):
                 self.toast("Could not save the order")
         config.save_settings(self.settings)
 
-    def select_kit(self, kit: dict, user_tap: bool = True) -> None:
+    def select_kit(self, kit: dict, user_tap: bool = True, show_ui: bool | None = None) -> None:
+        """Load a preset. show_ui: open its own window too (None = the 'Open plugin windows' setting)."""
         if self.status.state.busy and self.status.kit_id == kit["id"]:
             return
         if not kit.get("available", True):
@@ -2060,6 +2199,14 @@ class MainWindow(QMainWindow):
             kind = kit.get("type", "drums")
             self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}.get(kind, 0))
             self.router.set_demo_mode(kind)
+        want_ui = self.wants_plugin_window(kit) if show_ui is None else (show_ui and kit.get("engine") == "carla")
+        if want_ui:
+            if self.plugin_window.active and self.engine.ui_shown:
+                self.engine.save_plugin_state()            # the previous plugin keeps what was changed in its window
+            self.open_plugin_window(kit, minutes=int(self.settings.get("plugin_ui_minutes", 5)))
+            return
+        if self.plugin_window.active:
+            self.plugin_window.release()                   # a preset without a window: SoundJam is visible again
         if self.engine.start_kit(kit):
             self.router.send_preset_change(kit.get("midi_map"))
             self._preset_sent_for = (kit["id"], self.status.pid)
@@ -2084,8 +2231,8 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def on_engine_status(self, st: EngineStatus) -> None:
         self.status = st
-        if self._plugin_window_timer.isActive() and not self.engine.ui_shown and not st.state.busy:
-            self._plugin_window_timer.stop()
+        if self.plugin_window.kit is not None and not self.engine.ui_shown and not st.state.busy:
+            self.plugin_window.release()                   # closed elsewhere (crash restart, stop): bar down
             QTimer.singleShot(1500, self.raise_window)
         title = st.kit_name or "" if st.state != EngineState.IDLE else ""
         self.visualizer.set_title(title)
@@ -2190,25 +2337,28 @@ class MainWindow(QMainWindow):
         named = str(self.settings.get("master_fx", "off"))
         if label == "off" and named not in ("off", "", "master"):
             label = named[3:] if named.startswith("fx-") else named
-        self.fx_btn.setText("FX: off" if label == "off" else "FX: " + label[:12])
+        self.fx_btn.setText("FX" if label == "off" else "FX on")
 
-    def _refresh_loop_button(self) -> None:
-        running = self.looper.state.running
-        want = "accent" if running else "big"
-        if self.loop_btn.property("kind") != want:
-            self.loop_btn.setProperty("kind", want)
-            self.loop_btn.style().unpolish(self.loop_btn)
-            self.loop_btn.style().polish(self.loop_btn)
-        self.loop_btn.setText("● Loop" if self.looper.state == loopermod.LoopState.RECORDING else ("▶ Loop" if running else "Loop"))
+    def _refresh_tabs(self) -> None:
+        """The Loop / Record tab shows what the looper is doing, so it is visible from any page."""
+        st = self.looper.state
+        mark = "● " if st == loopermod.LoopState.RECORDING else ("▶ " if st.running else "")
+        song = self.tracks.song
+        which = "record" if song is not None and not song.is_loop else "loop"
+        for key, base in (("loop", "Loop"), ("record", "Record")):
+            self.tab_btns[key].setText((mark if key == which else "") + base)
 
     def update_stats(self) -> None:
-        self._refresh_loop_button()
+        self._refresh_tabs()
         if psutil is None:
             return
         vm = psutil.virtual_memory()
         used_mb = (vm.total - vm.available) / (1024 * 1024)
         self.ram_lbl.setText(f"RAM {used_mb:,.0f}MB {vm.percent:.0f}%")
         self.cpu_lbl.setText(f"CPU {psutil.cpu_percent(None):.0f}%")
+        self.sys_text = f"RAM {used_mb:,.0f} MB ({vm.percent:.0f}%) · CPU {psutil.cpu_percent(None):.0f}%"
+        if self.pages.currentIndex() == self.page_index["settings"]:
+            self.settings_page.refresh_stats()
 
     # ---- volume ------------------------------------------------------------
     def sync_volume(self) -> None:
@@ -2322,16 +2472,20 @@ class MainWindow(QMainWindow):
 
     PLUGIN_WINDOW_MINUTES = (2, 5, 15)
 
-    def open_plugin_window(self, minutes: int | None = None) -> None:
+    def wants_plugin_window(self, kit: dict | None) -> bool:
+        """Settings -> 'Open plugin windows': every tap on a plugin preset opens its own window."""
+        return bool(kit and kit.get("engine") == "carla" and self.settings.get("plugin_ui_auto", False)
+                    and (plugin_window.bar_possible() or os.environ.get("DISPLAY")))
+
+    def open_plugin_window(self, kit: dict | None = None, minutes: int | None = None) -> None:
         """The plugin's own window (TONE3000 rig builder, Decent Sampler browser, a drum plugin's mixer) over the
-        kiosk UI. Under the kiosk compositor it covers the whole screen and has no close button, so it opens for a
-        chosen time only: close_plugin_window() saves the plugin state, restarts the preset without the window and
-        puts SoundJam back on top."""
-        kit = self.engine.current_kit
+        kiosk UI. With the plugin bar (− / + / Back drawn above it) the window stays until Back; without a bar it
+        closes by itself after `minutes` (asked when not given). Either way the plugin's state is kept."""
+        kit = kit or self.engine.current_kit
         if kit is None or kit.get("engine") != "carla":
             self.toast("Load a plugin preset first (TONE3000, Decent Sampler, AVL drums…)")
             return
-        if minutes is None:
+        if minutes is None and not plugin_window.bar_possible():
             choice = ConfirmDialog.ask(
                 self, "Open the plugin's own window?",
                 "It covers the whole screen, and the touch panel has no way to close it. SoundJam takes the screen "
@@ -2340,27 +2494,46 @@ class MainWindow(QMainWindow):
             if not choice or choice == "cancel":
                 return
             minutes = int(choice)
-        minutes = max(1, int(minutes))
-        self.engine.start_kit(kit, show_ui=True)
-        self._plugin_window_timer.start(minutes * 60_000)
-        demo = config.DEMO or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-        self.toast(("(demo) " if demo else "") + f"Opening {kit['name']}… SoundJam comes back by itself in "
-                   f"{minutes} min and keeps the plugin's settings", 6000)
+        if minutes is None:
+            minutes = int(self.settings.get("plugin_ui_minutes", 5))
+        how = self.plugin_window.open(kit, minutes, sub=self._kit_position(kit))
+        demo = "(demo) " if config.DEMO else ""
+        if how == "bar":
+            self.toast(f"{demo}Opening {kit['name']}… − / + switch presets, Back returns", 5000)
+        elif how == "timer":
+            self.toast(f"{demo}Opening {kit['name']}… SoundJam comes back by itself in {minutes} min", 6000)
 
     def plugin_window_open(self) -> bool:
-        return self._plugin_window_timer.isActive() or self.engine.ui_shown
+        return self.plugin_window.active
 
     def close_plugin_window(self) -> None:
-        """Take the screen back: save the plugin state, restart the preset headless (its window unmaps, the
-        compositor shows the previous window again) and re-map our own window in case anything else is on top."""
-        self._plugin_window_timer.stop()
-        kit = self.engine.current_kit
-        if kit is not None and self.engine.ui_shown:
-            self.engine.save_plugin_state()
-            time.sleep(0.4)                                # let the bridge write its state file
-            self.engine.start_kit(kit, show_ui=False, force=True)
+        """Take the screen back: the plugin's state is saved, the preset restarts without its window and the
+        compositor shows SoundJam again (plus a re-map of our window, in case anything else is on top)."""
+        if self.plugin_window.close("back"):
             self.toast("Plugin window closed, its settings are kept", 4000)
-        QTimer.singleShot(1500, self.raise_window)
+
+    def _kit_siblings(self, kit: dict) -> list[dict]:
+        kind = kit.get("type", "drums")
+        return [k for k in self.kits if k.get("type", "drums") == kind and k.get("available", True)]
+
+    def _kit_position(self, kit: dict) -> str:
+        sib = self._kit_siblings(kit)
+        ids = [k["id"] for k in sib]
+        return f"{ids.index(kit['id']) + 1} of {len(sib)}" if kit["id"] in ids else ""
+
+    def step_kit(self, d: int) -> None:
+        """− / + on the plugin bar: the neighbouring preset of the same library (wrapping), its window opened
+        when it has one, plain otherwise (then SoundJam is visible again)."""
+        kit = self.engine.current_kit or self.plugin_window.kit
+        if kit is None:
+            return
+        sib = self._kit_siblings(kit)
+        ids = [k["id"] for k in sib]
+        if kit["id"] not in ids or len(sib) < 2:
+            self.toast("No other preset in this library")
+            return
+        nxt = sib[(ids.index(kit["id"]) + d) % len(sib)]
+        self.select_kit(nxt, user_tap=False, show_ui=True)
 
     def raise_window(self) -> None:
         """Put the kiosk window on top again. The kiosk compositor shows the most recently mapped window and has no
@@ -2423,6 +2596,7 @@ class MainWindow(QMainWindow):
 
     # ---- Qt events ---------------------------------------------------------
     def closeEvent(self, e) -> None:
+        self.plugin_window.shutdown()
         self.stop_startup_sound()
         self.looper.shutdown()
         self.tracks.shutdown()
@@ -2553,6 +2727,7 @@ def main() -> int:
 
             def song_with_tracks():
                 """Song mode with two short layers, so the trim bar and the track / bus dialogs have something to show."""
+                win.show_page("record")
                 import numpy as np
                 import tracks as tr
                 sess = win.tracks
@@ -2566,8 +2741,7 @@ def main() -> int:
                 song.buses["b"]["name"] = "Vocal bus"
                 song.save()
                 sess._apply_song(song)
-                win.looper_page.refresh_layers()
-                win.looper_page.refresh()
+                win.record_page.refresh()
 
             def dialog_shots():
                 import tracks_ui
@@ -2575,6 +2749,8 @@ def main() -> int:
                 for name, dlg in (("trackdialog", lambda: tracks_ui.TrackDialog(win, win, win.tracks, song.tracks[1].id)),
                                   ("busdialog", lambda: tracks_ui.BusDialog(win, win, win.tracks, "b")),
                                   ("masterdialog", lambda: tracks_ui.MasterDialog(win, win, win.tracks)),
+                                  ("options", lambda: tracks_ui.OptionsDialog(win, win.record_page)),
+                                  ("mix", lambda: tracks_ui.MixDialog(win, win.record_page)),
                                   ("keyboard", lambda: tracks_ui.TextDialog(win, "Track name", "Vocals"))):
                     d = dlg()
                     d.show()
@@ -2586,9 +2762,9 @@ def main() -> int:
             run_steps([
                 (300, lambda: (keys_then_plugin(), win.show_page("fx"))),
                 (400, lambda: (shot("fx")(), win.show_page("monitor"))),
-                (400, lambda: (shot("monitor")(), win.show_page("looper"), win.looper_page._ts(3, 4))),
-                (600, lambda: (shot("looper")(), song_with_tracks())),
-                (500, lambda: (shot("song")(), dialog_shots(), win.show_page("demos"))),
+                (400, lambda: (shot("monitor")(), win.show_page("loop"), win.looper.set_time_signature(3, 4))),
+                (600, lambda: (shot("loop")(), song_with_tracks())),
+                (500, lambda: (shot("record")(), dialog_shots(), win.show_page("demos"))),
                 (400, lambda: (shot("demos")(), win.show_page("health"))),
                 (2500, lambda: (shot("health")(), win.show_page("settings"))),
                 (400, lambda: (shot("settings")(), print("minimum size:", win.minimumSizeHint().width(),

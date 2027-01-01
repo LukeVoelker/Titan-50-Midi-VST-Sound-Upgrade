@@ -95,6 +95,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "kits_per_page": 4,
     "view_mode": "grid",            # "grid" | "list" preset browser
     "show_visualizer": True,
+    "plugin_ui_auto": False,        # every tap on a plugin preset opens its own window (plugin bar on top)
+    "plugin_ui_minutes": 5,         # without the plugin bar, the window closes by itself after this long
     "favourites": [],               # preset ids shown on the ★ tab, in order; MIDI program change n picks favourite n
     "midi_program_favourites": True,
     # ---- library -----------------------------------------------------------

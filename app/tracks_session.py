@@ -151,7 +151,9 @@ class TracksSession:
                     if song.path_of(t).exists():
                         self.client.load(t.id, song.path_of(t), **_mix_kwargs(t))
                         self._loaded.add(t.id)
-            self.settings.setdefault("tracks", {})["current"] = song.id
+            st = self.settings.setdefault("tracks", {})
+            st["current"] = song.id
+            st["current_" + song.mode] = song.id          # the Loop and Record pages each remember their piece
             self._save_settings()
             if old is not None and old.folder != song.folder and not old.tracks and not old.starred \
                     and old.title.startswith("Demo "):
@@ -413,6 +415,28 @@ class TracksSession:
     def open_song(self, song: tr.Song) -> None:
         self.looper.stop()
         self._apply_song(song)
+
+    def ensure_mode(self, mode: str) -> tr.Song | None:
+        """The Loop page wants a loop, the Record page a song: bring back the piece that page last had, or a
+        fresh one. Nothing happens when the current piece already is of that mode."""
+        if mode not in ("loop", "song"):
+            return self.song
+        song = self.song
+        if song is not None and song.mode == mode:
+            return song
+        if song is not None and not song.tracks and not song.starred and song.title.startswith("Demo "):
+            self.set_mode(mode)                           # an untouched empty piece simply changes kind
+            return self.song
+        name = (self.settings.get("tracks") or {}).get("current_" + mode)
+        if name:
+            folder = tr.recordings_dir(self.settings) / str(name)
+            if (folder / tr.SONG_FILE).exists():
+                try:
+                    self.open_song(tr.Song.load(folder))
+                    return self.song
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not reopen %s: %s", folder, exc)
+        return self.new_song(mode)
 
     def set_mode(self, mode: str) -> bool:
         with self.lock:

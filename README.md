@@ -55,7 +55,8 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 
 ![SoundJam splash](docs/screenshots/splash.png)
 ![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
-![Guitar rig](docs/screenshots/guitar.png) ![Looper](docs/screenshots/looper.png)
+![Guitar rig](docs/screenshots/guitar.png) ![Loop](docs/screenshots/loop.png)
+![Record](docs/screenshots/record.png) ![Settings](docs/screenshots/settings.png)
 ![Favourites](docs/screenshots/live.png) ![Tuner](docs/screenshots/tuner.png)
 ![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
@@ -132,7 +133,7 @@ touch calibration screen; *GM Studio Kit* plays with nothing else installed.
 captures) and `Plugins/` (Omni-84, TONE3000, Decent Sampler), about 1.7 GB. Either:
 
 * **USB stick**: copy those four folders onto a stick (straight into its root, or inside a folder called `SoundJam`).
-  Plug it into the NUC and tap **Settings → Import USB stick** (or run `soundjam usb`). The copy takes a few minutes;
+  Plug it into the NUC and tap **Settings → Import from a USB stick** (or run `soundjam usb`). The copy takes a few minutes;
   the presets appear by themselves about a minute after it finishes.
 * **From Windows Explorer**: type `\\soundjam\SoundJam` in the address bar (user `luke`, password `soundjam` unless
   you ran setup with `--smb-password`). You see the same four folders: drag the contents of `vendor\Drums` into
@@ -175,7 +176,7 @@ copy finishes, a message on the screen says what was added, and deleting a folde
 |---|---|---|
 | `Drums/` | one folder (or `.zip`) per kit: Kontakt / Logic / Pianobook / plain WAV folders | a GM-mapped SFZ drum kit (kick 36, snare 38, hats with pedal choke…) played by sfizz |
 | `Keys/` | one folder (or `.zip`) per instrument: pitched samples, a Decent Sampler library, an SFZ | instrument preset(s) with velocity layers, round robins, release samples |
-| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Plugin window…*), chain them, *Save state* |
+| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Open the plugin window now*), chain them, leave with *Back* |
 | `Plugins/` | a Linux plugin folder or zip (vendor `install.sh`, or bare `.vst3` / `.clap` / `.lv2` / `.so`) | installed for SoundJam; presets that need it (Omni-84, TONE3000, Decent Sampler) light up |
 
 Zips are unpacked first, including a zip inside a zip (Pianobook downloads often wrap the kit archive with a demo
@@ -217,16 +218,29 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, status, RAM, CPU, latency.
+* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing and which MIDI input is live.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **Loop** (looper + recorder), **⚙ Settings**,
-  **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts PipeWire and
-  reloads the preset) and **Calibrate touch** live in Settings.
-* Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
+* Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
+  **Record**, **⚙ Settings**, and the power button (shutdown / reboot with confirmation). The lit tab is the page
+  on screen; while a take runs, the Loop or Record tab shows ● or ▶ from any page.
+* Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
+  by default), latency 64 / 128 / 256 samples, master effects, load the last preset at start, Titan kit buttons pick
+  ★ favourites, kit picture, mouse pointer, plugin windows (see below), **Restart audio** (panic: restarts PipeWire
+  and reloads the preset); on the right software update, **System check**, Library (rescan, network path), USB
+  import, touch calibration, demos, **MIDI monitor**, reload the presets, memory and CPU, the version and IP address.
+* MIDI monitor (Settings): last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
   − / + to pick what it should play, **Save**), engine log, test note.
-* Settings: audio output, MIDI input (all devices merged by default), latency 64 / 128 / 256
-  samples, auto-load last preset, cursor, visualiser; Carla presets get **Save plugin state**.
+
+### A plugin's own window
+
+Carla presets (TONE3000, Decent Sampler, the AVL drum kits, VST3 / CLAP plugins) have a window of their own.
+Settings → **Open the plugin window now** shows it; with **Presets open their plugin window** switched on, every tap
+on such a preset opens it. The window covers the whole touch screen, so SoundJam keeps a bar above it: **−** and
+**+** at the top switch to the neighbouring preset of the same library (its window opens if it has one), **Back**
+at the bottom left returns to SoundJam. Whatever you changed in the window is saved when you leave it. Should the
+bar not be available (no X display), the window closes by itself after the time you pick (2, 5 or 15 minutes),
+and never later than 30 minutes without a tap on the bar.
 
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
@@ -248,14 +262,22 @@ needle (green within 5 cents), the frequency and the nearest string. **Done tuni
 
 ## Looper, layers and the demo recorder
 
-**Loop** on the bottom bar. One page, two ways of working:
+Two tabs on the bottom bar, laid out like a pedal looper: one big button that says what it does next, a bar and the
+time, and everything else behind **Settings** and **Mix**.
 
 * **Loop**: a fixed number of bars that repeats. Record a take, it plays; switch to Keys and record on top; switch to
   Guitar, a mic, the Behringer - every take becomes a **layer** (up to 10), recorded as audio and played back in time.
-* **Song**: a free-length take (with count-in, click and time signature), stopped when you stop, trimmed afterwards
-  by dragging the handles of the trim bar, then overdubbed as often as you like.
+* **Record**: a free-length take (with count-in, click and time signature), stopped with **■ Done**, trimmed afterwards
+  by dragging the handles of the bar, then overdubbed as often as you like - a raw demo and multitrack recorder,
+  not a DAW.
 
-![Looper](docs/screenshots/looper.png) ![Song mode](docs/screenshots/song.png)
+The flow on both pages: **● RECORD** (the count-in counts a bar, or the hi-hat / first hit / control pad starts the
+take, as chosen under Settings → *A take starts with*) → the page shows the bar filling and the time → the take plays
+→ **● RECORD MORE** puts the next layer on top, **▶ Play / ■ Stop**, **Undo** removes the newest layer. The name at the
+top renames the piece, **From:** picks what is recorded (the instrument you hear, the Behringer, the mic), **New**
+starts a fresh piece, **Demos** lists them all.
+
+![Loop](docs/screenshots/loop.png) ![Record](docs/screenshots/record.png)
 
 How the takes are recorded: the instrument you hear (drums, keys or guitar, including the master effects) is
 captured from the audio graph; a mic or interface input is captured raw (**Record from** picks it; **Monitor** routes
@@ -264,18 +286,19 @@ compressed. Layers land sample-exact on each other: at start the recorder measur
 PipeWire (a faint noise burst) and corrects every later take by it. The first take of a piece starts on your first
 hit, the engine keeps two seconds of history so that hit's attack is kept.
 
-* **Tempo**: − / + or **TAP** (whole BPM). **Time signature** 2/4 … 7/8. **Bars**: whole phrases of the signature,
-  4/4 offers 1 2 4 8 16 32 64, 3/4 offers 1 3 6 12 24 48, 5/4 1 5 10 20 40, 7/8 1 7 14 28 56.
-* **Arm**: the first **hi-hat** hit (or pedal chick) is bar 1, beat 1, on the hit itself. On Keys and Guitar the hi-hat is
-  swallowed, so the pedal is your foot switch for those takes too (**Start:** cycles hi-hat / any hit / control pad).
-  **● Record**: one bar of count-in clicks, then it records. A loop take stops itself after the chosen bars and starts
-  playing; a song take runs until **■ Stop**.
-* **Layers**: tap a layer for its mix dialog - gain, pan, 3-band EQ, compressor (gentle / medium / hard / limiter),
+* **Settings** (the page's own, not the ⚙ tab): **Tempo** − / + or **TAP** (whole BPM); **Time signature** 2/4 … 7/8;
+  **Bars** as whole phrases of the signature (4/4 offers 1 2 4 8 16 32 64, 3/4 1 3 6 12 24 48, 5/4 1 5 10 20 40,
+  7/8 1 7 14 28 56); **A take starts with** Count-in (one bar of clicks) / Hi-hat / Any hit / Control pad; click
+  while recording, click while playing; **Hear the input** routes a mic or line input to the speakers while you play.
+  With the hi-hat: the first hit (or pedal chick) is bar 1, beat 1, on the hit itself; on Keys and Guitar the hi-hat is
+  swallowed, so the pedal is your foot switch there too. A loop take stops itself after the chosen bars and starts
+  playing; a recording runs until **■ Done**.
+* **Mix**: the layers - tap one for its dialog: gain, pan, 3-band EQ, compressor (gentle / medium / hard / limiter),
   echo and reverb sends, which bus it goes through, a 5 ms nudge either way, rename (touch keyboard), **re-record**
   (the next take replaces that layer and keeps its settings), delete. M / S on the row mute and solo.
-  **Undo last** removes the newest layer, **Clear all** starts a fresh piece with the same settings.
-* **Buses**: two group buses (rename them, e.g. "Drums" and "Vocals"), each with gain, compressor and sends; tap the
-  tracks that belong to a bus. **Master**: compressor, echo (tape / digital / slapback / ping-pong) and reverb
+  **Remove last** takes the newest layer away, **Clear all** starts a fresh piece with the same settings.
+* **Buses** (in Mix): two group buses (rename them, e.g. "Drums" and "Vocals"), each with gain, compressor and sends;
+  tap the tracks that belong to a bus. **FX** / **Master FX**: compressor, echo (tape / digital / slapback / ping-pong) and reverb
   (spring / room / plate / hall / cathedral / ambience) types with time, repeats, decay and how much of the whole mix
   goes into them, master gain; **Preview 15 s** plays the mix through them. The same mixer runs live and at export,
   so what you hear is what you get.
@@ -289,6 +312,7 @@ hit, the engine keeps two seconds of history so that hit's attack is kept.
 * **Timing score**: every hit is measured against the nearest eighth note. 100 = within 10 ms, 0 = 70 ms or more off,
   with the average early/late bias; live while you record and play along, the last take's score stays on screen.
 
+![Settings](docs/screenshots/options.png) ![Mix](docs/screenshots/mix.png)
 ![Track mix](docs/screenshots/track.png) ![Buses](docs/screenshots/bus.png) ![Master](docs/screenshots/master.png)
 
 Tempo, signature and bar count lock once a piece has layers: **New** starts another one. Without numpy/scipy or
@@ -309,7 +333,7 @@ audio layers. **Save report** writes `soundjam-system-check.txt` into the Librar
 ## Presets: `~/.config/soundjam/kits.json`
 
 Three lists: `kits` (Drums), `keys` (Keys), `guitar` (Guitar). After editing, tap
-Settings → **Reload kits.json**.
+Settings → **Reload the presets**.
 
 ```jsonc
 {
@@ -336,8 +360,8 @@ Engine specifics:
 | `sfizz` | `.sfz` | `"sfizz": {"preload_size": 8192, "num_voices": 64}` |
 | `drumgizmo` | drumkit `.xml` | midimap auto-detected next to it (`"midimap"` to override); disk streaming on, `"drumgizmo": {"limit": "768M"}` caps RAM; multi-channel kits are summed to stereo (L/R pairs detected by name) |
 | `fluidsynth` | `.sf2` | `"fluidsynth": {"gain": 0.8, "polyphony": 64}`; drums need `force_channel: 10` |
-| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → *Save state*, or edit it in the plugin's own window: Settings → *Plugin window…*) |
-| `carla` + `"carla_state"` | same | initial plugin state written as `<id>/SoundJam_Sampler.carxs` before the first start: `{"juce_params": {"mode": 2}}` (JUCE plugins, parameters by id), `{"chunk_xml": ...}` (raw state XML) or `{"params": {"0": 2.0}}` (Carla parameter index). Written only when no saved state exists; Settings → Reset plugin state deletes it |
+| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → *Plugin settings* → Save, or change it in the plugin's own window: Settings → *Open the plugin window now*; leaving the window saves it) |
+| `carla` + `"carla_state"` | same | initial plugin state written as `<id>/SoundJam_Sampler.carxs` before the first start: `{"juce_params": {"mode": 2}}` (JUCE plugins, parameters by id), `{"chunk_xml": ...}` (raw state XML) or `{"params": {"0": 2.0}}` (Carla parameter index). Written only when no saved state exists; Settings → *Plugin settings* → Reset deletes it |
 | `carla-rack` | chain name or `.carxp` | a whole plugin chain; add `"audio_in": "guitar"` to feed it from the interface |
 | `custom` | – | `"command": ["drumkv1_jack", "~/kits/x.drumkv1"]` — any JACK program |
 
@@ -375,7 +399,7 @@ Key layout (MIDI note numbers; the plugin's docs call note 36 "C1"):
 | Bass | 24-42; transposed down an octave in the preset so it sits under your left hand |
 | Drums (Rhythm Box) | 36-42 kick, 43-48 snare, 49-54 hi-hat, 55-57 clave |
 
-If a preset ever comes up silent: Settings → *Plugin window…* lets you pick the mode in
+If a preset ever comes up silent: Settings → *Open the plugin window now* lets you pick the mode in
 the plugin's window, *Save plugin state* keeps it, *Reset plugin state* goes back to the generated one.
 Everything else (echo/reverb master FX, chord display, list view) works as with any other keys sound.
 
@@ -386,14 +410,14 @@ Library's `Plugins/` folder (`soundjam kits --tone3000` by hand). Inside it you 
 amp head → cabinet IR, each with its own EQ, plus a stereo split (the factory rigs *Dual Orange Merge*, *Stereo
 Crunch Verb* are such chains). Your own `.nam` captures and IR `.wav` files live in the Library's `Guitar/` folder;
 open them from the plugin window. The guitar preset *TONE3000 NAM Rig* runs it as an LV2 plugin fed from the guitar
-interface, with the master echo/reverb after it. First time: Settings → *Plugin window…*, build or pick a rig, *Save state*;
+interface, with the master echo/reverb after it. First time: Settings → *Open the plugin window now*, build or pick a rig, *Back* (the rig is saved);
 from then on it loads that rig headless. Its presets are JUCE value-tree blobs (`T3KH` header, `ChainSnapshot` →
 `ChainBlock` type nam/ir with the model embedded); once one saved plugin state exists on the NUC, presets per pedal
 or rig can be generated from the `.nam` files in `Guitar/`.
 
 **Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library) installs the same way
 (`soundjam kits --decentsampler`). The keys preset *Decent Sampler* needs its window once to open a library
-(*Plugin window…*, then *Save state*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
+(*Open the plugin window now*, then *Back*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
 converted to SFZ and play on sfizz.
 
 ### Chains (effects + guitar rigs)
@@ -454,7 +478,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | "Titan 50 USB audio not found - using …" | the Titan was off at boot; it is re-linked automatically when it appears |
 | no sound but everything green | volume slider / mute; `Out:` button points at the right device; `soundjam hw` |
 | crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
-| a plugin's window covers the screen | Settings → *Plugin window…* opens it for 2, 5 or 15 minutes, then SoundJam takes the screen back by itself (the touch panel has no way to close it). Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
+| a plugin's window covers the screen | that is the plugin window (Settings → *Open the plugin window now*, or *Presets open their plugin window*): **Back** at the bottom left returns, − / + switch presets. No bar visible: it closes by itself after the chosen 2 / 5 / 15 minutes. Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
 | want a shell | Ctrl+Alt+F2 (keyboard; logged in automatically, `sudo` asks no password - `setup.sh --keep-passwords` restores Ubuntu's prompts) or SSH (password); Ctrl+Alt+F1 returns to SoundJam; `soundjam logs` (the app's output is filed under its login session: `journalctl -t soundjam-kiosk`, not `-u`) |
 | `git pull` / `soundjam update` says "Could not resolve host" | no network: `soundjam net` shows addresses; cable in, or `soundjam wifi "Network name" "password"` (kept across reboots) |
@@ -465,6 +489,6 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | `\\soundjam\SoundJam` not found from Windows | try `\\soundjam.local\SoundJam` or the IP from Settings; user is `luke`, password `soundjam` (change: `sudo smbpasswd luke`) |
 | SFZ presets say "not installed" | the sfizz build failed during setup (log in `/var/cache/soundjam/sfizz-build.log`); a failed build is not retried automatically: `sudo ./setup.sh --skip-apt --rebuild-sfizz` |
 | Salamander / DRSKit / Crocell / Mellotron still "not downloaded" after the USB import | they are not in the Library, they come from the internet: Settings → System check → **Download kits** (or `soundjam kits --drums --drumgizmo --crocell --mellotron`); Crocell is 5.5 GB |
-| Loop page says "Audio layers off" | numpy/scipy or `pw-cat` missing: `soundjam update` (or `sudo apt install python3-numpy python3-scipy pipewire-bin`); until then loops are MIDI-only |
-| layers sound slightly late against the click | System check shows "alignment estimated": the loopback test failed at start; Settings → Restart Audio, open the Loop page again |
+| Loop / Record page says "Audio layers off" | numpy/scipy or `pw-cat` missing: `soundjam update` (or `sudo apt install python3-numpy python3-scipy pipewire-bin`); until then loops are MIDI-only |
+| layers sound slightly late against the click | System check shows "alignment estimated": the loopback test failed at start; Settings → Restart audio, open the Loop page again |
 | USB import sits at "Drums: 8603 files" | it is copying (6 GB takes minutes on USB 2); since build 89f3946 a progress line appears every few seconds |
