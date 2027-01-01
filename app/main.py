@@ -1933,14 +1933,11 @@ class SettingsPage(QWidget):
 
     def _touch(self) -> None:
         key = ListDialog.pick(self.win, "Touch screen",
-                              [("Calibrate (tap three targets)", "cal"), ("Reset the calibration to the default", "reset"),
-                               ("Replug the touch screen's USB (when touch went deaf)", "replug")])
+                              [("Calibrate (tap three targets)", "cal"), ("Reset the calibration to the default", "reset")])
         if key == "cal":
             self.win.start_calibration(first_run=False)
         elif key == "reset":
             self.win.reset_calibration()
-        elif key == "replug":
-            self.win.touch_replug()
 
 
 class BeatLamps(QWidget):
@@ -2141,6 +2138,13 @@ class MainWindow(QMainWindow):
         self._job_refresh.setSingleShot(True)
         self._job_refresh.setInterval(400)
         self._job_refresh.timeout.connect(self._job_tick)
+        self._touch_replugs = 0
+        self._touch_busy = False
+        self.touch_note = ""
+        self.touch_timer = QTimer(self)                 # the touch watchdog: a deaf panel is replugged by itself
+        self.touch_timer.setInterval(5000)
+        self.touch_timer.timeout.connect(self._touch_watchdog)
+        QTimer.singleShot(8000, self.touch_timer.start)  # after the first seconds: the seat needs a moment at start
         self.plugin_window = plugin_window.PluginWindow(self.engine, self)   # a plugin's own window, with a way back
         self.plugin_window.prev.connect(lambda: self.step_kit(-1))
         self.plugin_window.next.connect(lambda: self.step_kit(+1))
@@ -2931,21 +2935,43 @@ class MainWindow(QMainWindow):
         self.toast("Checking GitHub…")
         self.updates.check_now()
 
-    def touch_replug(self) -> None:
-        """A software replug of the touch controller's USB connection (root helper), for a panel that went deaf."""
-        argv = ["sudo", "-n", "/usr/local/bin/soundjam-touchreset"]
-        if config.DEMO or sys.platform.startswith("win"):
-            argv = [sys.executable, "-c", "print('(demo) touch screen replug')"]
-        self.toast("Replugging the touch screen… (two seconds, no taps meanwhile)", 3000)
+    # ---- touch watchdog --------------------------------------------------------
+    @staticmethod
+    def has_touch_screen() -> bool:
+        """Does the app have a touch screen (the compositor / X server handed one to Qt)?"""
+        try:
+            from PySide6.QtGui import QInputDevice
+            return any(d.type() == QInputDevice.DeviceType.TouchScreen for d in QInputDevice.devices())
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _touch_watchdog(self) -> None:
+        """Every five seconds: no touch screen known to the app -> a software replug of the panel's USB touch
+        controller (root helper), until one appears. Nothing to tap, nothing to know: it just comes back."""
+        if self.windowed or config.DEMO or not sys.platform.startswith("linux"):
+            return
+        if self.has_touch_screen():
+            if self._touch_replugs:
+                log.info("touch screen present again after %d replug(s)", self._touch_replugs)
+                self.touch_note = f"touch screen came back after {self._touch_replugs} USB replug(s)"
+                self._touch_replugs = 0
+            return
+        if self._touch_busy:
+            return
+        self._touch_busy = True
+        self._touch_replugs += 1
+        n = self._touch_replugs
 
         def work() -> None:
             try:
-                r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-                msg = "Touch screen replugged" if r.returncode == 0 else ("No USB touch screen found" if r.returncode == 4 else
-                                                                           "Replug failed: " + (r.stdout or r.stderr).strip()[-100:])
+                r = subprocess.run(["sudo", "-n", "/usr/local/bin/soundjam-touchreset"], capture_output=True, text=True, timeout=20)
+                out = (r.stdout or r.stderr).strip().splitlines()
+                log.warning("no touch screen for the app: USB replug %d -> %s", n, out[-1] if out else r.returncode)
+                self.touch_note = f"no touch screen seen: USB replug tried {n} time(s)"
             except (OSError, subprocess.SubprocessError) as exc:
-                msg = f"Replug failed: {exc}"
-            self.tracks_message.emit(msg)
+                log.warning("touch replug failed: %s", exc)
+            finally:
+                self._touch_busy = False
         threading.Thread(target=work, name="touch-replug", daemon=True).start()
 
     # ---- crash loop guard ----------------------------------------------------
