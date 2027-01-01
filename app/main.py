@@ -1906,6 +1906,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.looper_page)
         self.toast_lbl = QLabel("", self)
         self.toast_lbl.setObjectName("toast")
+        self.toast_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.toast_lbl.hide()
 
         self.mode = settings.get("mode", "drums") if settings.get("mode") in ALL_MODES else "drums"
@@ -2162,11 +2163,20 @@ class MainWindow(QMainWindow):
         self.mon_btn.clicked.connect((lambda: self.show_page("kits")) if name != "kits" else (lambda: self.show_page("monitor")))
 
     def toast(self, text: str, ms: int = 2500) -> None:
-        self.toast_lbl.setText(text)
-        self.toast_lbl.adjustSize()
-        self.toast_lbl.move((self.width() - self.toast_lbl.width()) // 2, D.px(50))
-        self.toast_lbl.show()
-        self.toast_lbl.raise_()
+        """Short message at the top of the screen. Long texts (the 'not installed' hints) wrap to the screen
+        width instead of running off both edges, and stay up long enough to be read."""
+        lbl = self.toast_lbl
+        max_w = self.width() - D.px(32)
+        lbl.setWordWrap(False)
+        lbl.setText(text)
+        lbl.adjustSize()
+        if lbl.width() > max_w:
+            lbl.setWordWrap(True)
+            lbl.resize(max_w, lbl.heightForWidth(max_w))
+            ms = max(ms, min(9000, 1000 + 45 * len(text)))
+        lbl.move((self.width() - lbl.width()) // 2, D.px(50))
+        lbl.show()
+        lbl.raise_()
         self._toast_timer.start(ms)
 
     # ---- modes / presets ---------------------------------------------------
@@ -2652,6 +2662,13 @@ def main() -> int:
                 win.grab().save(base + "-calibration.png")
                 win._wizard._finish(None)
             win.grab().save(base + ".png")
+            longest = max((k.get("missing_hint") or "" for k in win.kits), key=len, default="")
+            win.toast(longest or "not installed: soundjam kits --decentsampler  (Decent_Sampler-*-Linux-Static folder "
+                      "in the Library's Plugins folder, vendor/Plugins or ~/Downloads)", 60000)
+            QApplication.processEvents()
+            win.grab().save(base + "-toast.png")
+            print("toast geometry:", win.toast_lbl.geometry().getRect(), "window:", win.width(), win.height())
+            win.toast_lbl.hide()
             win.browser.set_view("list")
 
             def keys_then_plugin():
