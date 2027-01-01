@@ -416,4 +416,4 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | Update says it failed | no network, or a private GitHub repository without a deploy key: `cat /var/log/soundjam-update.log`; `git push nuc main` from the PC works offline from GitHub |
 | a folder dropped into the Library does nothing | wait a minute after the copy finished (half-copied folders are left alone); `soundjam library --list` shows its state; loose files are ignored, it must be a folder or zip |
 | `\\soundjam\SoundJam` not found from Windows | try `\\soundjam.local\SoundJam` or the IP from Settings; user is `luke`, password `soundjam` (change: `sudo smbpasswd luke`) |
-| SFZ presets say "not installed" | the sfizz build failed during setup: `sudo ./setup.sh --skip-apt` builds it again (log in `/var/cache/soundjam/`) |
+| SFZ presets say "not installed" | the sfizz build failed during setup (log in `/var/cache/soundjam/sfizz-build.log`); a failed build is not retried automatically: `sudo ./setup.sh --skip-apt --rebuild-sfizz` |

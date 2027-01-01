@@ -17,6 +17,7 @@
 #    --no-kernel-tune   leave GRUB alone (no threadirqs / USB autosuspend off / quiet boot)
 #    --no-splash        skip the Plymouth boot splash (SoundJam logo + loading bar)
 #    --skip-apt         do not run apt (re-run config steps only)
+#    --rebuild-sfizz    build sfizz again even though the last attempt with this compiler failed
 #    --smb-password PW  password of the network share \\<host>\SoundJam (default "soundjam"; env SOUNDJAM_SMB_PASSWORD)
 #    --no-share         do not install Samba (no \\<host>\SoundJam folder on the network)
 #    --library DIR      where the SoundJam Library lives (default ~/soundjam-library of the SoundJam user)
@@ -32,6 +33,7 @@ DOWNLOAD_KITS=0
 VIDEO_MODE=""
 KERNEL_TUNE=1
 SKIP_APT=0
+REBUILD_SFIZZ=0
 SPLASH=1
 SMB_PASSWORD="${SOUNDJAM_SMB_PASSWORD:-soundjam}"
 WITH_SHARE=1
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
         --no-kernel-tune) KERNEL_TUNE=0; shift ;;
         --no-splash) SPLASH=0; shift ;;
         --skip-apt) SKIP_APT=1; shift ;;
+        --rebuild-sfizz) REBUILD_SFIZZ=1; shift ;;
         --smb-password) SMB_PASSWORD="$2"; shift 2 ;;
         --no-share) WITH_SHARE=0; shift ;;
         --library) LIBRARY_DIR_OPT="$2"; shift 2 ;;
@@ -169,12 +172,19 @@ fi
 
 # ----------------------------------------------------------------------------- sfizz (built from source)
 install_sfizz() {
-    local stamp=/usr/local/share/soundjam/sfizz.version cache=/var/cache/soundjam src build jobs mem_kb
+    local stamp=/usr/local/share/soundjam/sfizz.version cache=/var/cache/soundjam src build jobs mem_kb attempt
     if command -v sfizz_jack >/dev/null 2>&1 && [ "$(cat "$stamp" 2>/dev/null)" = "$SFIZZ_VERSION" ]; then
         log "sfizz_jack $SFIZZ_VERSION already installed"; return 0
     fi
-    log "building sfizz $SFIZZ_VERSION (SFZ sampler; not in the Debian/Ubuntu archives; 3-10 minutes)"
     mkdir -p "$cache"
+    # a build that failed with this very compiler will fail again: do not spend 10 minutes on it at every update
+    attempt="$SFIZZ_VERSION-gcc$(gcc -dumpfullversion 2>/dev/null || echo none)"
+    if [ "$REBUILD_SFIZZ" -eq 0 ] && [ "$(cat "$cache/sfizz-failed" 2>/dev/null)" = "$attempt" ]; then
+        warn "sfizz $SFIZZ_VERSION failed to build with this compiler last time - skipped (SFZ presets stay 'not installed')."
+        warn "log: $cache/sfizz-build.log   retry: sudo ./setup.sh --skip-apt --rebuild-sfizz"
+        return 1
+    fi
+    log "building sfizz $SFIZZ_VERSION (SFZ sampler; not in the Debian/Ubuntu archives; 3-10 minutes)"
     local tgz="$cache/sfizz-$SFIZZ_VERSION.tar.gz"
     [ -s "$tgz" ] || curl -L --fail --retry 3 -o "$tgz" \
         "https://github.com/sfztools/sfizz/releases/download/$SFIZZ_VERSION/sfizz-$SFIZZ_VERSION.tar.gz" \
@@ -191,10 +201,12 @@ install_sfizz() {
         && cmake --build . --target sfizz_jack -j "$jobs" >"$cache/sfizz-build.log" 2>&1); then
         install -m 755 "$build/clients/sfizz_jack" /usr/local/bin/sfizz_jack
         mkdir -p /usr/local/share/soundjam && echo "$SFIZZ_VERSION" > "$stamp"
-        rm -rf "$src"
+        rm -rf "$src" "$cache/sfizz-failed"
         log "sfizz_jack $SFIZZ_VERSION installed"
     else
-        warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log"
+        echo "$attempt" > "$cache/sfizz-failed"
+        warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log (last lines:)"
+        tail -n 6 "$cache/sfizz-build.log" 2>/dev/null | cut -c1-160 | sed 's/^/    /' >&2
         return 1
     fi
 }
