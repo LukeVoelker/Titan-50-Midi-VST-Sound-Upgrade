@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs as root via soundjam-kiosk-failed.service (OnFailure= of soundjam-kiosk.service) after the
+# kiosk hit its start limit: the compositor + app crashed 6 times in a row. Writes the last log
+# lines to /run/soundjam/issue and starts getty@tty1, whose drop-in (setup.sh) prints that file
+# above the login prompt. `soundjam start` / `soundjam update` reset the limit and bring the UI back.
+set -u
+mkdir -p /run/soundjam
+REPORT=/run/soundjam/issue
+USER_NAME="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null)"
+RESTARTS="$(systemctl show -p NRestarts --value soundjam-kiosk.service 2>/dev/null)"
+LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
+      | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|soundjam-kiosk: starting|^$' \
+      | tail -n 18)"
+{
+    printf '\n  SoundJam could not start: the app crashed %s times in a row. Last log lines:\n\n' "${RESTARTS:-several}"
+    # agetty treats backslash as an escape in the issue file: double them; keep lines inside 800x480 (100 cols)
+    printf '%s\n' "$LOG" | cut -c1-96 | sed 's/\\/\\\\/g; s/^/  /'
+    printf '\n  Log in below (the user and password from the install), then:\n'
+    printf '     soundjam errors   - the full crash log        soundjam update  - fetch and install a fix\n'
+    printf '     soundjam start    - try the UI again           from the PC: ssh %s@%s.local\n\n' "${USER_NAME:-luke}" "$(hostname)"
+} > "$REPORT"
+logger -t soundjam-kiosk "UI crashed ${RESTARTS:-?} times in a row - crash report on tty1 (/run/soundjam/issue)"
+systemctl start getty@tty1.service

@@ -387,6 +387,18 @@ sed "s/@SOUNDJAM_USER@/$SOUNDJAM_USER/g; s/@SESSION_TYPE@/$SESSION_TYPE/g" \
 if [ "$BACKEND" = "openbox" ] && [ -d /etc/X11 ]; then
     printf 'allowed_users=anybody\nneeds_root_rights=yes\n' > /etc/X11/Xwrapper.config
 fi
+# crash handling: after 6 crashes in a row the kiosk gives up and soundjam-kiosk-failed puts the log plus a
+# login prompt on tty1 (getty@tty1 prints /run/soundjam/issue instead of /etc/issue)
+install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
+install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
+mkdir -p /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@tty1.service.d/soundjam.conf <<'EOT'
+# SoundJam: getty@tty1 is disabled at boot (the kiosk owns tty1) and only started by soundjam-kiosk-failed;
+# it then shows the crash report written to /run/soundjam/issue above the login prompt.
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -- \\u' --issue-file /run/soundjam/issue - $TERM
+EOT
 systemctl daemon-reload
 systemctl set-default graphical.target >/dev/null 2>&1 || true
 systemctl enable soundjam-kiosk.service >/dev/null

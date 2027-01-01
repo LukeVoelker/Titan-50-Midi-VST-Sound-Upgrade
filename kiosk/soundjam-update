@@ -66,7 +66,7 @@ fi
 echo "$after" > "$DEPLOYED_FILE"
 if [ $RESTART -eq 1 ]; then
     echo "-- restarting SoundJam"
-    ( sleep 2; systemctl restart soundjam-kiosk.service ) >/dev/null 2>&1 &
+    ( sleep 2; systemctl reset-failed soundjam-kiosk.service; systemctl restart soundjam-kiosk.service ) >/dev/null 2>&1 &
     disown
 fi
 echo "== done $(date '+%T')"

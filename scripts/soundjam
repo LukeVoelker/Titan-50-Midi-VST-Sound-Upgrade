@@ -40,9 +40,9 @@ case "${1:-status}" in
             journalctl -u soundjam-kiosk.service -b --no-pager -o cat \
               | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit' \
               | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated' | tail -n 40 ;;
-    restart) sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting" ;;
+    restart) sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting" ;;
     stop)   sudo systemctl stop soundjam-kiosk.service ;;
-    start)  sudo systemctl start soundjam-kiosk.service ;;
+    start)  sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl start soundjam-kiosk.service ;;
     hw)     as_kuser bash "$APP_DIR/scripts/hw-check.sh" ;;
     chains) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/make-chains.py" --out "$KHOME/.config/soundjam/chains" "${@:2}" ;;

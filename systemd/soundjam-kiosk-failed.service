@@ -1,0 +1,9 @@
+# Started by soundjam-kiosk.service (OnFailure=) when the UI crashed too many times in a row.
+# Writes a crash report and puts a login prompt on tty1 that shows it, so the screen explains
+# itself instead of blinking a cursor forever. Installed by setup.sh; never enabled directly.
+[Unit]
+Description=SoundJam: the UI kept crashing - show the log and a login on tty1
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/soundjam-kiosk-failed
