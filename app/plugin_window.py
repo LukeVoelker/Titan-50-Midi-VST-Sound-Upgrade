@@ -99,7 +99,8 @@ class PluginWindow(QObject):
         proc.setProcessEnvironment(env)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         proc.readyReadStandardOutput.connect(self._on_stdout)
-        proc.readyReadStandardError.connect(lambda: log.debug("plugin bar: %s", bytes(proc.readAllStandardError()).decode("utf-8", "replace").strip()))
+        self._bar_err: list[str] = []
+        proc.readyReadStandardError.connect(lambda: self._bar_err.append(bytes(proc.readAllStandardError()).decode("utf-8", "replace").strip()))
         proc.finished.connect(self._on_finished)
         self._buf, self._ready = "", False
         proc.start(sys.executable, [str(HELPER), title])
@@ -116,7 +117,8 @@ class PluginWindow(QObject):
                 continue
             self._on_stdout()
         if not self._ready:
-            log.warning("plugin bar not ready (exit %s) - falling back to the return timer", proc.exitCode())
+            log.warning("plugin bar not ready (exit %s) - falling back to the return timer: %s", proc.exitCode(),
+                        " | ".join(x for x in self._bar_err if x)[-400:] or "no output")
             self._stop_bar()
 
     def _send(self, msg: dict) -> None:

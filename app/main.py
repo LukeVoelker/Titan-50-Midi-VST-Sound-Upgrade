@@ -2991,16 +2991,10 @@ class MainWindow(QMainWindow):
         self.select_kit(nxt, user_tap=False, show_ui=True)
 
     def raise_window(self) -> None:
-        """Put the kiosk window on top again. The kiosk compositor shows the most recently mapped window and has no
-        window switching, so a hide/show (a new surface) is the one thing that always works; plain raise for X11."""
-        if self._windowed:
-            self.raise_()
-            self.activateWindow()
-            return
-        state = self.windowState()
-        self.hide()
-        self.setWindowState(state)
-        self.show()
+        """Ask to be on top again after a plugin window went away. Under the kiosk compositor the plugin window's
+        disappearance already brings this window back (it shows the most recently mapped surface that is left), so
+        only a polite raise is done here: re-creating the surface (hide + show) is the kind of operation that has
+        crashed Cage 0.2.1 before, which takes the whole screen down with it."""
         self.raise_()
         self.activateWindow()
 
