@@ -158,6 +158,25 @@ class PluginWindowFlow(unittest.TestCase):
         win.plugin_window.close("test")
         self.assertFalse(win.plugin_window.bar_up)
 
+    def test_speaker_icon_mutes_and_slider_geometry(self):
+        win = self.win
+        win._muted = False
+        win.vol_icon.on_tap()
+        self.assertTrue(win._muted)
+        self.assertEqual(win.vol_lbl.text(), "MUTE")
+        win.vol_icon.on_tap()
+        self.assertFalse(win._muted)
+        sl = win.slider
+        sl.resize(200, 40)
+        sl.setValue(sl.maximum())
+        handle, groove = sl._rects()
+        self.assertEqual(handle.right(), groove.right(), "at the maximum the knob ends where the track ends")
+        sl.setValue(sl.minimum())
+        handle, groove = sl._rects()
+        self.assertEqual(handle.left(), groove.left())
+        self.assertEqual(sl._value_at(sl.width() - 1), sl.maximum())
+        self.assertEqual(sl._value_at(0), sl.minimum())
+
     def test_raise_window_never_recreates_the_surface(self):
         """Re-creating the kiosk window (hide + show) has crashed the compositor: raise_window must only raise."""
         win = self.win

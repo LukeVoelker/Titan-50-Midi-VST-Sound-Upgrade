@@ -236,22 +236,66 @@ class TouchSlider(QSlider):
     works. (A plain QSlider treats a press beside the handle as page-step with auto-repeat, so a finger held on the
     track makes the value run away.)"""
 
+    HANDLE = 28          # handle diameter (design px)
+    TRACK = 12           # track height (design px)
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._tap = False
+        self.setMinimumHeight(D.px(self.HANDLE) + 2)
+
+    # The slider is drawn here, not by the style sheet: the handle's centre runs from half a handle in from the
+    # left to half a handle in from the right, the filled part ends under the handle's centre, so the knob sits
+    # on the end of the track at the maximum and no colour ever shows past it.
+    def _geometry(self):
+        hw = D.px(self.HANDLE)
+        left = hw / 2
+        right = max(left + 1, self.width() - hw / 2)
+        return hw, left, right
+
+    def _handle_x(self) -> float:
+        hw, left, right = self._geometry()
+        span = max(1, self.maximum() - self.minimum())
+        f = (self.sliderPosition() - self.minimum()) / span
+        if self.invertedAppearance():
+            f = 1 - f
+        return left + f * (right - left)
 
     def _rects(self):
-        opt = QStyleOptionSlider()
-        self.initStyleOption(opt)
-        st = self.style()
-        return (st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self),
-                st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderGroove, self))
+        hw, left, right = self._geometry()
+        cx = self._handle_x()
+        handle = QRectF(cx - hw / 2, (self.height() - hw) / 2, hw, hw).toRect()
+        groove = QRectF(0, (self.height() - D.px(self.TRACK)) / 2, self.width(), D.px(self.TRACK)).toRect()
+        return handle, groove
 
     def _value_at(self, x: float) -> int:
-        handle, groove = self._rects()
-        span = max(1, groove.width() - handle.width())
-        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(),
-                                              int(x) - groove.x() - handle.width() // 2, span)
+        hw, left, right = self._geometry()
+        f = max(0.0, min(1.0, (float(x) - left) / (right - left)))
+        if self.invertedAppearance():
+            f = 1 - f
+        return int(round(self.minimum() + f * (self.maximum() - self.minimum())))
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        hw, left, right = self._geometry()
+        th = D.px(self.TRACK)
+        ty = (self.height() - th) / 2
+        radius = th / 2
+        p.setPen(QPen(QColor(BORDER), 1))
+        p.setBrush(QColor("#1e1e1e"))
+        p.drawRoundedRect(QRectF(0.5, ty + 0.5, self.width() - 1, th - 1), radius, radius)
+        cx = self._handle_x()
+        fill_w = cx if not self.invertedAppearance() else self.width() - cx
+        if fill_w > radius:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(ACCENT) if self.isEnabled() else QColor("#3a3a3a"))
+            x0 = 1 if not self.invertedAppearance() else cx
+            p.drawRoundedRect(QRectF(x0, ty + 1, fill_w - 1, th - 2), radius - 1, radius - 1)
+        p.setPen(QPen(QColor(ACCENT_LIGHT if self.isSliderDown() else "#3a3a3a"), 2))
+        p.setBrush(QColor(ACCENT) if self.isSliderDown() else QColor(TEXT if self.isEnabled() else DIM))
+        p.drawEllipse(QRectF(cx - hw / 2 + 1, (self.height() - hw) / 2 + 1, hw - 2, hw - 2))
+        p.end()
 
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton and not self._rects()[0].contains(ev.position().toPoint()):
@@ -279,12 +323,16 @@ class TouchSlider(QSlider):
 
 
 class SpeakerIcon(QWidget):
-    """The volume label: a speaker whose sound waves follow the level (none when muted)."""
+    """The volume label and the mute switch: a speaker whose sound waves follow the level; crossed out when the
+    output is muted; a tap mutes and unmutes (set `on_tap`)."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._level = 70
-        self.setFixedSize(D.px(34), D.px(54))
+        self._muted = False
+        self.on_tap = None
+        self.setFixedSize(D.px(46), D.px(54))
+        self.setToolTip("tap to mute / unmute")
 
     def set_level(self, level: int) -> None:
         level = max(0, min(100, int(level)))
@@ -292,13 +340,24 @@ class SpeakerIcon(QWidget):
             self._level = level
             self.update()
 
+    def set_muted(self, muted: bool) -> None:
+        if bool(muted) != self._muted:
+            self._muted = bool(muted)
+            self.update()
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if self.on_tap is not None:
+            self.on_tap()
+        ev.accept()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
         s = min(w, h * 0.6)
         cx, cy = w * 0.42, h / 2
-        ink = QColor(DIM if self._level == 0 else TEXT)
+        muted = self._muted or self._level == 0
+        ink = QColor(DIM if muted else TEXT)
         p.setPen(QPen(ink, 1.6))
         p.setBrush(QColor(ink))
         p.drawRect(QRectF(cx - s * 0.42, cy - s * 0.16, s * 0.2, s * 0.32))
@@ -306,11 +365,11 @@ class SpeakerIcon(QWidget):
                           QPointF(cx + s * 0.02, cy + s * 0.4), QPointF(cx - s * 0.22, cy + s * 0.16)])
         p.drawPolygon(cone)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        waves = 0 if self._level == 0 else (1 if self._level < 34 else (2 if self._level < 67 else 3))
+        waves = 0 if muted else (1 if self._level < 34 else (2 if self._level < 67 else 3))
         for k, radius in enumerate((0.2, 0.36, 0.52)):
             p.setPen(QPen(QColor(ACCENT) if k < waves else QColor("#333333"), 1.8))
             p.drawArc(QRectF(cx + s * 0.02 - radius * s, cy - radius * s, 2 * radius * s, 2 * radius * s), -40 * 16, 80 * 16)
-        if self._level == 0:
+        if muted:
             p.setPen(QPen(QColor(DANGER), 2))
             p.drawLine(QPointF(cx + s * 0.1, cy - s * 0.2), QPointF(cx + s * 0.5, cy + s * 0.2))
             p.drawLine(QPointF(cx + s * 0.5, cy - s * 0.2), QPointF(cx + s * 0.1, cy + s * 0.2))
@@ -2239,6 +2298,8 @@ class MainWindow(QMainWindow):
         for b in (self.vol_down, self.vol_up):
             b.setMinimumHeight(D.px(54))
         self.vol_icon = SpeakerIcon()
+        self.vol_icon.on_tap = self.toggle_mute
+        self._muted = False
         h.addWidget(self.vol_icon)
         h.addWidget(self.vol_down)
         h.addWidget(self.slider)
@@ -2756,14 +2817,33 @@ class MainWindow(QMainWindow):
         self.slider.blockSignals(True)
         self.slider.setValue(int(round(vol * 100)))
         self.slider.blockSignals(False)
+        self._muted = bool(muted)
         self.vol_lbl.setText("MUTE" if muted else f"{int(round(vol * 100))}%")
-        self.vol_icon.set_level(0 if muted else self.slider.value())
+        self.vol_icon.set_muted(bool(muted))
+        self.vol_icon.set_level(self.slider.value())
+
+    def toggle_mute(self) -> None:
+        """The speaker icon: mute / unmute the output (the volume stays where it is)."""
+        self._muted = not self._muted
+        self.vol_icon.set_muted(self._muted)
+        self.vol_lbl.setText("MUTE" if self._muted else f"{self.slider.value()}%")
+        muted = self._muted
+
+        def work() -> None:
+            try:
+                pw.set_mute(muted)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("mute failed: %s", exc)
+        threading.Thread(target=work, name="mute", daemon=True).start()
+        self.toast("Muted" if muted else "Sound on", 1500)
 
     def _slider_changed(self, value: int) -> None:
         self.vol_lbl.setText(f"{value}%")
         self.vol_icon.set_level(self.slider.value())
         if not self._slider_busy:
             pw.set_volume(value / 100.0)
+        if self._muted and value > 0:                  # moving the slider while muted means "I want to hear it"
+            self.toggle_mute()
 
     def _slider_released(self) -> None:
         self._slider_busy = False
