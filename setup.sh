@@ -394,7 +394,9 @@ fi
 
 if [ "$KERNEL_TUNE" -eq 1 ] && [ -f /etc/default/grub ]; then
     log "kernel command line (threadirqs, USB autosuspend off, quiet boot)"
-    PARAMS="threadirqs usbcore.autosuspend=-1 quiet loglevel=3 vt.global_cursor_default=0 mitigations=off"
+    # max_cstate=1: the cores never fall into deep sleep, so the first sample after silence is not late (the
+    # classic real-time audio tweak; a few watts and degrees more on a plugged-in appliance)
+    PARAMS="threadirqs usbcore.autosuspend=-1 quiet loglevel=3 vt.global_cursor_default=0 mitigations=off intel_idle.max_cstate=1 processor.max_cstate=1"
     [ "$SPLASH" -eq 1 ] && PARAMS="$PARAMS splash"
     [ -n "$VIDEO_MODE" ] && PARAMS="$PARAMS video=HDMI-A-1:$VIDEO_MODE"
     CUR="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed -E 's/^[^=]*="?//; s/"$//' || true)"

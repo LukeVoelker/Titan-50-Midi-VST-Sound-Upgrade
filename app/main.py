@@ -1706,7 +1706,6 @@ class SettingsPage(QWidget):
         self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
         self.r_kits = add(right, SettingRow("Download kits and plugins", lambda: win.download_kits()))
         self.r_touch = add(right, SettingRow("Touch screen", self._touch))
-        self.r_demos = add(right, SettingRow("Demos and loops", lambda: win.show_page("demos")))
         self.r_monitor = add(right, SettingRow("MIDI monitor", lambda: win.show_page("monitor"), value="what the pads send"))
         self.r_reload = add(right, SettingRow("Reload the presets", win.reload_kits, value="kits.json and the Library"))
         self.r_stats = add(right, SettingRow("Memory and CPU", None))
@@ -3134,6 +3133,16 @@ def main() -> int:
     else:
         win.showFullScreen()
     win.apply_cursor()
+
+    def end_presplash() -> None:
+        """The launcher's splash picture (presplash.py) has done its job once our window is on screen."""
+        raw = os.environ.get("SOUNDJAM_PRESPLASH_PID", "")
+        if raw.isdigit() and hasattr(signal, "SIGTERM"):
+            try:
+                os.kill(int(raw), signal.SIGTERM)
+            except OSError:
+                pass
+    QTimer.singleShot(400, end_presplash)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     if hasattr(signal, "SIGTERM"):
         # close the window properly (engines, looper, tracks engine stopped) instead of a bare quit

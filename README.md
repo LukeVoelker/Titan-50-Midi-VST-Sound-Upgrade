@@ -244,7 +244,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
   and reloads the preset); on the right software update, **System check**, Library (rescan, network path), **Import
   from a USB stick**, **Download free kits and plugins** (everything a preset still misses: Salamander, DRSKit,
   Crocell, the Mellotron tapes, the pianos, plus TONE3000 / Decent Sampler / Omni-84 from the Library's Plugins
-  folder; the row says what is missing and how big it is), touch calibration, demos, **MIDI monitor**, reload the
+  folder; the row says what is missing and how big it is), touch calibration, **MIDI monitor**, reload the
   presets, memory and CPU, the version and IP address.
 * Long jobs (download, USB import, update) run in the background: the dialog shows the log, a progress bar with
   speed and time left, **Stop**, and **Close** leaves the job running while you play. The Settings row keeps showing
@@ -375,7 +375,8 @@ reach the menu blind), Plymouth keeps it up with a loading bar while Ubuntu star
 takes over. Ubuntu's default would have shown the firmware logo again with an "ubuntu" word mark (its *bgrt*
 theme); setup.sh registers the SoundJam theme above it and rebuilds the initramfs, which is where the early
 splash comes from. The splash stays up until the compositor starts (the kiosk service quits Plymouth itself, like a
-display manager would), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
+display manager would); the compositor then shows a tiny splash program within a second while the app itself
+loads (`app/presplash.py`, ended by the app once its window is up), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
 with *Hide the mouse pointer* on, the kiosk uses a cursor theme whose every cursor is a transparent pixel, so
 nothing is drawn before the UI is up or over a plugin window either. All of that is installed by setup.sh unless
 it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
@@ -505,6 +506,11 @@ To design your own rig: on any Linux desktop run `carla-rack`, add/tweak plugins
 loads it at boot with all parameters.
 
 ## Latency
+
+The CPU runs at its top clock all the time: governor *performance*, the Intel driver pinned at 100 % with turbo
+allowed and the performance preference set, and the cores kept out of deep sleep (`max_cstate=1` on the kernel
+command line, unless setup.sh ran with `--no-kernel-tune`). That is the nearest thing to an overclock a NUC has:
+its CPU multiplier is locked, there is nothing to raise beyond turbo. It costs a few watts and a few degrees.
 
 Default 128 samples @ 48 kHz (2.7 ms per period); 64 (1.3 ms) is selectable in Settings
 and restarts the engine. SoundJam pins the PipeWire quantum (`clock.force-quantum`), sets

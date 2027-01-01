@@ -7,7 +7,9 @@ After=multi-user.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$g" ] && echo performance > "$g" || true; done; for p in /sys/devices/system/cpu/cpu*/power/energy_perf_bias; do [ -w "$p" ] && echo 0 > "$p" || true; done'
+# governor performance; the Intel driver pinned at its top frequency (min = max, turbo allowed) and told to prefer
+# performance over power: the nearest thing to an overclock a NUC offers, and no ramp-up when a hit arrives.
+ExecStart=/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$g" ] && echo performance > "$g" || true; done; for p in /sys/devices/system/cpu/cpu*/power/energy_perf_bias; do [ -w "$p" ] && echo 0 > "$p" || true; done; for e in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do [ -w "$e" ] && echo performance > "$e" || true; done; [ -w /sys/devices/system/cpu/intel_pstate/no_turbo ] && echo 0 > /sys/devices/system/cpu/intel_pstate/no_turbo || true; [ -w /sys/devices/system/cpu/intel_pstate/min_perf_pct ] && echo 100 > /sys/devices/system/cpu/intel_pstate/min_perf_pct || true; [ -w /sys/devices/system/cpu/intel_pstate/max_perf_pct ] && echo 100 > /sys/devices/system/cpu/intel_pstate/max_perf_pct || true'
 
 [Install]
 WantedBy=multi-user.target
