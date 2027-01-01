@@ -6,11 +6,12 @@
 # Installed by setup.sh with @SOUNDJAM_USER@ / @SESSION_TYPE@ substituted.
 [Unit]
 Description=SoundJam kiosk (compositor + touch UI on tty1)
-# The compositor starts after Plymouth has quit and released the display (the earlier attempt to keep the
-# splash up until the compositor took over left the display busy at the compositor's start; touch was lost).
-After=systemd-user-sessions.service plymouth-quit-wait.service systemd-logind.service
+# Like a display manager: the boot splash (Plymouth) stays on screen until the kiosk launcher is about to start
+# the compositor; the launcher quits it with its last frame retained and waits for it to release the display
+# before the compositor opens it (an earlier version did not wait, and the compositor found the display busy).
+After=systemd-user-sessions.service plymouth-start.service plymouth-quit.service systemd-logind.service
 Wants=systemd-user-sessions.service
-Conflicts=getty@tty1.service
+Conflicts=getty@tty1.service plymouth-quit.service plymouth-quit-wait.service
 After=getty@tty1.service
 # 6 crashes within 10 minutes: stop looping (the restart loop pulls the screen back to tty1 every few
 # seconds, which makes a text login impossible) and let soundjam-kiosk-failed show the log + a login.

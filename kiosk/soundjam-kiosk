@@ -46,6 +46,19 @@ if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
     log "startup sound playing (pid $SOUNDJAM_JINGLE_PID)"
 fi
 
+# Hand the screen over from the boot splash to the compositor at the last moment: quit Plymouth keeping its
+# last frame on the display, then wait until the daemon is really gone (it releases the display on exit), so the
+# compositor never finds the display busy. plymouth needs root: sudoers (setup.sh) allows exactly this command.
+handover_splash() {
+    if pgrep -x plymouthd >/dev/null 2>&1; then
+        sudo -n /usr/bin/plymouth quit --retain-splash >/dev/null 2>&1 || plymouth quit --retain-splash >/dev/null 2>&1 || true
+        for _ in $(seq 1 30); do
+            pgrep -x plymouthd >/dev/null 2>&1 || break
+            sleep 0.1
+        done
+        log "boot splash handed over"
+    fi
+}
 run_cage() {
     export XDG_SESSION_TYPE=wayland
     export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet
@@ -53,6 +66,7 @@ run_cage() {
     export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
     [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
     log "starting cage"
+    handover_splash
     # -d: no client side decorations, -s: allow VT switching (Ctrl+Alt+F2 for maintenance)
     exec cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
 }
@@ -69,6 +83,7 @@ case "$BACKEND" in
         export XDG_SESSION_TYPE=x11
         export QT_QPA_PLATFORM=xcb
         log "starting X11/openbox"
+        handover_splash
         exec startx "$APP_DIR/kiosk/xinitrc" -- vt1 -nocursor -keeptty -quiet
         ;;
     none)

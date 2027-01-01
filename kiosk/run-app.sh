@@ -16,14 +16,13 @@ if [ -z "$PY" ]; then
     echo "run-app.sh: fix: sudo apt install python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil" >&2
 fi
 cd "$APP_DIR/app" || exit 1
-# PRESPLASH=1 in /etc/soundjam/kiosk.conf: the splash picture first (a tiny program, up within a second), then
-# the app, which ends it once its own window shows. Off by default: a second window that comes and goes before
-# the app is one more thing for the compositor to get wrong (touch went missing once after it was introduced).
+# The splash picture first (a tiny program, up within a second of the compositor), then the app, which ends it
+# once its own window shows. PRESPLASH=0 in /etc/soundjam/kiosk.conf turns it off.
 [ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
 case " $* " in
     *" --windowed "*|*" --screenshot "*) ;;
     *)
-        if [ "${PRESPLASH:-0}" = "1" ] && [ -f presplash.py ]; then
+        if [ "${PRESPLASH:-1}" = "1" ] && [ -f presplash.py ]; then
             "$PY" presplash.py >/dev/null 2>&1 &
             export SOUNDJAM_PRESPLASH_PID=$!
         fi ;;

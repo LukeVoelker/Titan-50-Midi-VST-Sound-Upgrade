@@ -382,9 +382,11 @@ instead of its boot menu (a theme with the picture and no menu text; Esc or Shif
 reach the menu blind), Plymouth keeps it up with a loading bar while Ubuntu starts, and the app's own splash
 takes over. Ubuntu's default would have shown the firmware logo again with an "ubuntu" word mark (its *bgrt*
 theme); setup.sh registers the SoundJam theme above it and rebuilds the initramfs, which is where the early
-splash comes from. Plymouth quits before the compositor starts (keeping it up until then left the display busy at the
-compositor's start); `PRESPLASH=1` in `/etc/soundjam/kiosk.conf` puts a tiny splash program on screen within a
-second while the app loads (`app/presplash.py`, off by default until it has proven harmless), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
+splash comes from. The splash stays up until the kiosk launcher is about to start the compositor; the launcher quits
+Plymouth with its last frame kept on the display and waits for it to let go before the compositor opens the
+display. The compositor then shows a tiny splash program within a second while the app itself loads
+(`app/presplash.py`, ended by the app once its window is up; `PRESPLASH=0` in `/etc/soundjam/kiosk.conf` turns it
+off), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
 with *Hide the mouse pointer* on, the kiosk uses a cursor theme whose every cursor is a transparent pixel, so
 nothing is drawn before the UI is up or over a plugin window either. All of that is installed by setup.sh unless
 it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
