@@ -518,7 +518,19 @@ def list_songs(settings: dict | None = None) -> list[Song]:
 
 
 def delete_song(song: Song) -> None:
-    shutil.rmtree(song.folder, ignore_errors=True)
+    """Remove the piece's folder. Read-only files and a lingering Export folder do not stop it."""
+    def on_error(func, path, _exc):
+        try:
+            os.chmod(path, 0o700)
+            func(path)
+        except OSError:
+            pass
+    try:
+        shutil.rmtree(song.folder, onexc=on_error)          # Python 3.12+
+    except TypeError:
+        shutil.rmtree(song.folder, onerror=lambda f, p, e: on_error(f, p, e))
+    except OSError as exc:
+        log.warning("delete %s: %s", song.folder, exc)
 
 
 def song_size_bytes(song: Song) -> int:

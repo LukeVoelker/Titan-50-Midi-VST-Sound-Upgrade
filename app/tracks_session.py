@@ -479,15 +479,35 @@ class TracksSession:
         song.save()
         self.on_change()
 
-    def delete_song(self, song: tr.Song) -> None:
+    def delete_song(self, song: tr.Song) -> bool:
+        """Delete a piece. When it is the open one, the engine drops its layers and no piece is open until a page
+        needs one (it used to make a fresh 'Demo N' at once, which looked exactly like the one just deleted).
+        Returns False when the folder is still there (then the message says so instead of pretending)."""
         current = self.song is not None and song.folder == self.song.folder
         if current:
             self.looper.stop()
+            with self.lock:
+                if self.client is not None:
+                    for tid in list(self._loaded):
+                        self.client.unload(tid)
+                    self.client.set_loop(0)
+                self._loaded.clear()
+                self.song = None
+                self.looper.free = False
+                self.looper.song_end = 0.0
+                self.looper.play_from = 0.0
+            self.looper.clear()
+            st = self.settings.setdefault("tracks", {})
+            for key in ("current", "current_" + song.mode):
+                if st.get(key) == song.id:
+                    st.pop(key, None)
+            self._save_settings()
         tr.delete_song(song)
-        if current:
-            self._loaded.clear()
-            self._apply_song(self._fresh_song(song.mode))
+        gone = not song.folder.exists()
+        if not gone:
+            log.warning("could not delete %s (still there)", song.folder)
         self.on_change()
+        return gone
 
     def set_trim(self, start_s: float | None = None, end_s: float | None = None) -> None:
         with self.lock:

@@ -324,8 +324,15 @@ class TouchSlider(QSlider):
         p.drawEllipse(QRectF(cx - hw / 2 + 1, (self.height() - hw) / 2 + 1, hw - 2, hw - 2))
         p.end()
 
+    GRAB = 18            # extra reach around the knob (design px): fingers are wider than a pointer
+
+    def _grab_rect(self):
+        handle, _groove = self._rects()
+        g = D.px(self.GRAB)
+        return handle.adjusted(-g, -self.height(), g, self.height())    # whole height, knob plus a margin
+
     def mousePressEvent(self, ev) -> None:  # noqa: N802
-        if ev.button() == Qt.MouseButton.LeftButton and not self._rects()[0].contains(ev.position().toPoint()):
+        if ev.button() == Qt.MouseButton.LeftButton and not self._grab_rect().contains(ev.position().toPoint()):
             self._tap = True
             self.setSliderDown(True)
             self.setSliderPosition(self._value_at(ev.position().x()))
@@ -2326,6 +2333,7 @@ class MainWindow(QMainWindow):
         self.slider = TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
         self.slider.setFixedWidth(D.px(116))
+        self.slider.setFixedHeight(D.px(58))             # the whole bar height answers to a finger
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.slider.sliderPressed.connect(lambda: setattr(self, "_slider_busy", True))
         self.slider.sliderReleased.connect(self._slider_released)
@@ -2639,7 +2647,15 @@ class MainWindow(QMainWindow):
         config.save_settings(self.settings)
 
     def select_kit(self, kit: dict, user_tap: bool = True, show_ui: bool | None = None) -> None:
-        """Load a preset. show_ui: open its own window too (None = the 'Open plugin windows' setting)."""
+        """Load a preset. show_ui: open its own window too (None = the 'Open plugin windows' setting).
+        Whatever goes wrong on the way is logged with its traceback and shown, never allowed to take the app down."""
+        try:
+            self._select_kit(kit, user_tap, show_ui)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("loading %s failed", kit.get("name"))
+            self.toast(f"Could not load {kit.get('name', 'the preset')}: {type(exc).__name__}: {exc}"[:160], 6000)
+
+    def _select_kit(self, kit: dict, user_tap: bool = True, show_ui: bool | None = None) -> None:
         if self.status.state.busy and self.status.kit_id == kit["id"]:
             return
         if not kit.get("available", True):

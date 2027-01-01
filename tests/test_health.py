@@ -44,6 +44,18 @@ class CrashReport(unittest.TestCase):
         self.assertTrue(all(len(p) <= 98 for p in parts))
         self.assertEqual("".join(p.strip() for p in parts), long)
 
+    def test_seq_clients_parse(self):
+        import re as _re
+        text = ("Client info\n  cur  clients : 5\n  peak clients : 190\n  max  clients : 192\n\n"
+                "Client   0 : \"System\" [Kernel]\n  Port   0 : \"Timer\" (Rwe-)\nClient  14 : \"Midi Through\" [Kernel]\n"
+                "Client 128 : \"SoundJam_scan\" [User Legacy]\nClient 129 : \"SoundJam_scan\" [User Legacy]\nClient 130 : \"SoundJam\" [User Legacy]\n")
+        cur = int(_re.search(r"cur\s+clients\s*:\s*(\d+)", text).group(1))
+        self.assertEqual(cur, 5)
+        names = {}
+        for m in _re.finditer(r"^Client\s+\d+\s*:\s*\"([^\"]*)\"", text, _re.M):
+            names[m.group(1)] = names.get(m.group(1), 0) + 1
+        self.assertEqual(names["SoundJam_scan"], 2)
+
     def test_report_has_header(self):
         text = health.crash_report({})
         self.assertTrue(text.startswith("SoundJam crash report"))

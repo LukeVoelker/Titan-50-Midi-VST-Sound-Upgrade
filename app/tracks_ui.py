@@ -1605,8 +1605,10 @@ class DemosPage(QWidget):
         self.win.show_page("loop" if mode == "loop" else "record")
 
     def refresh(self) -> None:
-        songs = self.s.songs()
         current = self.s.song.folder if self.s.song else None
+        # an empty piece with its default name is a placeholder, not a demo: it is not listed (it disappears by
+        # itself once another piece is opened), unless it is starred or was given a name
+        songs = [sg for sg in self.s.songs() if sg.tracks or sg.starred or not sg.title.startswith("Demo ")]
         clear_layout(self.list)
         self.count_lbl.setText(f"{len(songs)} pieces" if songs else "nothing recorded yet")
         for song in songs:
@@ -1664,8 +1666,8 @@ class DemosPage(QWidget):
                 delete.setText("Delete — tap again to confirm")
                 return
             d.accept()
-            self.s.delete_song(song)
-            self.win.toast(f"{song.title} deleted")
+            gone = self.s.delete_song(song)
+            self.win.toast(f"{song.title} deleted" if gone else f"Could not delete {song.title} (see the log)", 4000)
             self.refresh()
         delete.clicked.connect(on_delete)
         lay.addWidget(delete)

@@ -260,6 +260,8 @@ class MidiRouter(QObject):
         self._events: deque[MonitorEvent] = deque(maxlen=200)
         self._send_lock = threading.Lock()
         self._last_ports: list[str] = []
+        self._probe = None                         # ONE scanning handle for the life of the process (see _ports)
+        self._probe_lock = threading.Lock()
         self._note_listeners: list[Callable[[int, int, int], None]] = []
         self._event_listeners: list[Callable[[str, int, int], None]] = []
         self._output_listeners: list[Callable[[list[int], float], None]] = []   # every message sent to the engine
@@ -307,6 +309,13 @@ class MidiRouter(QObject):
             except Exception:
                 pass
             self._midi_out = None
+        with self._probe_lock:
+            probe, self._probe = self._probe, None
+        try:
+            if probe is not None and hasattr(probe, "delete"):
+                probe.delete()
+        except Exception:
+            pass
 
     @staticmethod
     def _api() -> int:
@@ -391,15 +400,31 @@ class MidiRouter(QObject):
     def hihat_position(self) -> int:
         return self._hh_pos
 
+    def _ports(self) -> list[str] | None:
+        """The input ports on the system, read through one long-lived handle. A handle per scan (every 1.5 s) was
+        how it used to be done; on the NUC those handles were not all freed and after a few minutes the ALSA
+        sequencer had no client slots left ("open /dev/snd/seq failed: Cannot allocate memory") - no MIDI at all.
+        None when even that fails (the handle is dropped and made again next time)."""
+        with self._probe_lock:
+            try:
+                if self._probe is None:
+                    self._probe = rtmidi.MidiIn(rtapi=self._api(), name=MIDI_CLIENT_NAME + "_scan")
+                return list(self._probe.get_ports())
+            except Exception as exc:
+                log.error("MIDI port scan failed: %s", exc)
+                probe, self._probe = self._probe, None
+                try:
+                    if probe is not None and hasattr(probe, "delete"):
+                        probe.delete()
+                except Exception:
+                    pass
+                return None
+
     def available_inputs(self) -> list[str]:
         if rtmidi is None or DEMO:
             return ["Titan 50:Titan 50 MIDI 1 24:0 (demo)", "Keystation 49:Keystation 49 MIDI 1 28:0 (demo)"]
-        try:
-            probe = rtmidi.MidiIn(rtapi=self._api(), name=MIDI_CLIENT_NAME + "_probe")
-            ports = probe.get_ports()
-            del probe
-        except Exception as exc:
-            log.error("MIDI probe failed: %s", exc)
+        ports = self._ports()
+        if ports is None:
             return []
         return [p for p in ports if not any(x in p for x in IGNORED_INPUTS)]
 
@@ -434,12 +459,16 @@ class MidiRouter(QObject):
     def _poll_inputs(self) -> None:
         if rtmidi is None or DEMO:
             return
-        try:
-            probe = rtmidi.MidiIn(rtapi=self._api(), name=MIDI_CLIENT_NAME + "_scan")
-            ports = probe.get_ports()
-            del probe
-        except Exception as exc:
-            log.error("MIDI port scan failed: %s", exc)
+        if self._midi_out is None:                 # the output could not be made at start: try again now and then
+            try:
+                out = rtmidi.MidiOut(rtapi=self._api(), name=MIDI_CLIENT_NAME)
+                out.open_virtual_port(MIDI_PORT_NAME)
+                self._midi_out = out
+                log.info("virtual MIDI output '%s:%s' created (late)", MIDI_CLIENT_NAME, MIDI_PORT_NAME)
+            except Exception as exc:
+                log.debug("MIDI output still not possible: %s", exc)
+        ports = self._ports()
+        if ports is None:
             return
         candidates = [p for p in ports if not any(x in p for x in IGNORED_INPUTS)]
         changed = False
@@ -488,6 +517,11 @@ class MidiRouter(QObject):
                 pass
             try:
                 midi_in.close_port()
+            except Exception:
+                pass
+            try:
+                if hasattr(midi_in, "delete"):
+                    midi_in.delete()               # free the ALSA client now, not when the garbage collector feels like it
             except Exception:
                 pass
         if emit:

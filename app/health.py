@@ -203,6 +203,22 @@ def check_audio(ctx: dict) -> list[Check]:
     return out
 
 
+def seq_clients() -> tuple[int, int, list[tuple[str, int]]]:
+    """(current, maximum, [(owner name, count)...] most frequent first) of the ALSA sequencer's clients, from
+    /proc/asound/seq/clients. When current nears maximum nothing MIDI can open ("Cannot allocate memory")."""
+    try:
+        text = Path("/proc/asound/seq/clients").read_text()
+    except OSError:
+        return 0, 0, []
+    cur = int((re.search(r"cur\s+clients\s*:\s*(\d+)", text) or [0, 0])[1])
+    mx = int((re.search(r"max\s+clients\s*:\s*(\d+)", text) or [0, 0])[1])
+    names: dict[str, int] = {}
+    for m in re.finditer(r"^Client\s+\d+\s*:\s*\"([^\"]*)\"", text, re.M):
+        names[m.group(1)] = names.get(m.group(1), 0) + 1
+    owners = sorted(names.items(), key=lambda kv: -kv[1])
+    return cur, mx, owners
+
+
 def check_midi(ctx: dict) -> list[Check]:
     router = ctx.get("router")
     if router is None:
@@ -215,6 +231,16 @@ def check_midi(ctx: dict) -> list[Check]:
         return [Check("todo", "MIDI", "no MIDI input", "nothing plays until a MIDI device is connected",
                       "plug the Titan 50's USB cable into the NUC (a powered hub is fine)")]
     out = [Check("ok", "MIDI", "inputs: " + ", ".join(names[:4]))]
+    cur, mx, owners = seq_clients()
+    if mx:
+        top = ", ".join(f"{n} ×{c}" if c > 1 else n for n, c in owners[:4])
+        if cur >= mx - 8:
+            out.append(Check("fail", "MIDI", f"ALSA MIDI clients: {cur} of {mx} - the table is full, nothing MIDI can open",
+                             "most: " + top, "soundjam restart frees the app's; a program that keeps opening MIDI is named above"))
+        elif cur > 40:
+            out.append(Check("warn", "MIDI", f"ALSA MIDI clients: {cur} of {mx} (growing?)", "most: " + top))
+        else:
+            out.append(Check("ok", "MIDI", f"ALSA MIDI clients: {cur} of {mx}", "most: " + top))
     if not any("titan" in n.lower() or "simmons" in n.lower() for n in names):
         out.append(Check("info", "MIDI", "Titan 50 is not among the MIDI inputs"))
     return out
@@ -942,8 +968,11 @@ def crash_report(settings: dict | None = None) -> str:
 
     # 4. audio + MIDI
     aud = _grep(al + user_audio.splitlines(), r"pipewire|wireplumber|xrun|underrun|alsa|sink|wpctl|pw-|MIDI|rtmidi|re-?plug|port churn",
-                exclude=r" INFO .*linked| DEBUG |relink skipped", last=14)
-    section("4. Audio (PipeWire) and MIDI", [_fmt(x) for x in aud], "quiet")
+                exclude=r" INFO .*linked| DEBUG |relink skipped|UPower|bluez", last=14)
+    cur, mx, owners = seq_clients()
+    seq_line = ([f"ALSA MIDI clients now: {cur} of {mx}   owners: " + ", ".join(f"{n} ×{c}" if c > 1 else n for n, c in owners[:6])]
+                if mx else [])
+    section("4. Audio (PipeWire) and MIDI", seq_line + [_fmt(x) for x in aud], "quiet")
 
     # 5. audio layers
     trk = _grep(al, r"tracks|audio layer|alignment|pw-cat|round trip|calibrat", exclude=r" DEBUG ", last=12)

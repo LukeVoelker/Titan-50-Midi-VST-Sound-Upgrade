@@ -316,9 +316,10 @@ class SongTakes(unittest.TestCase):
         self.assertEqual(titles[0], ("My first demo", True))
         sess.open_song(first)
         self.assertEqual(sess.song.folder, first.folder)
-        sess.delete_song(first)
+        self.assertTrue(sess.delete_song(first))
         self.assertFalse(first.folder.exists())
-        self.assertIsNotNone(sess.song)
+        self.assertIsNone(sess.song, "deleting the open piece does not conjure a look-alike 'Demo N'")
+        self.assertIsNotNone(sess.ensure_mode("loop"), "a page asks for one and gets a piece again")
         self.assertNotEqual(sess.song.folder, first.folder)
 
 
