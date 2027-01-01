@@ -466,6 +466,25 @@ def check_startup(ctx: dict) -> list[Check]:
             out.append(Check("ok", "Startup", "screen system: X11 (openbox) - plugin windows with the − / + / Back bar"))
         else:
             out.append(Check("info", "Startup", f"screen system: {be}", "", "the next soundjam update moves to X11 (openbox) unless --cage was chosen"))
+        # touch: what the kernel / libinput has, and what Qt (the app) was given by the compositor
+        li = _run(["libinput", "list-devices"], timeout=6) if shutil.which("libinput") else ""
+        li_touch = []
+        if li:
+            for block in li.split("\n\n"):
+                if re.search(r"Capabilities:.*touch", block):
+                    m = re.search(r"Device:\s*(.*)", block)
+                    li_touch.append(m.group(1).strip() if m else "?")
+        qt_devs = ctx.get("input_devices") or []
+        qt_touch = [n for n, t in qt_devs if "Touch" in t]
+        if li and not li_touch:
+            out.append(Check("fail", "Startup", "no touch screen at the input layer (libinput)",
+                             "the panel's USB touch controller is not seen: cable / hub / port", "soundjam hw lists the USB devices"))
+        elif qt_devs and not qt_touch and li_touch:
+            out.append(Check("fail", "Startup", "touch screen exists but the app never got it from the compositor",
+                             "libinput: " + ", ".join(li_touch)[:100] + "\nQt sees: " + ", ".join(n for n, _t in qt_devs)[:100],
+                             "soundjam restart; if it stays: reboot (the compositor lost the seat's touch)"))
+        elif li_touch or qt_touch:
+            out.append(Check("ok", "Startup", "touch screen: " + ", ".join(qt_touch or li_touch)[:110]))
         if os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY") and shutil.which("xinput"):
             xi = _run(["xinput", "list", "--name-only"])
             touch = [ln for ln in xi.splitlines() if re.search(r"touch|digitizer|xiita|hid", ln, re.I)]

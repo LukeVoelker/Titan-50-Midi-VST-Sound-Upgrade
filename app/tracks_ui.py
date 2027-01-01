@@ -1798,7 +1798,13 @@ class HealthPage(QWidget):
         self.summary.setText("checking…")
         self.refresh_btn.setEnabled(False)
         win = self.win
+        try:
+            from PySide6.QtGui import QInputDevice
+            devices = [(d.name(), str(d.type()).rsplit(".", 1)[-1]) for d in QInputDevice.devices()]
+        except Exception:  # noqa: BLE001
+            devices = []
         ctx = {"settings": win.settings, "kits": list(win.kits), "engine_status": win.status, "router": win.router, "looper": win.looper,
+               "input_devices": devices,
                "tracks": getattr(win, "tracks", None),
                "updates_text": None}
         try:

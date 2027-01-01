@@ -382,9 +382,9 @@ instead of its boot menu (a theme with the picture and no menu text; Esc or Shif
 reach the menu blind), Plymouth keeps it up with a loading bar while Ubuntu starts, and the app's own splash
 takes over. Ubuntu's default would have shown the firmware logo again with an "ubuntu" word mark (its *bgrt*
 theme); setup.sh registers the SoundJam theme above it and rebuilds the initramfs, which is where the early
-splash comes from. The splash stays up until the compositor starts (the kiosk service quits Plymouth itself, like a
-display manager would); the compositor then shows a tiny splash program within a second while the app itself
-loads (`app/presplash.py`, ended by the app once its window is up), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
+splash comes from. Plymouth quits before the compositor starts (keeping it up until then left the display busy at the
+compositor's start); `PRESPLASH=1` in `/etc/soundjam/kiosk.conf` puts a tiny splash program on screen within a
+second while the app loads (`app/presplash.py`, off by default until it has proven harmless), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
 with *Hide the mouse pointer* on, the kiosk uses a cursor theme whose every cursor is a transparent pixel, so
 nothing is drawn before the UI is up or over a plugin window either. All of that is installed by setup.sh unless
 it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
@@ -566,6 +566,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | no sound but everything green | volume slider / mute; `Out:` button points at the right device; `soundjam hw` |
 | crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
 | a plugin's window covers the screen | that is the plugin window (Settings → *Open the plugin window now*, or *Presets open their plugin window*): on Cage it closes by itself after the chosen 2 / 5 / 15 minutes; on the X11 kiosk **Back** at the bottom left returns and − / + switch presets. Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
+| touch does nothing (any screen system) | Settings → System check → Startup rows say whether the input layer sees the touch screen and whether the app got it; the usual causes are the USB cable / hub and a compositor that lost the seat's touch: `soundjam restart`, then a reboot |
 | touch does nothing after the move to X11 | keyboard (Ctrl+Alt+F2) or SSH: `cd ~/Soundjam && sudo ./setup.sh --skip-apt --cage` brings Cage back and keeps that choice; the System check's Startup rows say whether X11 sees the touch screen |
 | the screen restarts and the crash screen says `cage: xwayland/xwm.c ... Assertion` | a Cage bug when an X11 window (a plugin's) goes away; the app no longer opens plugin windows by itself and keeps them closed after a crash; for plugin windows use the X11 kiosk (see *A plugin's own window*) |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
