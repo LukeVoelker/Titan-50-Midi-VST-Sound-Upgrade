@@ -460,24 +460,33 @@ if [ "$KERNEL_TUNE" -eq 1 ] && [ -f /etc/default/grub ]; then
 fi
 
 # ----------------------------------------------------------------------------- boot splash
-if [ "$SPLASH" -eq 1 ] && command -v plymouth-set-default-theme >/dev/null 2>&1; then
+if [ "$SPLASH" -eq 1 ] && { command -v plymouthd >/dev/null 2>&1 || [ -x /usr/sbin/plymouthd ] || [ -x /usr/bin/plymouthd ]; }; then
     log "Plymouth boot splash (SoundJam logo + loading bar)"
     mkdir -p /usr/share/plymouth/themes/soundjam
     cp "$SRC_DIR/config/plymouth/soundjam/"* /usr/share/plymouth/themes/soundjam/
     cp "$SRC_DIR/app/assets/splash.png" /usr/share/plymouth/themes/soundjam/splash.png
-    # Ubuntu picks the theme through the alternatives system (bgrt = the firmware's own logo, the "Intel NUC"
-    # picture, with the Ubuntu word mark): register ours above it, name it in plymouthd.conf as well, and put
-    # it into the initramfs, which is where the early splash is read from.
+    # Ubuntu has no plymouth-set-default-theme (an earlier version of this step waited for it and so never ran):
+    # the theme is chosen through the alternatives system - bgrt, the firmware's "Intel NUC" picture with the
+    # Ubuntu word mark, sits there by default - plus plymouthd.conf, and it has to be inside the initramfs,
+    # which is where the early splash is read from.
     update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \
-        /usr/share/plymouth/themes/soundjam/soundjam.plymouth 200 >/dev/null 2>&1 || true
-    update-alternatives --set default.plymouth /usr/share/plymouth/themes/soundjam/soundjam.plymouth >/dev/null 2>&1 || true
+        /usr/share/plymouth/themes/soundjam/soundjam.plymouth 500 >/dev/null 2>&1 || warn "update-alternatives --install failed"
+    update-alternatives --set default.plymouth /usr/share/plymouth/themes/soundjam/soundjam.plymouth >/dev/null 2>&1 \
+        || warn "update-alternatives --set failed"
     mkdir -p /etc/plymouth
     printf '[Daemon]\nTheme=soundjam\nShowDelay=0\n' > /etc/plymouth/plymouthd.conf
-    PLY_OUT="$(plymouth-set-default-theme -R soundjam 2>&1)" || warn "plymouth-set-default-theme: $PLY_OUT"
-    case "$(plymouth-set-default-theme 2>/dev/null)" in
-        soundjam) update-initramfs -u >/dev/null 2>&1 || warn "update-initramfs failed: the old splash stays until it succeeds" ;;
-        *) warn "Plymouth still reports theme '$(plymouth-set-default-theme 2>/dev/null)' - the boot splash stays Ubuntu's" ;;
-    esac
+    command -v plymouth-set-default-theme >/dev/null 2>&1 && plymouth-set-default-theme soundjam >/dev/null 2>&1 || true
+    if update-initramfs -u >/dev/null 2>&1; then
+        INITRD="/boot/initrd.img-$(uname -r)"
+        if command -v lsinitramfs >/dev/null 2>&1 && [ -f "$INITRD" ] \
+           && lsinitramfs "$INITRD" 2>/dev/null | grep -q 'plymouth/themes/soundjam/soundjam.script'; then
+            log "boot splash: SoundJam theme inside $INITRD"
+        else
+            warn "boot splash: the SoundJam theme is not inside the initramfs - Ubuntu's splash will show (sudo update-initramfs -u -k all, then check lsinitramfs)"
+        fi
+    else
+        warn "update-initramfs failed: the old splash stays until it succeeds (sudo update-initramfs -u)"
+    fi
 fi
 
 # ----------------------------------------------------------------------------- invisible pointer

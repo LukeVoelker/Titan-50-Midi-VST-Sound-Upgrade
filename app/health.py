@@ -447,15 +447,35 @@ def check_startup(ctx: dict) -> list[Check]:
     """Boot splash, intro music and the console login: the appliance feel."""
     out = []
     if sys.platform.startswith("linux"):
-        theme = _run(["plymouth-set-default-theme"]) if shutil.which("plymouth-set-default-theme") else None
-        if theme is None:
+        # which Plymouth theme is active: the alternatives link (Ubuntu's way), then plymouthd.conf
+        theme = ""
+        try:
+            theme = os.path.basename(os.path.realpath("/etc/alternatives/default.plymouth")).replace(".plymouth", "")
+        except OSError:
+            theme = ""
+        if not theme or theme == "default":
+            try:
+                m = re.search(r"^Theme\s*=\s*(\S+)", Path("/etc/plymouth/plymouthd.conf").read_text(), re.M)
+                theme = m.group(1) if m else ""
+            except OSError:
+                pass
+        have_plymouth = bool(shutil.which("plymouthd") or os.path.exists("/usr/sbin/plymouthd") or os.path.exists("/usr/bin/plymouthd"))
+        if not have_plymouth:
             out.append(Check("info", "Startup", "no Plymouth boot splash (plymouth not installed)", "",
                              "soundjam update installs it unless setup.sh ran with --no-splash"))
-        elif theme.strip() == "soundjam":
-            out.append(Check("ok", "Startup", "boot splash: SoundJam logo"))
+        elif theme == "soundjam":
+            initrd = Path(f"/boot/initrd.img-{os.uname().release}") if hasattr(os, "uname") else None
+            inside = ""
+            if initrd is not None and initrd.exists() and shutil.which("lsinitramfs"):
+                inside = "soundjam.script" if "plymouth/themes/soundjam/soundjam.script" in _run(["lsinitramfs", str(initrd)], timeout=20) else "missing"
+            if inside == "missing":
+                out.append(Check("todo", "Startup", "boot splash: SoundJam theme chosen but not inside the boot image yet",
+                                 "the early splash comes from the initramfs", "sudo update-initramfs -u  (or soundjam update)", "update"))
+            else:
+                out.append(Check("ok", "Startup", "boot splash: SoundJam logo" + (" (in the boot image)" if inside else "")))
         else:
-            out.append(Check("todo", "Startup", f"boot splash theme is '{theme.strip() or 'none'}'", "",
-                             "soundjam update (setup.sh sets the soundjam theme and rebuilds the initramfs)", "update"))
+            out.append(Check("todo", "Startup", f"boot splash theme is '{theme or 'Ubuntu default (bgrt: Intel logo + ubuntu)'}'", "",
+                             "soundjam update (the installer registers the SoundJam theme and rebuilds the boot image)", "update"))
         try:
             grub = Path("/etc/default/grub").read_text()
         except OSError:
