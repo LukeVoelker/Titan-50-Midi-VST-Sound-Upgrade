@@ -158,13 +158,20 @@ class PluginWindowFlow(unittest.TestCase):
         win.plugin_window.close("test")
         self.assertFalse(win.plugin_window.bar_up)
 
-    def test_raise_window_survives_hide_show(self):
+    def test_raise_window_never_recreates_the_surface(self):
+        """Re-creating the kiosk window (hide + show) has crashed the compositor: raise_window must only raise."""
         win = self.win
+        win.show()
         win._windowed = False
+        hidden = []
+        orig = win.hide
+        win.hide = lambda: hidden.append(True) or orig()
         try:
             win.raise_window()
         finally:
             win._windowed = True
+            win.hide = orig
+        self.assertEqual(hidden, [])
         self.assertTrue(win.isVisible())
 
 
