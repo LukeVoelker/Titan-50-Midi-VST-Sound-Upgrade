@@ -192,6 +192,18 @@ install_sfizz() {
     if command -v sfizz_jack >/dev/null 2>&1 && [ "$(cat "$stamp" 2>/dev/null)" = "$SFIZZ_VERSION" ]; then
         log "sfizz_jack $SFIZZ_VERSION already installed"; return 0
     fi
+    # an sfizz_jack that is already there and runs (a hand install, a package) is good enough: never rebuild over it
+    local have
+    have="$(command -v sfizz_jack 2>/dev/null || true)"
+    [ -n "$have" ] || for d in /usr/local/bin "$HOME_DIR/.local/bin" "$HOME_DIR/bin" /snap/bin; do
+        [ -x "$d/sfizz_jack" ] && { have="$d/sfizz_jack"; break; }
+    done
+    if [ -n "$have" ] && "$have" --help >/dev/null 2>&1; then
+        log "sfizz_jack found at $have and working - keeping it (no build)"
+        mkdir -p /usr/local/share/soundjam && echo "$SFIZZ_VERSION" > "$stamp"
+        case "$have" in /usr/local/bin/*|/usr/bin/*) ;; *) ln -sf "$have" /usr/local/bin/sfizz_jack ;; esac
+        return 0
+    fi
     mkdir -p "$cache"
     # a build that failed with this very compiler will fail again: do not spend 10 minutes on it at every update
     # "flags2": the compiler flags below changed (GCC 15 work-arounds); a stamp from older flags is retried once
