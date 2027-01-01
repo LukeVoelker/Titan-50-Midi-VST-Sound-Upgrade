@@ -107,7 +107,8 @@ def describe(st: dict | None = None, auto: bool = True) -> str:
         bits.append(f"{len(s['outbox'])} waiting")
     elif s["last_shared"]:
         bits.append("last " + (s["last_shared"][11:16] if s["last_shared"][:10] == time.strftime("%Y-%m-%d") else s["last_shared"][:10]))
-    bits.append("auto" if auto else "manual only")
+    if not auto:
+        bits.append("by hand only")
     return " · ".join(bits)
 
 

@@ -405,14 +405,29 @@ of the app (the error and where), screen restarts since boot and the last warnin
 whole story full screen, made to be photographed: app tracebacks in full,
 screen and compositor restarts, instrument / effects / plugin-window trouble, audio and MIDI, the audio-layer engine,
 the last update and the sfizz build, memory / disk / USB / heat, and the last warnings (`soundjam errors` prints
-the same text; **Save** writes it to the Library share; **Clear** (two taps) puts old crashes out of sight, in the
-report and in the System check, until new ones happen)
+the same text; **Share** sends it with the logs to the developer (see below); **Save** writes it to the Library share;
+**Clear** (two taps) puts old crashes out of sight, in the report and in the System check, until new ones happen)
 and *Fine* - Python modules and tools, the sfizz build, PipeWire outputs and inputs (Titan, interfaces), MIDI inputs,
 presets per library with the free kits that are still to download (**Download kits** fetches them), the Library
 folders and copies still in progress, disk, RAM, temperature, services, network, clock, touch calibration, the looper's
 audio layers. **Save report** writes `soundjam-system-check.txt` into the Library (readable from the PC share).
 
 ![System check](docs/screenshots/system-check.png)
+
+## Crash reports to the developer, without photos
+
+Settings → **Share reports with the developer** connects the instrument to your GitHub account once: the panel shows an
+8-character code, you type it on your phone at github.com/login/device and confirm. The instrument then makes a
+*private* repository `<you>/soundjam-reports` on your account (nothing else of yours is touched; **Disconnect** logs it
+out again) and every report is one text file in it: the crash report, the System check, the settings, the raw log of
+this boot and the tail of the previous one, the kernel log, with IP and MAC addresses and anything password-like
+blanked. Reports go out **by themselves after a crash** (the previous run died, the crash handler's record, a traceback
+or a bad exit in the log; at most one every 10 minutes; the crash handler sends one when the screen gives up) and on
+demand: **Share** in the crash report, the Settings row (share now, share with a note typed on the screen, automatic
+on/off, disconnect), or `soundjam share "what happened"` in a console (`soundjam connect`, `soundjam reports`). Offline,
+a report waits in the outbox (`~/.config/soundjam/reports/`) and goes when the network is back. Tell the developer the
+repository address once; they read the reports with `git clone https://github.com/<you>/soundjam-reports`. Needs the
+`gh` tool, which setup.sh installs with the next update.
 
 ## Presets: `~/.config/soundjam/kits.json`
 

@@ -2,6 +2,7 @@
 (offscreen Qt, a temp library, the in-process audio engine). Written after a night of 'I tapped it and nothing
 happened' reports."""
 import os
+import pathlib
 import sys
 import tempfile
 import time
@@ -71,6 +72,48 @@ class Actions(unittest.TestCase):
         cls.win.tracks.shutdown()
         cls.win.engine.stop()
         cls.win.close()
+
+    # ---- crash reports to the developer ---------------------------------------
+    def test_share_report_connects_once_then_sends(self):
+        """A fresh device: Share in the crash report runs the one-time GitHub connection (a job whose log shows the
+        code), then the report goes out by itself and the dialog and the Settings row say so."""
+        import reports
+        win = self.win
+        fake = tempfile.mkdtemp(prefix="soundjam-fakeremote-")
+        os.environ["SOUNDJAM_CONFIG_DIR"] = str(config.CONFIG_DIR)   # the connect job (a child process) must use our dir
+        reports.save_state({})
+        reports.FAKE_REMOTE = None
+        win.show_page("settings")
+        pump(100)
+        win.settings_page.refresh()                    # the page may already be up (no showEvent): read the state now
+        self.assertIn("not connected", win.settings_page.r_share._value)
+        d = tracks_ui.CrashReportDialog(win)
+        d.show()
+        self.assertTrue(wait_for(lambda: "lines" in d._status, 20), d._status)
+        seen: dict = {}
+
+        def let_it_run():
+            dlg = win.findChild(main.JobDialog)
+            if dlg is None:
+                QTimer.singleShot(100, let_it_run)
+                return
+            seen["title"] = dlg.job.title
+            reports.FAKE_REMOTE = fake                 # the upload goes to a folder instead of GitHub
+            dlg.accept()                               # Close keeps the job running in the background
+        QTimer.singleShot(300, let_it_run)
+        d._share()                                     # blocks while the job dialog is up
+        self.assertEqual(seen.get("title"), "Connect GitHub for crash reports")
+        self.assertTrue(wait_for(lambda: d._status.startswith("Shared as reports/"), 40), d._status)
+        self.assertTrue(any("DEMO-1234" in ln for ln in win.job.log), list(win.job.log))
+        files = list(pathlib.Path(fake).glob("*-manual.txt"))
+        self.assertEqual(len(files), 1)
+        self.assertIn("==== Crash report", files[0].read_text(encoding="utf-8"))
+        win.show_page("settings")
+        pump(100)
+        win.settings_page.refresh()
+        self.assertIn("demo", win.settings_page.r_share._value)
+        d.accept()
+        pump(50)
 
     # ---- demos ---------------------------------------------------------------
     def test_demos_delete_rename_star_and_list(self):

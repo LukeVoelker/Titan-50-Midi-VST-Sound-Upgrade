@@ -1782,7 +1782,10 @@ class CrashReportDialog(QDialog):
                 text = health.crash_report(self.win.settings)
             except Exception as exc:  # noqa: BLE001
                 text = f"could not build the report: {exc}"
-            self.ready.emit(text)                      # a signal: a timer made in this thread would never fire
+            try:
+                self.ready.emit(text)                  # a signal: a timer made in this thread would never fire
+            except RuntimeError:                       # the dialog was closed before the log was read
+                pass
         threading.Thread(target=work, name="crash-report", daemon=True).start()
 
     def _show(self, text: str) -> None:

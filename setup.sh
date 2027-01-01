@@ -153,7 +153,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools openssh-server avahi-daemon aria2"
+          usbutils libinput-tools openssh-server avahi-daemon aria2 gh"
     # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
     BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
     SHARE_PKGS="samba wsdd"

@@ -41,6 +41,17 @@ mkdir -p /var/lib/soundjam
     printf 'processes alive: %s\n' "$(ps -eo comm= | sort | uniq -c | sort -rn | awk '$1>1{printf "%s x%d, ", $2, $1}' | cut -c1-200)"
 } > /var/lib/soundjam/last-crash.txt 2>/dev/null
 chmod 644 /var/lib/soundjam/last-crash.txt 2>/dev/null || true
+# The record and the logs go to the developer by themselves (Settings -> Share reports, once connected): detached and
+# as the kiosk user, so neither the login prompt nor the restart below waits for the network.
+APP_DIR_S="$(sed -n 's/^APP_DIR=//p' "$CONF" 2>/dev/null | tr -d "'\"" | tail -n1)"; APP_DIR_S="${APP_DIR_S:-/opt/soundjam}"
+UHOME="$(getent passwd "${USER_NAME:-nobody}" 2>/dev/null | cut -d: -f6)"
+if [ -n "$USER_NAME" ] && [ -n "$UHOME" ] && [ -f "$APP_DIR_S/app/reports.py" ] && [ -f "$UHOME/.config/soundjam/reports/state.json" ]; then
+    PY=python3; [ -x "$APP_DIR_S/venv/bin/python3" ] && PY="$APP_DIR_S/venv/bin/python3"
+    systemd-run --quiet --collect --unit "soundjam-share-$(date +%s)" --uid="$USER_NAME" --gid="$(id -gn "$USER_NAME")" \
+        --setenv=HOME="$UHOME" --setenv=SOUNDJAM_APP_DIR="$APP_DIR_S" \
+        timeout 180 "$PY" "$APP_DIR_S/app/reports.py" send --kind crash-loop --auto >/dev/null 2>&1 \
+        && logger -t soundjam-kiosk "crash report: sending the record and the logs to the developer in the background" || true
+fi
 if [ "$FALLBACK" -eq 1 ]; then
     sed -i -E "s|^BACKEND=.*|BACKEND=cage|; s|^BACKEND_CHOSEN=.*|BACKEND_CHOSEN=auto-x11-failed|" "$CONF"
     grep -q '^BACKEND_CHOSEN=' "$CONF" || echo "BACKEND_CHOSEN=auto-x11-failed" >> "$CONF"

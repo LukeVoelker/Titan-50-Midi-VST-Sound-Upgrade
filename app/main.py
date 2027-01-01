@@ -1795,8 +1795,8 @@ class SettingsPage(QWidget):
 
         right = column("System")
         self.r_update = add(right, SettingRow("Software update", win.update_or_check))
-        self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong, what is left to do"))
-        self.r_share = add(right, SettingRow("Share reports with the developer", self._share_menu))
+        self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong · to do"))
+        self.r_share = add(right, SettingRow("Share reports", self._share_menu, value="crash reports to the developer"))
         self.r_library = add(right, SettingRow("Library", self._library, value=""))
         self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
         self.r_kits = add(right, SettingRow("Download kits and plugins", lambda: win.download_kits()))

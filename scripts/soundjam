@@ -19,6 +19,9 @@
 #   soundjam library     import what is new in the SoundJam Library (~/soundjam-library, \\<host>\SoundJam); --list, --force
 #   soundjam usb         copy Drums/Keys/Guitar/Plugins folders from a USB stick into the Library
 #   soundjam update      pull the latest version from git, reinstall, restart the screen (Settings -> Update does the same)
+#   soundjam share ["what happened"]  send the crash report + logs to the developer (a private GitHub repository; no photos)
+#   soundjam connect     one-time: log the instrument into GitHub with a code typed on your phone; makes the reports repository
+#   soundjam reports     is it connected, what went out last, what waits in the outbox
 set -u
 APP_DIR="${APP_DIR:-/opt/soundjam}"
 [ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
@@ -92,9 +95,15 @@ case "${1:-status}" in
     library) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser env SOUNDJAM_LIBRARY_DIR="${LIBRARY_DIR:-}" SRC_DIR="${SRC_DIR:-}" APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/library.py" "${@:2}" ;;
     usb)    sudo /usr/local/bin/soundjam-usb "${@:2}" ;;
+    share)  PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser env SOUNDJAM_APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/reports.py" send --kind manual --note "${*:2}" ;;
+    connect) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser env SOUNDJAM_APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/reports.py" connect ;;
+    reports) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            as_kuser env SOUNDJAM_APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/reports.py" status ;;
     update) if [ -x /usr/local/bin/soundjam-update ]; then sudo /usr/local/bin/soundjam-update "${@:2}"; exit $?; fi
             SRC="${SRC_DIR:-$APP_DIR}"
             [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/soundjam/kiosk.conf)"; exit 1; }
             (cd "$SRC" && git pull --ff-only) && (cd "$SRC" && sudo ./setup.sh --skip-apt --user "$KUSER") ;;
-    *) sed -n '2,23p' "$0" ;;
+    *) sed -n '2,26p' "$0" ;;
 esac
