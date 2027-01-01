@@ -16,6 +16,8 @@
 #    --video-mode M     add video=HDMI-A-1:M to the kernel cmdline, e.g. 800x480@60
 #    --no-kernel-tune   leave GRUB alone (no threadirqs / USB autosuspend off / quiet boot)
 #    --no-splash        skip the Plymouth boot splash (SoundJam logo + loading bar)
+#    --x11 | --cage     the kiosk's screen system: X11 with openbox (plugin windows and their bar work, default
+#                       since 2027-01-01) or Wayland with Cage (Cage 0.2.1 crashes when a plugin window closes)
 #    --skip-apt         do not run apt (re-run config steps only)
 #    --force-apt        run apt even when the package list has not changed since the last run
 #    --rebuild-sfizz    build sfizz again even though the last attempt with this compiler failed
@@ -32,6 +34,12 @@ set -euo pipefail
 SOUNDJAM_USER="${SOUNDJAM_USER:-${SUDO_USER:-soundjam}}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/soundjam}"
 BACKEND="${BACKEND:-cage}"
+EXPLICIT_BACKEND=0
+# what the last run recorded about the kiosk backend (kiosk.conf: BACKEND_CHOSEN=user | auto-x11-1 | auto-x11-failed)
+BACKEND_CHOSEN="${BACKEND_CHOSEN:-}"
+if [ -z "$BACKEND_CHOSEN" ] && [ -r /etc/soundjam/kiosk.conf ]; then
+    BACKEND_CHOSEN="$(sed -n 's/^BACKEND_CHOSEN=//p' /etc/soundjam/kiosk.conf | tr -d "'\"" | tail -n1)"
+fi
 WITH_CARLA=1
 DOWNLOAD_KITS=0
 VIDEO_MODE=""
@@ -49,7 +57,8 @@ SFIZZ_VERSION="${SFIZZ_VERSION:-1.2.3}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) SOUNDJAM_USER="$2"; shift 2 ;;
-        --x11|--openbox) BACKEND=openbox; shift ;;
+        --x11|--openbox) BACKEND=openbox; EXPLICIT_BACKEND=1; shift ;;
+        --cage|--wayland) BACKEND=cage; EXPLICIT_BACKEND=1; shift ;;
         --no-carla) WITH_CARLA=0; shift ;;
         --download-kits) DOWNLOAD_KITS=1; shift ;;
         --video-mode) VIDEO_MODE="$2"; shift 2 ;;
@@ -73,6 +82,17 @@ warn() { printf '\033[1;33m  ! %s\033[0m\n' "$*" >&2; }   # stderr: warnings mus
 die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo $0"
+# The kiosk's screen system. X11 (openbox) is the default: plugin windows and the bar above them work there,
+# while Cage 0.2.1 (Wayland) dies with an assertion when such a window goes away. An install that never chose
+# is moved to X11 once; if X11 then fails to start, soundjam-kiosk-failed moves it back to Cage by itself and
+# records that, so it is not tried again. --x11 / --cage on the command line is a choice and is kept.
+if [ "$EXPLICIT_BACKEND" -eq 1 ]; then
+    BACKEND_CHOSEN=user
+elif [ "$BACKEND" = cage ] && [ -z "$BACKEND_CHOSEN" ]; then
+    BACKEND=openbox
+    BACKEND_CHOSEN=auto-x11-1
+    echo "==> kiosk: switching the screen system from Cage to X11 (openbox) for plugin windows; it switches back by itself if X11 fails"
+fi
 command -v apt-get >/dev/null || die "this installer is for Debian/Ubuntu (apt)"
 [ "$(uname -m)" = "x86_64" ] || warn "untested architecture $(uname -m)"
 [ -f "$SRC_DIR/app/main.py" ] || die "run from the SoundJam source tree"
@@ -575,6 +595,7 @@ set_conf() {  # KEY VALUE [comment]: KEY=VALUE (shell-quoted, so paths with spac
     fi
 }
 set_conf BACKEND "$BACKEND"
+set_conf BACKEND_CHOSEN "${BACKEND_CHOSEN:-}"
 set_conf APP_DIR "$INSTALL_DIR"
 set_conf SRC_DIR "$SRC_DIR" 'source checkout used by `soundjam update`'
 set_conf LIBRARY_DIR "$LIBRARY_DIR" 'the SoundJam Library (Drums/Keys/Guitar/Plugins), shared as \\<host>\SoundJam'

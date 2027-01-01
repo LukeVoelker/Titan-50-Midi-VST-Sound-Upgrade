@@ -46,18 +46,26 @@ if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
     log "startup sound playing (pid $SOUNDJAM_JINGLE_PID)"
 fi
 
+run_cage() {
+    export XDG_SESSION_TYPE=wayland
+    export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet
+    export QT_QPA_PLATFORM=wayland
+    export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+    [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
+    log "starting cage"
+    # -d: no client side decorations, -s: allow VT switching (Ctrl+Alt+F2 for maintenance)
+    exec cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
+}
 case "$BACKEND" in
     cage|wayland)
-        export XDG_SESSION_TYPE=wayland
-        export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet
-        export QT_QPA_PLATFORM=wayland
-        export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
-        [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
-        log "starting cage"
-        # -d: no client side decorations, -s: allow VT switching (Ctrl+Alt+F2 for maintenance)
-        exec cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
+        run_cage
         ;;
     openbox|x11)
+        if ! command -v startx >/dev/null 2>&1 || ! command -v openbox >/dev/null 2>&1; then
+            log "X11 kiosk asked for but startx / openbox are not installed (soundjam update installs them) - running cage"
+            command -v cage >/dev/null 2>&1 && run_cage
+            exit 1
+        fi
         export XDG_SESSION_TYPE=x11
         export QT_QPA_PLATFORM=xcb
         log "starting X11/openbox"

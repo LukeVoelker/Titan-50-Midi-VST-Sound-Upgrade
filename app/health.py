@@ -455,6 +455,17 @@ def check_startup(ctx: dict) -> list[Check]:
             conf = Path("/etc/soundjam/kiosk.conf").read_text()
         except OSError:
             conf = ""
+        backend = re.search(r"^BACKEND=['\"]?(\w+)", conf, re.M)
+        chosen = re.search(r"^BACKEND_CHOSEN=['\"]?([\w-]+)", conf, re.M)
+        be = backend.group(1) if backend else "?"
+        ch = chosen.group(1) if chosen else ""
+        if ch == "auto-x11-failed":
+            out.append(Check("warn", "Startup", "screen system: Cage (Wayland) - the X11 kiosk crashed and was switched back by itself",
+                             "plugin windows stay timed (no bar) under Cage", "to try X11 again: sudo ./setup.sh --skip-apt --x11 ; soundjam errors shows why it failed"))
+        elif be == "openbox":
+            out.append(Check("ok", "Startup", "screen system: X11 (openbox) - plugin windows with the − / + / Back bar"))
+        else:
+            out.append(Check("info", "Startup", f"screen system: {be}", "", "the next soundjam update moves to X11 (openbox) unless --cage was chosen"))
         if "--keep-passwords" in conf:
             out.append(Check("info", "Startup", "console login asks for a name and password (installed with --keep-passwords)", "",
                              "once:  cd ~/Soundjam && sudo ./setup.sh --skip-apt   (logs the console in by itself, sudo without a password)"))
@@ -586,6 +597,15 @@ def check_crashes(ctx: dict) -> list[Check]:
         return [Check("info", "Crashes", "the log is not readable from here", "",
                       "soundjam errors in a console; after soundjam update the screen can read it itself")]
     out = []
+    rec = _read_tail("/var/lib/soundjam/last-crash.txt", 12)
+    if rec:
+        when = next((ln[6:] for ln in rec if ln.startswith("when: ")), "?")
+        what = next((ln[6:] for ln in rec if ln.startswith("what: ")), "")
+        action = next((ln[8:] for ln in rec if ln.startswith("action: ")), "")
+        reason = [ln.strip() for ln in rec if ln.startswith("  ")]
+        key = next((r for r in reversed(reason) if re.search(r"Assertion|Traceback|Error|failed|fatal", r)), reason[-1] if reason else "")
+        out.append(Check("fail", "Crashes", f"{when}: {what}", (action + "\n" if action else "") + key[:150],
+                         "Details shows the whole record and the rest of the story", "crash-report"))
     lines = app_log.splitlines()
     tb = [i for i, ln in enumerate(lines) if "Traceback (most recent call last)" in ln]
     if tb:
@@ -810,6 +830,9 @@ def crash_report(settings: dict | None = None) -> str:
         user_audio = r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         pass
+    last = _read_tail("/var/lib/soundjam/last-crash.txt", 40)
+    section("0. The last time the screen gave up (crash handler's record, survives reboots)", last,
+            "never: the crash handler has not had to step in")
     if not app_log and not unit_log:
         out.append("")
         out.append("The journal is not readable by this user yet (soundjam update fixes that; until then: soundjam errors).")

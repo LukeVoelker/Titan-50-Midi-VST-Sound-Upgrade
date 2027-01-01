@@ -15,6 +15,31 @@ LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
 [ -n "$LOG" ] || LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
       | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|session (opened|closed)|Triggering OnFailure|^$' \
       | tail -n 12)"
+# A permanent record of what happened, for the crash report on the screen (the journal of this boot is gone after
+# a reboot; this file is not): when, how often, which screen system, what was done, and the reason lines.
+CONF=/etc/soundjam/kiosk.conf
+BACKEND_NOW="$(sed -n 's/^BACKEND=//p' "$CONF" 2>/dev/null | tr -d "'\"" | tail -n1)"
+ACTION="login screen shown on tty1"
+FALLBACK=0
+if [ -r "$CONF" ] && grep -q '^BACKEND=.*openbox' "$CONF" && ! grep -q '^BACKEND_CHOSEN=.*user' "$CONF"; then
+    FALLBACK=1
+    ACTION="X11 kiosk (openbox) did not come up: switched back to Cage (Wayland) and restarted"
+fi
+mkdir -p /var/lib/soundjam
+{
+    printf 'when: %s\nwhat: the screen crashed %s times in a row (screen system: %s)\naction: %s\nreason (last log lines):\n' \
+        "$(date '+%F %T')" "${RESTARTS:-several}" "${BACKEND_NOW:-?}" "$ACTION"
+    printf '%s\n' "$LOG" | sed 's/^/  /'
+} > /var/lib/soundjam/last-crash.txt 2>/dev/null
+chmod 644 /var/lib/soundjam/last-crash.txt 2>/dev/null || true
+if [ "$FALLBACK" -eq 1 ]; then
+    sed -i -E "s|^BACKEND=.*|BACKEND=cage|; s|^BACKEND_CHOSEN=.*|BACKEND_CHOSEN=auto-x11-failed|" "$CONF"
+    grep -q '^BACKEND_CHOSEN=' "$CONF" || echo "BACKEND_CHOSEN=auto-x11-failed" >> "$CONF"
+    logger -t soundjam-kiosk "the X11 kiosk crashed repeatedly - switched back to Cage (kiosk.conf) and restarting"
+    plymouth quit 2>/dev/null || true
+    systemctl reset-failed soundjam-kiosk.service 2>/dev/null || true
+    systemctl start soundjam-kiosk.service && exit 0
+fi
 {
     printf '\n  SoundJam could not start: the app crashed %s times in a row. Last log lines:\n\n' "${RESTARTS:-several}"
     # agetty treats backslash as an escape in the issue file: double them; keep lines inside 800x480 (100 cols)

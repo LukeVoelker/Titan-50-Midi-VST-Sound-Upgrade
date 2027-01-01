@@ -274,10 +274,13 @@ The window covers the whole touch screen. On the default Wayland kiosk (Cage) it
 pick (2, 5 or 15 minutes) and whatever you changed in it is saved; on the X11 kiosk SoundJam also keeps a bar above
 it: **−** and **+** at the top switch to the neighbouring preset of the same library, **Back** at the bottom left
 returns to SoundJam. The bar is off under Cage on purpose: Cage 0.2.1 crashes (an assertion in its XWayland code)
-when such a window is destroyed, which took the whole screen down six times in a row on the NUC. If you want the bar
-and the plugin windows in general, switch the kiosk to X11 (openbox): `sudo sed -i 's/^BACKEND=.*/BACKEND=openbox/'
-/etc/soundjam/kiosk.conf && soundjam update --force` installs the X11 packages and restarts; the same line with
-`cage` switches back. After a crash the next start keeps plugin windows closed until you open one yourself.
+when such a window is destroyed, which took the whole screen down six times in a row on the NUC. For that reason
+the X11 kiosk (openbox) is the default now: an install that never chose a screen system is moved to X11 by the next
+update, once. Two safety nets: if the X11 programs are missing the launcher runs Cage anyway, and if the X11 kiosk
+crashes six times in a row the crash handler switches back to Cage, restarts, and writes a record of what happened
+(`/var/lib/soundjam/last-crash.txt`) that the crash report shows first. `sudo ./setup.sh --skip-apt --x11` or
+`--cage` chooses by hand and is kept. After a crash the next start keeps plugin windows closed until you open one
+yourself.
 
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
@@ -393,8 +396,9 @@ no password, unless the install was done with `--keep-passwords`; to switch that
 ## System check
 
 Settings → **System check**: everything the appliance needs, grouped into *Fix these*, *Still to do*, *Keep an eye on*;
-a **Crashes** area shows the last crash of the app (the error and where), screen restarts since boot and the last
-warnings, and **Crash report** opens the whole story full screen, made to be photographed: app tracebacks in full,
+a **Crashes** area shows the crash handler's last record (when, how often, what it did, the reason), the last crash
+of the app (the error and where), screen restarts since boot and the last warnings, and **Crash report** opens the
+whole story full screen, made to be photographed: app tracebacks in full,
 screen and compositor restarts, instrument / effects / plugin-window trouble, audio and MIDI, the audio-layer engine,
 the last update and the sfizz build, memory / disk / USB / heat, and the last warnings (`soundjam errors` prints
 the same text; **Save** writes it to the Library share)
