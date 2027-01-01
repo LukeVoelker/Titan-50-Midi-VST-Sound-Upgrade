@@ -1716,7 +1716,7 @@ class CrashReportDialog(QDialog):
         head.addWidget(self.status_lbl)
         head.addWidget(flat("Refresh", self.run, width=90))
         head.addWidget(flat("Save", self._save, width=80))
-        self.clear_btn = flat("Clear", self._clear, width=80)
+        self.clear_btn = flat("Clear all", self._clear, width=90)
         head.addWidget(self.clear_btn)
         head.addWidget(M.mk_button("Close", "accent", self.accept, width=110))
         lay.addLayout(head)
@@ -1734,6 +1734,7 @@ class CrashReportDialog(QDialog):
         QScroller.grabGesture(self.text.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
         lay.addWidget(self.text, 1)
         self._report = ""
+        self.cleared = False
         QTimer.singleShot(50, self.run)
 
     def run(self) -> None:
@@ -1762,12 +1763,13 @@ class CrashReportDialog(QDialog):
         if not self._clear_armed:
             self._clear_armed = True
             self.clear_btn.setText("Sure?")
-            QTimer.singleShot(3000, lambda: (setattr(self, "_clear_armed", False), self.clear_btn.setText("Clear")))
+            QTimer.singleShot(3000, lambda: (setattr(self, "_clear_armed", False), self.clear_btn.setText("Clear all")))
             return
         self._clear_armed = False
-        self.clear_btn.setText("Clear")
+        self.clear_btn.setText("Clear all")
         stamp = health.clear_crashes()
-        self.win.toast(f"Old crashes cleared ({stamp[11:16]}); new ones will show again", 4000)
+        self.cleared = True
+        self.win.toast(f"All crashes up to {stamp[11:16]} cleared; new ones will show again", 4000)
         self.run()
 
 
@@ -1795,7 +1797,10 @@ class HealthPage(QWidget):
         self.dl_btn = flat("Download kits", self._download, width=130)
         head.addWidget(self.dl_btn)
         head.addWidget(flat("Crash report", self._crash_report, width=110))
+        self.clear_btn = flat("Clear crashes", self._clear_crashes, width=120)
+        head.addWidget(self.clear_btn)
         head.addWidget(flat("Save report", self._save, width=110))
+        self._clear_armed = False
         head.addWidget(M.mk_button("‹ Settings", None, lambda: win.show_page("settings"), width=110))
         root.addLayout(head)
         self.summary = QLabel("")
@@ -1903,7 +1908,23 @@ class HealthPage(QWidget):
         self.win.download_kits(on_done=lambda _code: self.run())
 
     def _crash_report(self) -> None:
-        CrashReportDialog(self.win).exec()
+        d = CrashReportDialog(self.win)
+        d.exec()
+        if getattr(d, "cleared", False):
+            self.run()                                   # the rows must follow the Clear
+
+    def _clear_crashes(self) -> None:
+        """Two taps: every crash, restart and warning up to now disappears from this page and the report."""
+        if not self._clear_armed:
+            self._clear_armed = True
+            self.clear_btn.setText("Sure?")
+            QTimer.singleShot(3000, lambda: (setattr(self, "_clear_armed", False), self.clear_btn.setText("Clear crashes")))
+            return
+        self._clear_armed = False
+        self.clear_btn.setText("Clear crashes")
+        stamp = health.clear_crashes()
+        self.win.toast(f"All crashes up to {stamp[11:16]} cleared", 4000)
+        self.run()
 
     def _save(self) -> None:
         p = health.save_report(self.checks, self.win.settings)
