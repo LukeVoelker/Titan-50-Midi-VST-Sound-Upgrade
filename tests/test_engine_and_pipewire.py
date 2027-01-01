@@ -196,6 +196,28 @@ class Commands(unittest.TestCase):
         self.assertEqual(em.guess_plugin_format("urn:foo"), "lv2")
 
 
+class FxLive(unittest.TestCase):
+    def test_udp_port_parse(self):
+        text = ("State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+                "UNCONN 0      0      0.0.0.0:5353      0.0.0.0:*    users:((\"avahi-daemon\",pid=700,fd=12))\n"
+                "UNCONN 0      0      0.0.0.0:22770     0.0.0.0:*    users:((\"python3\",pid=4242,fd=19))\n"
+                "UNCONN 0      0      [::]:22771        [::]:*       users:((\"python3\",pid=4242,fd=20))\n")
+        self.assertEqual(em.parse_udp_ports(text, 4242), [22770, 22771])
+        self.assertEqual(em.parse_udp_ports(text, 1), [])
+
+    def test_fx_env_names_the_client_and_config(self):
+        kit = {"id": "k", "name": "K", "engine": "sfizz", "path": "x.sfz", "type": "drums", "fx": "master"}
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "master.carxp")
+            open(p, "w").write("<x/>")
+            kit["fx"] = p
+            argv, env, cwd = em.build_fx_command(kit, {"latency_frames": 128, "sample_rate": 48000})
+            self.assertEqual(argv[:2], ["carla-rack", "-n"])
+            self.assertEqual(env.get("CARLA_CLIENT_NAME"), em.FX_CLIENT_NAME)
+            self.assertTrue(env.get("XDG_CONFIG_HOME", "").endswith("carla-fx-config"))
+
+
 class KitsFile(unittest.TestCase):
     def test_sample_kits_load_and_remap_persists(self):
         kits = config.load_kits()

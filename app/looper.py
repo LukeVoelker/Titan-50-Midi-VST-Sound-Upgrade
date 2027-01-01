@@ -99,7 +99,9 @@ class LoopSettings:
     metronome: bool = True        # click while recording
     play_click: bool = True       # click while the loop plays
     click_volume: float = 1.0
+    click_tone: str = "woodblock" # see click.TONES
     count_in: bool = True         # the Record button counts a bar in first
+    count_in_bars: int = 1        # 1 or 2 bars of count-in
     overdub: bool = True          # MIDI-only loops: hits during playback are added to the loop
     control_note: int | None = None
     grid: int = 2                 # grid lines per beat for the timing score (2 = eighths, 4 = sixteenths)
@@ -120,6 +122,8 @@ class LoopSettings:
         base.measures = nearest_measures(int(base.measures), base.beats_per_bar, base.beat_unit)
         if base.start_trigger not in dict(START_TRIGGERS):
             base.start_trigger = "hihat"
+        base.count_in_bars = 2 if int(base.count_in_bars) >= 2 else 1
+        base.click_volume = max(0.0, min(1.0, float(base.click_volume)))
         return base
 
 
@@ -230,7 +234,15 @@ class Looper:
 
     @property
     def has_loop(self) -> bool:
+        """Something to play (and the reason tempo / signature / length lock). With audio layers the layers
+        decide: the MIDI events of a take whose layer was removed must not keep the piece locked."""
+        if self.audio_active:
+            return self.has_layers
         return bool(self.events) or self.has_layers
+
+    @property
+    def count_in_len(self) -> float:
+        return self.bar_len * (2 if int(self.cfg.count_in_bars) >= 2 else 1)
 
     def accent(self, beat_in_bar: int) -> str:
         """Click flavour for beat n (0-based) of a bar."""
@@ -345,7 +357,7 @@ class Looper:
                 self._t0 = now
                 self._next_beat = 0
                 self.score = TimingScore()
-                self._announce_take(now + self.bar_len)
+                self._announce_take(now + self.count_in_len)
             else:
                 self._start_recording(now + (PLAY_DELAY if self.audio_active and self.has_layers else 0.0), announce=True)
         self._changed()
@@ -523,9 +535,9 @@ class Looper:
             if not st.running:
                 return now + 1.0
             if st == LoopState.COUNT_IN:
-                self._fire_clicks(now, self.cfg.beats_per_bar, self.cfg.metronome)
-                if now >= self._t0 + self.bar_len:
-                    self._start_recording(self._t0 + self.bar_len)
+                self._fire_clicks(now, self.cfg.beats_per_bar * (2 if int(self.cfg.count_in_bars) >= 2 else 1), self.cfg.metronome)
+                if now >= self._t0 + self.count_in_len:
+                    self._start_recording(self._t0 + self.count_in_len)
                 return self._next_due(now)
             if st == LoopState.RECORDING:
                 if self.free:
@@ -572,7 +584,10 @@ class Looper:
     def _fire_clicks(self, now: float, n_beats: int, audible: bool) -> None:
         while self._next_beat < n_beats and now >= self._t0 + self._next_beat * self.beat_len:
             if audible and self.click is not None:
-                self.click.beat(self.accent(self._next_beat % self.cfg.beats_per_bar), self.cfg.click_volume)
+                try:
+                    self.click.beat(self.accent(self._next_beat % self.cfg.beats_per_bar), self.cfg.click_volume, self.cfg.click_tone)
+                except TypeError:                       # a click without tones (tests, older builds)
+                    self.click.beat(self.accent(self._next_beat % self.cfg.beats_per_bar), self.cfg.click_volume)
             self._next_beat += 1
             self._changed(force=True)
             if n_beats >= (1 << 30) and self._next_beat * self.beat_len < now - self._t0 - 2 * self.beat_len:
@@ -580,7 +595,8 @@ class Looper:
 
     def _next_due(self, now: float) -> float:
         cands = []
-        n_beats = self.cfg.beats_per_bar if self.state == LoopState.COUNT_IN else self.total_beats
+        n_beats = (self.cfg.beats_per_bar * (2 if int(self.cfg.count_in_bars) >= 2 else 1)
+                   if self.state == LoopState.COUNT_IN else self.total_beats)
         if self.free and self.state != LoopState.COUNT_IN:
             n_beats = 1 << 30
         if self._next_beat < n_beats:
@@ -591,7 +607,7 @@ class Looper:
             if self.song_end and self.state == LoopState.PLAYING:
                 cands.append(self._t0 + self.song_end)
         else:
-            phase_len = self.bar_len if self.state == LoopState.COUNT_IN else self.loop_len
+            phase_len = self.count_in_len if self.state == LoopState.COUNT_IN else self.loop_len
             cands.append(self._t0 + phase_len)
         return max(now, min(cands)) if cands else now + 0.05
 

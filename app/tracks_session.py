@@ -82,6 +82,7 @@ class TracksSession:
         self.client.calibrate()
         self._open_current()
         self.apply_links()
+        self.auto_monitor()
         return True
 
     def shutdown(self) -> None:
@@ -670,6 +671,55 @@ class TracksSession:
                 out.append({"key": f"{node.name}|m{i}", "label": f"{name} — input {i + 1} (mono)", "left": [p.id], "right": [p.id]})
         return out
 
+    @staticmethod
+    def source_kind(label: str) -> str:
+        """'mic' for USB microphones (Yeti, Snowball, plug-and-play mics), 'interface' for the rest."""
+        low = label.lower()
+        if any(w in low for w in ("mic", "yeti", "snowball", "at2020", "samson", "fifine", "webcam", "headset")):
+            return "mic"
+        return "interface"
+
+    def input_peak(self) -> float:
+        """Loudest sample of the chosen input since the last report (0..1), from the recorder's capture."""
+        if self.client is None or self.source_key == "instrument":
+            return 0.0
+        lv = getattr(self.client, "levels_in", None) or [0.0, 0.0]
+        try:
+            return float(max(lv))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _source_node(self):
+        if pw is None or self.source_key == "instrument":
+            return None
+        name = self.source_key.split("|")[0]
+        try:
+            g = pw.dump()
+        except Exception:  # noqa: BLE001
+            return None
+        return next((n for n in g.sources() if n.name == name), None)
+
+    def input_gain(self) -> float | None:
+        """The input's capture volume (0..1.5) as PipeWire has it, None when unknown."""
+        node = self._source_node()
+        if node is None:
+            return None
+        try:
+            vol, _muted = pw.get_volume(str(node.id))
+            return float(vol)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def set_input_gain(self, frac: float) -> bool:
+        node = self._source_node()
+        if node is None:
+            return False
+        try:
+            pw.set_volume(max(0.0, min(1.5, float(frac))), str(node.id))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def source_label(self) -> str:
         if self.source_key == "instrument":
             return "Instrument"
@@ -685,7 +735,18 @@ class TracksSession:
         self.settings.setdefault("tracks", {})["source"] = self.source_key
         self._save_settings()
         self.apply_links()
+        self.auto_monitor()
         self.on_change()
+
+    def auto_monitor(self) -> None:
+        """A mic or line input is heard through the speakers whenever it is the source (the instrument is heard
+        anyway): nothing to switch on."""
+        want = self.active and self.source_key != "instrument"
+        if want and not self.monitoring:
+            if not self.monitor(True):
+                self.on_message("Could not route the input to the speakers")
+        elif not want and self.monitoring:
+            self.monitor(False)
 
     def apply_links(self) -> None:
         """(Re)connect the engine's capture input to the chosen source. Call again when the instrument changes."""

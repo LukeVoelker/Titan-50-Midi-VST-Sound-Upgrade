@@ -231,6 +231,62 @@ class Recording(unittest.TestCase):
         self.assertEqual(L.cfg.control_note, 38, "a drum pad is captured")
         self.assertFalse(r.hit(38, 100, clock.t, channel=1, source="Simmons Titan 50 MIDI 1"), "a drum port counts whatever its channel")
 
+    def test_two_bar_count_in_and_click_tone(self):
+        clock = Clock()
+        L, r, c = make(clock, count_in=True)
+        L.set_option("count_in_bars", 2)
+        L.set_option("click_tone", "cowbell")
+        L.record()
+        self.assertEqual(L.state, lp.LoopState.COUNT_IN)
+        one_bar = L.bar_len
+        clock.advance(one_bar + 0.01)
+        L.tick(clock.t)
+        self.assertEqual(L.state, lp.LoopState.COUNT_IN, "two bars: still counting after one")
+        clock.advance(one_bar)
+        L.tick(clock.t)
+        self.assertEqual(L.state, lp.LoopState.RECORDING)
+        self.assertGreaterEqual(len(c.beats), 2 * L.cfg.beats_per_bar, "every count-in beat clicked")
+
+    def test_removing_the_last_layer_unlocks_tempo_and_bars(self):
+        """With audio layers the layers decide whether the piece is locked; leftover MIDI events do not."""
+        clock = Clock()
+        L, r, c = make(clock, count_in=False, start_trigger="any")
+
+        class Audio:
+            active = True
+            layers = 1
+
+            def has_layers(self):
+                return self.layers > 0
+
+            def start_take(self, t0, first):
+                return True
+
+            def finish_take(self):
+                pass
+
+            def discard_take(self):
+                pass
+
+            def play(self, at, frm):
+                pass
+
+            def stop(self):
+                pass
+
+            def clear(self):
+                self.layers = 0
+        audio = Audio()
+        L.audio = audio
+        L.events = [(0.1, [0x99, 36, 100])]                # what a take left behind
+        self.assertTrue(L.has_loop)
+        self.assertFalse(L.set_measures(4), "locked while a layer exists")
+        audio.layers = 0
+        L.layers_changed()
+        self.assertFalse(L.has_loop, "no layers: not locked, whatever MIDI is still around")
+        self.assertTrue(L.set_measures(4))
+        self.assertEqual(L.state, lp.LoopState.IDLE)
+
     def test_overdub_and_stop_silences(self):
         clock = Clock()
         L, r, c = make(clock, count_in=False)

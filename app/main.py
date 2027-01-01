@@ -317,6 +317,48 @@ class SpeakerIcon(QWidget):
         p.end()
 
 
+class RepeatButton(QPushButton):
+    """A − / + button that repeats while held and speeds up: first after 450 ms, then every 150 ms, down to
+    every 40 ms; after about forty steps it also steps five at a time (tempo from 60 to 200 in a few seconds).
+    `step(direction)` is called with the sign times the multiplier."""
+
+    def __init__(self, text: str, step, direction: int = 1, kind: str | None = "icon", big_steps: bool = True):
+        super().__init__(text)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if kind:
+            self.setProperty("kind", kind)
+        self._step, self._dir, self._big = step, direction, big_steps
+        self._count = 0
+        self._repeated = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+        self.pressed.connect(self._down)
+        self.released.connect(self._up)
+        self.clicked.connect(self._click)
+
+    def _down(self) -> None:
+        self._count = 0
+        self._repeated = False
+        self._timer.start(450)
+
+    def _up(self) -> None:
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        if not self.isDown():
+            return
+        self._count += 1
+        self._repeated = True
+        mult = 5 if (self._big and self._count > 40) else 1
+        self._step(self._dir * mult)
+        self._timer.start(max(40, 150 - self._count * 4))
+
+    def _click(self) -> None:
+        if not self._repeated:                          # a plain tap; a held button already stepped
+            self._step(self._dir)
+
+
 class PowerButton(QPushButton):
     """The power symbol drawn by hand: DejaVu Sans on the device has no ⏻ glyph."""
 
@@ -1057,6 +1099,48 @@ class FXSlider(QWidget):
         self.on_change()
 
 
+class MuteButton(QPushButton):
+    """A small speaker: lit = the effect is heard, crossed = muted (bypassed, settings kept)."""
+
+    def __init__(self, slot=None):
+        super().__init__("")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setProperty("kind", "flat")
+        self.setFixedSize(D.px(46), D.px(30))
+        self.muted = False
+        if slot:
+            self.clicked.connect(slot)
+
+    def set_muted(self, muted: bool) -> None:
+        self.muted = bool(muted)
+        self.setToolTip("muted: tap to hear it" if self.muted else "tap to mute this effect")
+        self.update()
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        cx, cy = w / 2 - D.px(4), h / 2
+        s = D.px(5)
+        colour = QColor(DIM) if self.muted else QColor(ACCENT_LIGHT)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(colour)
+        body = QPolygonF([QPointF(cx - s * 1.6, cy - s * 0.6), QPointF(cx - s * 0.6, cy - s * 0.6), QPointF(cx + s * 0.6, cy - s * 1.6),
+                          QPointF(cx + s * 0.6, cy + s * 1.6), QPointF(cx - s * 0.6, cy + s * 0.6), QPointF(cx - s * 1.6, cy + s * 0.6)])
+        p.drawPolygon(body)
+        pen = QPen(colour, max(1.5, D.px(1.6)))
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if self.muted:
+            p.drawLine(QPointF(cx + s * 1.2, cy - s * 0.9), QPointF(cx + s * 2.6, cy + s * 0.9))
+            p.drawLine(QPointF(cx + s * 2.6, cy - s * 0.9), QPointF(cx + s * 1.2, cy + s * 0.9))
+        else:
+            for r in (s * 1.3, s * 2.1):
+                p.drawArc(QRectF(cx + s * 0.6 - r, cy - r, 2 * r, 2 * r), -40 * 16, 80 * 16)
+        p.end()
+
+
 class FXPage(QWidget):
     def __init__(self, win: "MainWindow"):
         super().__init__()
@@ -1114,7 +1198,7 @@ class FXPage(QWidget):
         foot.setSpacing(D.px(8))
         foot.addWidget(mk_button("‹ Back", None, lambda: win.show_page("kits"), width=110))
         foot.addWidget(mk_button("Both off", None, self._all_off, width=120))
-        self.hint = QLabel("Applies a second after you let go of a slider")
+        self.hint = QLabel("Knobs work live; changing a type reloads the chain")
         self.hint.setObjectName("stat")
         self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1125,17 +1209,32 @@ class FXPage(QWidget):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(800)
         self._debounce.timeout.connect(self.apply)
+        self._live_timer = QTimer(self)                 # knob moves go to the running rack at once (throttled)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(40)
+        self._live_timer.timeout.connect(self._live)
+        self._running: list[tuple[str, str, dict, bool]] | None = None    # the chain the rack was started with
+        self._mutes = {"echo": False, "reverb": False}
 
-    @staticmethod
-    def _panel(title: str) -> tuple[QFrame, QVBoxLayout]:
+    def _panel(self, title: str) -> tuple[QFrame, QVBoxLayout]:
         panel = QFrame()
         panel.setObjectName("panel")
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(D.px(12), D.px(8), D.px(12), D.px(8))
         lay.setSpacing(D.px(6))
+        head = QHBoxLayout()
+        head.setSpacing(D.px(8))
         h = QLabel(title)
         h.setObjectName("heading")
-        lay.addWidget(h)
+        head.addWidget(h)
+        mute = MuteButton(lambda: self._toggle_mute(title))
+        head.addWidget(mute)
+        head.addStretch(1)
+        lay.addLayout(head)
+        if title == "ECHO":
+            self.echo_mute = mute
+        else:
+            self.rev_mute = mute
         return panel, lay
 
     def showEvent(self, e) -> None:
@@ -1153,6 +1252,15 @@ class FXPage(QWidget):
         self.rev_decay.set_value(m["reverb_decay"])
         self.rev_size.set_value(m["reverb_size"])
         self.rev_mix.set_value(m["reverb_mix"])
+        self._mutes = {"echo": bool(m.get("echo_mute")), "reverb": bool(m.get("reverb_mute"))}
+        self.echo_mute.set_muted(self._mutes["echo"])
+        self.rev_mute.set_muted(self._mutes["reverb"])
+        if self._running is None:
+            self._running = fxchain.stages(m)[0] if fxchain.master_is_on(self.win.settings) else []
+        # Carla's parameter numbering per plugin comes from lv2info: fetched once, off the UI thread
+        uris = list({u for u, *_ in fxchain.stages({**m, "echo": m["echo"] if m["echo"] != "off" else "tape",
+                                                      "reverb": m["reverb"] if m["reverb"] != "off" else "hall"})[0]})
+        threading.Thread(target=fxchain.warm_param_indices, args=(uris,), name="lv2info", daemon=True).start()
         self._loading = False
         self._refresh_note()
 
@@ -1166,7 +1274,14 @@ class FXPage(QWidget):
     def _changed(self) -> None:
         if self._loading:
             return
+        self._live_timer.start()
         self._debounce.start()
+
+    def _toggle_mute(self, title: str) -> None:
+        key = "echo" if title == "ECHO" else "reverb"
+        self._mutes[key] = not self._mutes[key]
+        (self.echo_mute if key == "echo" else self.rev_mute).set_muted(self._mutes[key])
+        self._changed()
 
     def _all_off(self) -> None:
         self.echo_type.setCurrentIndex(0)
@@ -1174,17 +1289,51 @@ class FXPage(QWidget):
         self._debounce.stop()
         self.apply()
 
-    def apply(self) -> None:
-        m = {
+    def current(self) -> dict:
+        return {
             "echo": self.echo_type.currentData(), "echo_time_ms": int(self.echo_time.value()),
             "echo_feedback": int(self.echo_fb.value()), "echo_mix": int(self.echo_mix.value()),
+            "echo_mute": bool(self._mutes["echo"]),
             "reverb": self.rev_type.currentData(), "reverb_decay": round(self.rev_decay.value(), 1),
             "reverb_size": int(self.rev_size.value()), "reverb_mix": int(self.rev_mix.value()),
+            "reverb_mute": bool(self._mutes["reverb"]),
         }
+
+    def _live(self) -> bool:
+        """Send what changed to the running rack: parameter values and mute (bypass). Only when the chain's
+        shape is unchanged (same plugins in the same order); a new type needs a reload."""
+        m = self.current()
+        chain, _notes = fxchain.stages(m)
+        running = self._running or []
+        if not chain or [c[0] for c in chain] != [c[0] for c in running]:
+            return False
+        if not self.win.engine.fx_osc_target():
+            return False
+        ok = True
+        for i, ((uri, _n, params, active), (_u, _rn, old_params, old_active)) in enumerate(zip(chain, running)):
+            indices = fxchain.param_indices_cached(uri)
+            if indices is None:
+                return False                            # lv2info not done yet: the reload path handles it
+            changed = {indices[sym]: float(v) for sym, v in params.items()
+                       if sym in indices and old_params.get(sym) != v}
+            if changed or active != old_active:
+                ok = self.win.engine.fx_live(i, changed, active if active != old_active else None) and ok
+        if ok:
+            self._running = chain
+        return ok
+
+    def apply(self) -> None:
+        """Save the settings and the chain file. The rack is reloaded only when the chain's shape changed or
+        it could not be reached live (then the reload is gapless anyway)."""
+        m = self.current()
         self.win.settings["master"] = m
         self.win.settings["master_fx"] = "off"          # the generated chain supersedes named chains
         config.save_settings(self.win.settings)
-        self.win.apply_master_fx()
+        chain, _notes = fxchain.stages(m) if fxchain.master_is_on(self.win.settings) else ([], [])
+        same_shape = [c[0] for c in chain] == [c[0] for c in (self._running or [])]
+        live_ok = bool(chain) and same_shape and self._live()
+        self.win.apply_master_fx(restart=not live_ok)
+        self._running = chain
         self._refresh_note()
 
 
@@ -1241,8 +1390,8 @@ class MonitorPage(QWidget):
         pl.addWidget(self.map_in_lbl)
         row = QHBoxLayout()
         row.setSpacing(D.px(6))
-        self.minus = mk_button("−", "icon", lambda: self._nudge(-1))
-        self.plus = mk_button("+", "icon", lambda: self._nudge(+1))
+        self.minus = RepeatButton("−", self._nudge, -1, big_steps=False)
+        self.plus = RepeatButton("+", self._nudge, +1, big_steps=False)
         self.map_out_lbl = QLabel("plays —")
         self.map_out_lbl.setObjectName("status")
         self.map_out_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2066,7 +2215,7 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(bar)
         h.setContentsMargins(D.px(8), D.px(8), D.px(8), D.px(8))
         h.setSpacing(D.px(6))
-        self.vol_down = mk_button("−", "icon", lambda: self.nudge_volume(-1))
+        self.vol_down = RepeatButton("−", self.nudge_volume, -1, big_steps=False)
         self.slider = TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
         self.slider.setFixedWidth(D.px(116))
@@ -2074,7 +2223,7 @@ class MainWindow(QMainWindow):
         self.slider.sliderPressed.connect(lambda: setattr(self, "_slider_busy", True))
         self.slider.sliderReleased.connect(self._slider_released)
         self.slider.valueChanged.connect(self._slider_changed)
-        self.vol_up = mk_button("+", "icon", lambda: self.nudge_volume(+1))
+        self.vol_up = RepeatButton("+", self.nudge_volume, +1, big_steps=False)
         self.vol_lbl = QLabel("70%")
         self.vol_lbl.setObjectName("stat")
         self.vol_lbl.setFixedWidth(D.px(44))
@@ -2284,6 +2433,20 @@ class MainWindow(QMainWindow):
         self.mode = mode
         self.apply_mode()
         self.show_page("kits")
+        self.recall_last_sound(mode)
+
+    def recall_last_sound(self, mode: str) -> None:
+        """Back on a library tab, the sound you last played there comes back by itself."""
+        if mode == "live":
+            return
+        last = (self.settings.get("last_kit_by_type") or {}).get(mode)
+        if not last:
+            return
+        kit = next((k for k in self.kits if k["id"] == last and k.get("type", "drums") == mode
+                    and k.get("available", True) and not k.get("hidden")), None)
+        if kit is None or (self.engine.current_kit or {}).get("id") == kit["id"]:
+            return
+        self.select_kit(kit, user_tap=False)
 
     def favourite_kits(self) -> list[dict]:
         by_id = {k["id"]: k for k in self.kits if not k.get("hidden")}
@@ -2378,6 +2541,10 @@ class MainWindow(QMainWindow):
         self.router.all_notes_off()
         self.router.set_map(kit.get("midi_map"))
         self._sync_looper_kit(kit)
+        by_type = self.settings.setdefault("last_kit_by_type", {})
+        if by_type.get(kit.get("type", "drums")) != kit["id"]:
+            by_type[kit.get("type", "drums")] = kit["id"]
+            config.save_settings(self.settings)
         self.visualizer.set_visual_map(kit.get("visual_map"))
         self.browser.show_banner("")
         if kit.get("type", "drums") != self.mode and self.mode != "live":
@@ -2407,13 +2574,17 @@ class MainWindow(QMainWindow):
         if show:
             self.show_page("kits")
 
-    def apply_master_fx(self) -> None:
-        """Rebuild master.carxp from settings and swap it in (or out) live."""
+    def apply_master_fx(self, restart: bool = True) -> None:
+        """Rebuild master.carxp from settings; restart=True swaps the rack (gapless), False only writes the file
+        for the next start because the running rack was already updated live."""
         def run() -> None:
             path, note = fxchain.build_master_chain(self.settings)
             if path is None and fxchain.master_is_on(self.settings) and note not in ("off", ""):
                 log.warning("master fx: %s", note)
-            self.engine.set_master_fx("master" if path is not None else "off")
+            if restart or (path is None) != (not fxchain.master_is_on(self.settings)):
+                self.engine.set_master_fx("master" if path is not None else "off")
+            else:
+                self.settings["master_fx"] = "master" if path is not None else "off"
         threading.Thread(target=run, name="master-fx", daemon=True).start()
         self.update_top()
 
@@ -3025,6 +3196,7 @@ def main() -> int:
                                   ("busdialog", lambda: tracks_ui.BusDialog(win, win, win.tracks, "b")),
                                   ("masterdialog", lambda: tracks_ui.MasterDialog(win, win, win.tracks)),
                                   ("options", lambda: tracks_ui.OptionsDialog(win, win.record_page)),
+                                  ("source", lambda: tracks_ui.SourceDialog(win, win.tracks)),
                                   ("mix", lambda: tracks_ui.MixDialog(win, win.record_page)),
                                   ("keyboard", lambda: tracks_ui.TextDialog(win, "Track name", "Vocals"))):
                     d = dlg()

@@ -79,6 +79,44 @@ class MasterChain(unittest.TestCase):
         self.assertEqual(hall["late_level"], 25)
         self.assertEqual(hall["dry_level"], 100)
 
+    def test_mute_keeps_the_plugin_but_inactive(self):
+        base = {"echo": "tape", "echo_time_ms": 300, "echo_feedback": 40, "echo_mix": 30, "reverb": "hall",
+                "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 20, "echo_mute": True}
+        path, _ = self.build(base)
+        text = path.read_text()
+        self.assertIn("<Active>No</Active>", text)
+        self.assertIn("<Active>Yes</Active>", text)
+        chain, notes = fxchain.stages(fxchain.master_settings({"master": base}), URIS)
+        self.assertEqual([c[3] for c in chain], [False, True])
+        self.assertIn("(muted)", fxchain.describe_master({"master": base}))
+
+    def test_lv2info_parse_and_osc(self):
+        text = """
+Port 0:
+	Type:        http://lv2plug.in/ns/lv2core#AudioPort
+	             http://lv2plug.in/ns/lv2core#InputPort
+	Symbol:      in_l
+Port 1:
+	Type:        http://lv2plug.in/ns/lv2core#ControlPort
+	             http://lv2plug.in/ns/lv2core#InputPort
+	Symbol:      bypass
+Port 2:
+	Type:        http://lv2plug.in/ns/lv2core#ControlPort
+	             http://lv2plug.in/ns/lv2core#OutputPort
+	Symbol:      meter
+Port 3:
+	Type:        http://lv2plug.in/ns/lv2core#ControlPort
+	             http://lv2plug.in/ns/lv2core#InputPort
+	Symbol:      feedback
+"""
+        idx = fxchain.parse_lv2info(text)
+        self.assertEqual(idx, {"bypass": 0, "meter": 1, "feedback": 2})
+        msg = fxchain.osc_message("/Carla/0/set_parameter_value", [2, 0.5])
+        self.assertEqual(msg[:28], b"/Carla/0/set_parameter_value")
+        self.assertIn(b",if\x00", msg)
+        self.assertEqual(len(msg) % 4, 0)
+        self.assertEqual(msg[-8:], b"\x00\x00\x00\x02" + b"\x3f\x00\x00\x00")
+
     def test_echo_wash_above_100_percent(self):
         """100 % = unity loop (repeats forever); 101-120 % keeps the loop at unity and raises the echo level."""
         base = {"echo": "digital", "echo_time_ms": 300, "echo_mix": 30, "reverb": "off"}

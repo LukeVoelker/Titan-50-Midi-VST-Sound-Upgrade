@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import signal
 import subprocess
 import sys
@@ -45,8 +46,9 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 import carla_state
+import fxchain
 import pipewire as pw
-from config import (DEMO, ENGINE_CLIENT_NAME, MIDI_PORT_NAME, carla_state_dir,
+from config import (CARLA_STATE_DIR, DEMO, ENGINE_CLIENT_NAME, MIDI_PORT_NAME, carla_state_dir,
                     expand_path, find_chain, save_settings)
 
 try:
@@ -308,7 +310,54 @@ def build_fx_command(kit: dict, settings: dict) -> tuple[list[str], dict, str | 
             raise KitError(f"fx chain '{fx}' not found (run scripts/make-chains.py)")
         path = str(chain)
     env = base_env(settings)
+    # Live control of the running rack: a fixed OSC port in a private Carla config (Carla reads
+    # $XDG_CONFIG_HOME/falkTX/Carla2.conf), and a client name of our own so the OSC paths are known.
+    env["CARLA_CLIENT_NAME"] = FX_CLIENT_NAME
+    xdg = fx_config_home()
+    if xdg:
+        env["XDG_CONFIG_HOME"] = xdg
     return ["carla-rack", "-n", path], env, str(Path(path).parent)
+
+
+FX_CLIENT_NAME = "SoundJam_FX"
+FX_OSC_PORT = 22770
+
+
+def fx_config_home() -> str | None:
+    """A private XDG_CONFIG_HOME for the effects rack with Carla's OSC server on a fixed UDP port."""
+    try:
+        home = Path(CARLA_STATE_DIR).parent / "carla-fx-config"
+        d = home / "falkTX"
+        d.mkdir(parents=True, exist_ok=True)
+        conf = d / "Carla2.conf"
+        text = ("[OSC]\nEnabled=true\nTCPEnabled=false\nTCPRandom=false\nUDPEnabled=true\n"
+                f"UDPNumber={FX_OSC_PORT}\nUDPRandom=false\n")
+        if not conf.exists() or conf.read_text() != text:
+            conf.write_text(text)
+        return str(home)
+    except OSError:
+        return None
+
+
+def parse_udp_ports(ss_text: str, pid: int) -> list[int]:
+    """UDP ports a process listens on, from `ss -lunp` output."""
+    ports = []
+    for line in ss_text.splitlines():
+        if f"pid={pid}," not in line and f"pid={pid})" not in line:
+            continue
+        m = re.search(r":(\d+)\s+\S+\s+users:", line)
+        if m:
+            ports.append(int(m.group(1)))
+    return ports
+
+
+def udp_port_of_pid(pid: int) -> int | None:
+    try:
+        out = subprocess.run(["ss", "-lunp"], capture_output=True, text=True, timeout=4).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ports = parse_udp_ports(out, pid)
+    return ports[0] if ports else None
 
 
 # --------------------------------------------------------------------------- #
@@ -725,6 +774,47 @@ class EngineManager(QObject):
         return None
 
     # ---- master FX (global effects chain) -----------------------------------
+    # ---- live control of the effects rack (Carla OSC) -----------------------
+    def fx_osc_target(self) -> tuple[str, int, str] | None:
+        """(host, UDP port, OSC name) of the running master-effects rack, found from the process itself:
+        the port it bound (ss) and its PipeWire client name (= Carla's OSC name). None when no rack runs."""
+        with self._proc_lock:
+            fx = next((m for m in self._procs if m.role == "fx"), None)
+        if fx is None or fx.proc.poll() is not None:
+            self._fx_osc = None
+            return None
+        cached = getattr(self, "_fx_osc", None)
+        if cached and cached[0] == fx.pid:
+            return cached[1]
+        port = udp_port_of_pid(fx.pid)
+        if not port:
+            return None
+        name = (fx.nodes[0].name if fx.nodes else "") or FX_CLIENT_NAME
+        target = ("127.0.0.1", int(port), str(name))
+        self._fx_osc = (fx.pid, target)
+        return target
+
+    def fx_live(self, plugin_index: int, params: dict[int, float], active: bool | None = None) -> bool:
+        """Push parameter values (Carla parameter index -> value) and/or the bypass state to the running rack.
+        Returns False when there is no rack to talk to (the caller restarts the chain instead)."""
+        target = self.fx_osc_target()
+        if target is None:
+            return False
+        host, port, name = target
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                for idx, val in params.items():
+                    sock.sendto(fxchain.osc_message(f"/{name}/{plugin_index}/set_parameter_value", [int(idx), float(val)]), (host, port))
+                if active is not None:
+                    sock.sendto(fxchain.osc_message(f"/{name}/{plugin_index}/set_active", [1 if active else 0]), (host, port))
+            finally:
+                sock.close()
+        except OSError as exc:
+            log.warning("fx live update failed: %s", exc)
+            return False
+        return True
+
     def set_master_fx(self, name: str | None) -> None:
         """Select the global effects chain ('off' = none). Swaps the fx process live."""
         self.settings["master_fx"] = name or "off"

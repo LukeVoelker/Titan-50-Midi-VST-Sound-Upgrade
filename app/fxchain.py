@@ -19,8 +19,10 @@ settings["master"] = {
 from __future__ import annotations
 
 import logging
+import json
 import os
 import re
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -36,8 +38,8 @@ REVERB_TYPES = [("off", "Off"), ("spring", "Spring"), ("room", "Room"), ("plate"
                 ("hall", "Hall"), ("cathedral", "Cathedral"), ("ambience", "Ambience")]
 
 DEFAULT_MASTER = {
-    "echo": "off", "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25,
-    "reverb": "off", "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 25,
+    "echo": "off", "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25, "echo_mute": False,
+    "reverb": "off", "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 25, "reverb_mute": False,
 }
 
 CALF_DELAY = r"calf\.sourceforge\.net/plugins/VintageDelay$"
@@ -201,10 +203,10 @@ HEADER = """<?xml version='1.0' encoding='UTF-8'?>
 FOOTER = "</CARLA-PROJECT>\n"
 
 
-def plugin_xml(uri: str, name: str, params: dict) -> str:
+def plugin_xml(uri: str, name: str, params: dict, active: bool = True) -> str:
     out = [f"\n <!-- {escape(name)} -->", " <Plugin>", "  <Info>", "   <Type>LV2</Type>",
            f"   <Name>{escape(name)}</Name>", f"   <URI>{escape(uri)}</URI>", "  </Info>", "  <Data>",
-           "   <Active>Yes</Active>", "   <ControlChannel>1</ControlChannel>"]
+           f"   <Active>{'Yes' if active else 'No'}</Active>", "   <ControlChannel>1</ControlChannel>"]
     for i, (sym, val) in enumerate(params.items()):
         out += ["   <Parameter>", f"    <Index>{i}</Index>", f"    <Name>{escape(sym)}</Name>",
                 f"    <Symbol>{escape(sym)}</Symbol>", f"    <Value>{val}</Value>", "   </Parameter>"]
@@ -223,15 +225,117 @@ def master_is_on(settings: dict) -> bool:
     return m.get("echo", "off") != "off" or m.get("reverb", "off") != "off"
 
 
+# --------------------------------------------------------------------------- #
+# live control of the running chain: Carla's parameter indices and OSC
+# --------------------------------------------------------------------------- #
+_PORT_CACHE: dict[str, dict[str, int]] = {}
+
+
+def parse_lv2info(text: str) -> dict[str, int]:
+    """symbol -> Carla parameter index from `lv2info <uri>` output. Carla numbers the control ports (inputs and
+    outputs alike) in port order and skips audio / event ports, so the k-th control port is parameter k."""
+    out: dict[str, int] = {}
+    k = 0
+    block_is_control = False
+    symbol = None
+    for line in text.splitlines() + ["Port end:"]:
+        st = line.strip()
+        if st.startswith("Port ") and st.endswith(":"):
+            if symbol is not None and block_is_control:
+                out[symbol] = k
+                k += 1
+            block_is_control, symbol = False, None
+            continue
+        if st.startswith("Type:") or (st.startswith("http://") and "lv2core#" in st):
+            if "lv2core#ControlPort" in st:
+                block_is_control = True
+        elif st.startswith("Symbol:"):
+            symbol = st.split(":", 1)[1].strip()
+    return out
+
+
+def param_indices_cached(uri: str) -> dict[str, int] | None:
+    """The cached table only (never runs lv2info): None until param_indices() has been called for the uri."""
+    return _PORT_CACHE.get(uri)
+
+
+def warm_param_indices(uris: list[str]) -> None:
+    for u in uris:
+        param_indices(u)
+
+
+def param_indices(uri: str) -> dict[str, int]:
+    """Carla parameter index per control-port symbol of an LV2 plugin (lv2info, cached on disk and in memory)."""
+    if uri in _PORT_CACHE:
+        return _PORT_CACHE[uri]
+    cache = CHAINS_DIR / "lv2-params.json"
+    table: dict = {}
+    try:
+        table = json.loads(cache.read_text())
+    except (OSError, ValueError):
+        table = {}
+    if uri not in table:
+        try:
+            res = subprocess.run(["lv2info", uri], capture_output=True, text=True, timeout=30)
+            table[uri] = parse_lv2info(res.stdout) if res.returncode == 0 else {}
+        except (OSError, subprocess.SubprocessError):
+            table[uri] = {}
+        try:
+            CHAINS_DIR.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(table, indent=1))
+        except OSError:
+            pass
+    _PORT_CACHE[uri] = {k: int(v) for k, v in (table.get(uri) or {}).items()}
+    return _PORT_CACHE[uri]
+
+
+def osc_message(path: str, args: list) -> bytes:
+    """A binary OSC 1.0 message; ints, floats and strings."""
+    def pad(b: bytes) -> bytes:
+        return b + b"\x00" * (4 - len(b) % 4)
+    tags = ","
+    body = b""
+    for a in args:
+        if isinstance(a, bool) or isinstance(a, int):
+            tags += "i"
+            body += struct.pack(">i", int(a))
+        elif isinstance(a, float):
+            tags += "f"
+            body += struct.pack(">f", a)
+        else:
+            tags += "s"
+            body += pad(str(a).encode("utf-8"))
+    return pad(path.encode("utf-8")) + pad(tags.encode("ascii")) + body
+
+
 def describe_master(settings: dict) -> str:
     """Short label for the FX button: 'Tape + Hall', 'Hall', 'off'."""
     m = master_settings(settings)
     parts = []
     if m.get("echo", "off") != "off":
-        parts.append(ECHO_LABEL.get(m["echo"], m["echo"]).replace(" Echo", "").replace(" Delay", ""))
+        parts.append(ECHO_LABEL.get(m["echo"], m["echo"]).replace(" Echo", "").replace(" Delay", "")
+                     + (" (muted)" if m.get("echo_mute") else ""))
     if m.get("reverb", "off") != "off":
-        parts.append(REVERB_LABEL.get(m["reverb"], m["reverb"]))
+        parts.append(REVERB_LABEL.get(m["reverb"], m["reverb"]) + (" (muted)" if m.get("reverb_mute") else ""))
     return " + ".join(parts) if parts else "off"
+
+
+def stages(m: dict, uris: list[str] | None = None) -> tuple[list[tuple[str, str, dict, bool]], list[str]]:
+    """The chain for master settings `m`: [(uri, name, params, active)], notes. A muted slot stays in the chain
+    but inactive (bypassed), so muting never changes the chain's shape and can be done live."""
+    uris = installed_uris() if uris is None else uris
+    out = []
+    notes = []
+    for slot, key in ((echo_plugin, "echo"), (reverb_plugin, "reverb")):
+        res = slot(m, uris)
+        if res is None:
+            kind = m.get(key, "off")
+            if kind != "off":
+                notes.append(f"no plugin for {kind}")
+            continue
+        uri, name, params = res
+        out.append((uri, name, params, not bool(m.get(key + "_mute", False))))
+    return out, notes
 
 
 def build_master_chain(settings: dict, out_dir: Path | None = None, uris: list[str] | None = None) -> tuple[Path | None, str]:
@@ -242,20 +346,10 @@ def build_master_chain(settings: dict, out_dir: Path | None = None, uris: list[s
     m = master_settings(settings)
     if not master_is_on(settings):
         return None, "off"
-    uris = installed_uris() if uris is None else uris
-    stages = []
-    notes = []
-    for slot in (echo_plugin, reverb_plugin):
-        res = slot(m, uris)
-        if res is None:
-            kind = m.get("echo" if slot is echo_plugin else "reverb", "off")
-            if kind != "off":
-                notes.append(f"no plugin for {kind}")
-            continue
-        stages.append(res)
-    if not stages:
+    chain, notes = stages(m, uris)
+    if not chain:
         return None, "; ".join(notes) or "no plugins installed"
-    xml = HEADER + "".join(plugin_xml(u, n, p) for u, n, p in stages) + FOOTER
+    xml = HEADER + "".join(plugin_xml(u, n, p, active) for u, n, p, active in chain) + FOOTER
     folder = out_dir or CHAINS_DIR
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "master.carxp"

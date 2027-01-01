@@ -231,8 +231,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 * Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing and which MIDI input is live.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb; feedback up to 100 % repeats
-  forever, 101-120 % is the wash range where the echo swamps the dry sound), **Loop**,
+* Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
   **Record**, **⚙ Settings**, and the power button (shutdown / reboot with confirmation). The lit tab is the page
   on screen; while a take runs, the Loop or Record tab shows ● or ▶ from any page.
 * Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
@@ -250,6 +249,17 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
   instrument keeps its timing.
 * MIDI monitor (Settings): last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
   − / + to pick what it should play, **Save**), engine log, test note.
+* Each library tab remembers the sound you last played there: tap **Keys** and your last keys sound loads, tap
+  **Drums** and the kit comes back.
+* Every − / + button repeats while you hold it and speeds up (tempo, volume, click volume, nudge, pad mapping).
+
+### FX page
+
+Echo and reverb, each with a type and three knobs. The knobs work on the running effects at once; changing a
+type reloads the chain without a gap in the sound. The small speaker next to **ECHO** and **REVERB** mutes that
+effect (bypassed, its settings kept) and brings it back. Echo feedback up to 100 % repeats forever; 101-120 %
+is the wash range, where the echo swamps the dry sound (the delay's loop cannot go above unity, so the wash gets
+louder and denser rather than swelling by itself).
 
 ### A plugin's own window
 
@@ -290,6 +300,12 @@ time, and everything else behind **Settings** and **Mix**.
   by dragging the handles of the bar, then overdubbed as often as you like - a raw demo and multitrack recorder,
   not a DAW.
 
+**From:** lists the instrument you hear and every audio input that is plugged in at that moment: an interface's
+inputs in stereo pairs and singly, and USB microphones (a plug-and-play mic, a Blue Yeti), marked as such. Pick
+an input and it is heard through the speakers; the dialog shows a live level meter (yellow above −6 dB, red when
+it clips) and − / + for the input gain, so the level is set before the take. Plug something in later and tap
+**Rescan inputs**.
+
 The flow on both pages: **● RECORD** (the count-in counts a bar, or the hi-hat / first hit / control pad starts the
 take, as chosen under Settings → *A take starts with*) → the page shows the bar filling and the time → the take plays
 → **● RECORD MORE** puts the next layer on top, **▶ Play / ■ Stop**, **Undo** removes the newest layer. The name at the
@@ -307,8 +323,10 @@ hit, the engine keeps two seconds of history so that hit's attack is kept.
 
 * **Settings** (the page's own, not the ⚙ tab): **Tempo** − / + or **TAP** (whole BPM); **Time signature** 2/4 … 7/8;
   **Bars** as whole phrases of the signature (4/4 offers 1 2 4 8 16 32 64, 3/4 1 3 6 12 24 48, 5/4 1 5 10 20 40,
-  7/8 1 7 14 28 56); **A take starts with** Count-in (one bar of clicks) / Hi-hat / Any hit / Control pad; click
-  while recording, click while playing; **Hear the input** routes a mic or line input to the speakers while you play.
+  7/8 1 7 14 28 56); **A take starts with** Count-in (**1 or 2 bars** of clicks) / Hi-hat / Any hit / Control pad
+  (**Set pad** listens to the drums only; **No pad** clears it); **Click** while recording, while playing, its
+  **tone** (woodblock, claves, cowbell, hi-hat, clap, triangle, sticks) and **volume**. A mic or line input chosen
+  under **From:** is heard through the speakers by itself.
   With the hi-hat: the first hit (or pedal chick) is bar 1, beat 1, on the hit itself; on Keys and Guitar the hi-hat is
   swallowed, so the pedal is your foot switch there too. A loop take stops itself after the chosen bars and starts
   playing; a recording runs until **■ Done**.
@@ -332,9 +350,11 @@ hit, the engine keeps two seconds of history so that hit's attack is kept.
   with the average early/late bias; live while you record and play along, the last take's score stays on screen.
 
 ![Settings](docs/screenshots/options.png) ![Mix](docs/screenshots/mix.png)
+![Record from](docs/screenshots/source.png)
 ![Track mix](docs/screenshots/track.png) ![Buses](docs/screenshots/bus.png) ![Master](docs/screenshots/master.png)
 
-Tempo, signature and bar count lock once a piece has layers: **New** starts another one. Without numpy/scipy or
+Tempo, signature and bar count lock while a piece has layers; remove the layers (Undo) or tap **New** and they
+are free again. Without numpy/scipy or
 `pw-cat` on the device the looper falls back to MIDI-only loops (one instrument, replayed through the current preset);
 the System check says so. RAM stays small on the 4 GB NUC: layers are memory-mapped from disk, the effects are shared
 buses, the recorder streams to disk.

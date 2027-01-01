@@ -26,6 +26,18 @@ SOUNDFONT_CANDIDATES = (
 )
 CLIENT_NAME = "SoundJam_Click"
 ACCENT_NOTE, BEAT_NOTE, SUB_NOTE = 76, 77, 37      # GM: high woodblock, low woodblock, side stick
+# click tones: name -> (accent note, beat note, sub note) on the GM percussion channel
+TONES = {
+    "woodblock": (76, 77, 37),      # hi / lo wood block, side stick
+    "claves": (75, 75, 37),
+    "cowbell": (56, 56, 37),
+    "hihat": (42, 42, 42),          # closed hi-hat
+    "clap": (39, 39, 37),
+    "triangle": (81, 80, 80),       # open / mute triangle
+    "sticks": (31, 31, 31),
+}
+TONE_LABELS = {"woodblock": "Woodblock", "claves": "Claves", "cowbell": "Cowbell", "hihat": "Hi-hat", "clap": "Clap",
+               "triangle": "Triangle", "sticks": "Sticks"}
 
 
 def find_soundfont() -> str | None:
@@ -92,11 +104,12 @@ class ClickEngine:
         except (OSError, ValueError) as exc:
             log.warning("click: %s", exc)
 
-    def beat(self, kind: str = "beat", volume: float = 1.0) -> None:
-        """kind: accent (bar start) | beat | sub (eighths in 6/8)."""
+    def beat(self, kind: str = "beat", volume: float = 1.0, tone: str = "woodblock") -> None:
+        """kind: accent (bar start) | beat | sub (eighths in 6/8); tone: a key of TONES."""
         if not self.running and not self.start():
             return
-        note, vel = {"accent": (ACCENT_NOTE, 118), "sub": (SUB_NOTE, 70)}.get(kind, (BEAT_NOTE, 96))
+        accent_n, beat_n, sub_n = TONES.get(tone, TONES["woodblock"])
+        note, vel = {"accent": (accent_n, 118), "sub": (sub_n, 70)}.get(kind, (beat_n, 96))
         vel = max(1, min(127, int(vel * max(0.0, min(1.0, volume)))))
         self._cmd(f"noteon 9 {note} {vel}")
 

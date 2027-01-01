@@ -168,31 +168,132 @@ class TextDialog(QDialog):
 # dialogs: record source, one track, master effects
 # --------------------------------------------------------------------------- #
 class SourceDialog(QDialog):
+    """Where a take is recorded from: the instrument you hear, or any audio input that is plugged in right now
+    (interfaces in stereo pairs and mono, USB microphones). For an input: a live level meter and the input
+    gain, to set the level before the take."""
+
     def __init__(self, parent, session):
         super().__init__(parent)
-        frameless(self, 720, 420)
+        frameless(self, 740, 440)
         self.session = session
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(14), px(10), px(14), px(10))
         lay.setSpacing(px(6))
-        lay.addWidget(heading("Record from"))
-        area, inner = scroll_area()
-        for s in session.sources():
-            b = M.ToggleButton(s["label"], s["key"] == session.source_key, kind="flat")
+        head = QHBoxLayout()
+        head.addWidget(heading("Record from"), 1)
+        head.addWidget(flat("Rescan inputs", self._rebuild, width=120))
+        lay.addLayout(head)
+        self.area, self.inner = scroll_area()
+        lay.addWidget(self.area, 1)
+        # level + gain for the chosen input
+        meter_row = QHBoxLayout()
+        meter_row.setSpacing(px(8))
+        self.meter_lbl = QLabel("Level")
+        self.meter_lbl.setObjectName("stat")
+        meter_row.addWidget(self.meter_lbl)
+        from PySide6.QtWidgets import QProgressBar
+        self.meter = QProgressBar()
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.meter.setFixedHeight(px(14))
+        meter_row.addWidget(self.meter, 1)
+        self.peak_lbl = QLabel("")
+        self.peak_lbl.setObjectName("value")
+        self.peak_lbl.setFixedWidth(px(70))
+        self.peak_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        meter_row.addWidget(self.peak_lbl)
+        lay.addLayout(meter_row)
+        gain_row = QHBoxLayout()
+        gain_row.setSpacing(px(8))
+        g = QLabel("Input gain")
+        g.setObjectName("stat")
+        gain_row.addWidget(g)
+        self.gain_minus = M.RepeatButton("−", self._gain, -1, kind="flat", big_steps=False)
+        self.gain_minus.setFixedSize(px(48), px(36))
+        gain_row.addWidget(self.gain_minus)
+        self.gain_lbl = QLabel("")
+        self.gain_lbl.setObjectName("value")
+        self.gain_lbl.setFixedWidth(px(64))
+        self.gain_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        gain_row.addWidget(self.gain_lbl)
+        self.gain_plus = M.RepeatButton("+", self._gain, +1, kind="flat", big_steps=False)
+        self.gain_plus.setFixedSize(px(48), px(36))
+        gain_row.addWidget(self.gain_plus)
+        self.hint = QLabel("")
+        self.hint.setObjectName("stat")
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        gain_row.addWidget(self.hint, 1)
+        gain_row.addWidget(M.mk_button("Done", "accent", self.accept, width=130))
+        lay.addLayout(gain_row)
+        self._hold = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(100)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        clear_layout(self.inner)
+        cur = self.session.source_key
+        for s_ in self.session.sources():
+            kind = "" if s_["key"] == "instrument" else self.session.source_kind(s_["label"])
+            text = s_["label"] + ("   · microphone" if kind == "mic" else "")
+            b = M.ToggleButton(text, s_["key"] == cur, kind="flat")
             b.setFixedHeight(px(44))
-            b.clicked.connect(lambda _=False, k=s["key"]: self._pick(k))
-            inner.insertWidget(inner.count() - 1, b)
-        note = QLabel("The instrument = what you hear (drums, keys or guitar, with the master effects).\n"
-                      "An interface input records the raw signal (Behringer, mixer, microphone).")
+            b.setStyleSheet("text-align: left; padding-left: %dpx;" % px(12))
+            b.clicked.connect(lambda _=False, k=s_["key"]: self._pick(k))
+            self.inner.insertWidget(self.inner.count() - 1, b)
+        note = QLabel("The instrument = what you hear (drums, keys or guitar, with the master effects). An input records "
+                      "the raw signal and is heard through the speakers while it is chosen. Plug a microphone or "
+                      "interface in and tap Rescan inputs.")
         note.setObjectName("stat")
         note.setWordWrap(True)
-        inner.insertWidget(inner.count() - 1, note)
-        lay.addWidget(area, 1)
-        lay.addWidget(M.mk_button("Close", "big", self.accept))
+        self.inner.insertWidget(self.inner.count() - 1, note)
+        self._refresh_gain()
 
     def _pick(self, key: str) -> None:
         self.session.set_source(key)
-        self.accept()
+        self._rebuild()
+
+    def _refresh_gain(self) -> None:
+        is_input = self.session.source_key != "instrument"
+        for w in (self.gain_minus, self.gain_plus, self.gain_lbl, self.meter, self.peak_lbl, self.meter_lbl):
+            w.setEnabled(is_input)
+        if not is_input:
+            self.gain_lbl.setText("—")
+            self.hint.setText("pick an input to set its level")
+            self.meter.setValue(0)
+            self.peak_lbl.setText("")
+            return
+        gain = self.session.input_gain()
+        self.gain_lbl.setText(f"{int(round(gain * 100))} %" if gain is not None else "?")
+        self.hint.setText("play or sing at your loudest: the bar should reach the right without turning red")
+
+    def _gain(self, d: int) -> None:
+        gain = self.session.input_gain()
+        if gain is None:
+            return
+        new = max(0.0, min(1.5, round(gain + 0.05 * d, 2)))
+        if self.session.set_input_gain(new):
+            self.gain_lbl.setText(f"{int(round(new * 100))} %")
+
+    def _tick(self) -> None:
+        if self.session.source_key == "instrument":
+            return
+        peak = self.session.input_peak()
+        self._hold = max(peak, self._hold * 0.85)
+        import math
+        db = 20 * math.log10(max(1e-5, self._hold))
+        pct = int(max(0, min(100, (db + 60) / 60 * 100)))     # -60 dBFS .. 0 dBFS
+        self.meter.setValue(pct)
+        self.peak_lbl.setText(f"{db:.0f} dB" if self._hold > 1e-4 else "silent")
+        hot = self._hold >= 0.98
+        self.meter.setStyleSheet("QProgressBar::chunk { background: #ff6b5a; }" if hot else
+                                 ("QProgressBar::chunk { background: #ffd166; }" if db > -6 else ""))
+
+    def done(self, r: int) -> None:
+        self._timer.stop()
+        super().done(r)
 
 
 class SliderRow(QWidget):
@@ -324,8 +425,10 @@ class TrackDialog(QDialog):
         lbl.setObjectName("stat")
         lbl.setFixedWidth(px(52))
         nudge_row.addWidget(lbl)
-        nudge_row.addWidget(flat("◀ 5 ms", lambda: self._nudge(-5)))
-        nudge_row.addWidget(flat("5 ms ▶", lambda: self._nudge(+5)))
+        for text, d in (("◀ 5 ms", -1), ("5 ms ▶", +1)):
+            b = M.RepeatButton(text, lambda k: self._nudge(5 * k), d, kind="flat", big_steps=False)
+            b.setFixedHeight(px(36))
+            nudge_row.addWidget(b)
         self.offset_lbl = QLabel("")
         self.offset_lbl.setObjectName("value")
         nudge_row.addWidget(self.offset_lbl, 1)
@@ -758,13 +861,17 @@ class OptionsDialog(QDialog):
         lay.addWidget(heading("Tempo"))
         trow = QHBoxLayout()
         trow.setSpacing(px(6))
-        trow.addWidget(flat("−", lambda: self._bpm(-1), width=56))
+        minus = M.RepeatButton("−", self._bpm, -1, kind="flat")
+        minus.setFixedSize(px(56), px(36))
+        trow.addWidget(minus)
         self.bpm_lbl = QLabel("120")
         self.bpm_lbl.setObjectName("title")
         self.bpm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.bpm_lbl.setFixedWidth(px(72))
         trow.addWidget(self.bpm_lbl)
-        trow.addWidget(flat("+", lambda: self._bpm(+1), width=56))
+        plus = M.RepeatButton("+", self._bpm, +1, kind="flat")
+        plus.setFixedSize(px(56), px(36))
+        trow.addWidget(plus)
         unit = QLabel("BPM")
         unit.setObjectName("stat")
         trow.addWidget(unit)
@@ -805,6 +912,13 @@ class OptionsDialog(QDialog):
             b.clicked.connect(lambda _=False, k=key: self._start(k))
             self.start_btns[key] = b
             srow.addWidget(b)
+        self.ci_btns = {}
+        for n in (1, 2):
+            b = M.ToggleButton(f"{n} bar{'s' if n == 2 else ''}", False, kind="flat")
+            b.setFixedHeight(px(36))
+            b.clicked.connect(lambda _=False, nn=n: self._count_in_bars(nn))
+            self.ci_btns[n] = b
+            srow.addWidget(b)
         self.pad_btn = flat("Set pad", self.lp.capture_control_pad)
         srow.addWidget(self.pad_btn)
         self.nopad_btn = flat("No pad", self.lp.clear_control_pad)
@@ -814,20 +928,29 @@ class OptionsDialog(QDialog):
         srow.addWidget(self.pad_lbl, 1)
         lay.addLayout(srow)
 
-        lay.addWidget(heading("Click and input"))
+        lay.addWidget(heading("Click"))
         orow = QHBoxLayout()
         orow.setSpacing(px(6))
         self.opt_btns = {}
-        for key, label in (("metronome", "Click while recording"), ("play_click", "Click while playing")):
+        for key, label in (("metronome", "While recording"), ("play_click", "While playing")):
             b = M.ToggleButton(label, False, kind="flat")
             b.setFixedHeight(px(36))
             b.clicked.connect(lambda _=False, k=key: self._flip(k))
             self.opt_btns[key] = b
             orow.addWidget(b)
-        self.monitor_btn = M.ToggleButton("Hear the input", False, kind="flat")
-        self.monitor_btn.setFixedHeight(px(36))
-        self.monitor_btn.clicked.connect(self._monitor)
-        orow.addWidget(self.monitor_btn)
+        self.tone_btn = flat("Tone: Woodblock", self._tone, width=150)
+        orow.addWidget(self.tone_btn)
+        vol_minus = M.RepeatButton("−", self._click_volume, -1, kind="flat", big_steps=False)
+        vol_minus.setFixedSize(px(44), px(36))
+        orow.addWidget(vol_minus)
+        self.vol_lbl = QLabel("")
+        self.vol_lbl.setObjectName("value")
+        self.vol_lbl.setFixedWidth(px(52))
+        self.vol_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        orow.addWidget(self.vol_lbl)
+        vol_plus = M.RepeatButton("+", self._click_volume, +1, kind="flat", big_steps=False)
+        vol_plus.setFixedSize(px(44), px(36))
+        orow.addWidget(vol_plus)
         orow.addStretch(1)
         lay.addLayout(orow)
         lay.addStretch(1)
@@ -889,16 +1012,31 @@ class OptionsDialog(QDialog):
         self.lp.set_option(key, not getattr(self.lp.cfg, key))
         self._sync()
 
-    def _monitor(self) -> None:
-        on = not self.s.monitoring
-        if on and self.s.source_key == "instrument":
-            self.win.toast("The instrument is heard anyway; this is for a mic or line input")
-            self.monitor_btn.set_on(False)
-            return
-        ok = self.s.monitor(on)
-        self.monitor_btn.set_on(ok)
-        if on and not ok:
-            self.win.toast("Could not route the input to the speakers")
+    def _count_in_bars(self, n: int) -> None:
+        self.lp.set_option("count_in", True)
+        self.lp.set_option("count_in_bars", n)
+        self._sync()
+
+    def _tone(self) -> None:
+        import click as clickmod
+        keys = list(clickmod.TONES)
+        cur = self.lp.cfg.click_tone
+        nxt = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
+        self.lp.set_option("click_tone", nxt)
+        try:
+            self.win.click.beat("accent", self.lp.cfg.click_volume, nxt)      # hear it
+        except Exception:  # noqa: BLE001
+            pass
+        self._sync()
+
+    def _click_volume(self, d: int) -> None:
+        v = max(0.0, min(1.0, round(self.lp.cfg.click_volume + 0.05 * d, 2)))
+        self.lp.set_option("click_volume", v)
+        try:
+            self.win.click.beat("beat", v, self.lp.cfg.click_tone)
+        except Exception:  # noqa: BLE001
+            pass
+        self._sync()
 
     # -- display
     def _sync(self) -> None:
@@ -932,13 +1070,20 @@ class OptionsDialog(QDialog):
         self.nopad_btn.setVisible(note is not None or lp._capture_pad)
         for key, b in self.opt_btns.items():
             b.set_on(bool(getattr(cfg, key)))
-        self.monitor_btn.set_on(self.s.monitoring)
+        for n, b in self.ci_btns.items():
+            b.set_on(cfg.count_in and (2 if int(cfg.count_in_bars) >= 2 else 1) == n)
+            b.setVisible(bool(cfg.count_in))
+        import click as clickmod
+        self.tone_btn.setText("Tone: " + clickmod.TONE_LABELS.get(cfg.click_tone, cfg.click_tone))
+        self.vol_lbl.setText(f"{int(round(cfg.click_volume * 100))} %")
         self.fixed_lbl.setText("tempo, signature and length are fixed: this piece has layers" if lp.has_loop else "")
         click = self.win.click
         bits = ["click " + ("on" if click.running else ("ready" if click.available else "silent: " + (click.error or "no fluidsynth")))]
         if self.s.started:
             bits.append(self.s.status_text)
-        self.status_lbl.setText("  ·  ".join(bits))
+        text = "  ·  ".join(bits)
+        fm = self.status_lbl.fontMetrics()
+        self.status_lbl.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(80, self.status_lbl.width() - 6)))
 
 
 class MixDialog(QDialog):
@@ -1255,7 +1400,7 @@ class TakePage(QWidget):
         self.source_btn.setText("From: " + s.source_label())
         n_layers = len(song.tracks) if song else 0
         ts = f"{cfg.beats_per_bar}/{cfg.beat_unit}"
-        start_txt = "count-in" if cfg.count_in else {"hihat": "hi-hat starts", "any": "first hit starts",
+        start_txt = (f"{cfg.count_in_bars}-bar count-in" if int(cfg.count_in_bars) >= 2 else "count-in") if cfg.count_in else {"hihat": "hi-hat starts", "any": "first hit starts",
                                                       "pad": "control pad starts"}.get(cfg.start_trigger, "")
         loop = self.mode == "loop"
         setup = (f"{cfg.measures} bar{'s' if cfg.measures != 1 else ''} · {ts} · {cfg.bpm:g} BPM · {start_txt}" if loop
