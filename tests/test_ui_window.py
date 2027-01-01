@@ -132,7 +132,10 @@ class PluginWindowFlow(unittest.TestCase):
         win = self.win
         win.settings["plugin_ui_auto"] = True
         os.environ.setdefault("DISPLAY", ":0")
-        win.select_kit(self.kits[0], user_tap=False)        # a plugin preset: window opens
+        win.unclean_start = False
+        win.select_kit(self.kits[0], user_tap=False)        # an automatic load never opens a window
+        self.assertEqual(self.calls[-1], ("avl", False, False))
+        win.select_kit(self.kits[0], user_tap=True)         # a tap of yours does
         self.assertEqual(self.calls[-1], ("avl", True, False))
         self.assertTrue(win.plugin_window.active)
         win.step_kit(+1)                                    # Salamander: no window, SoundJam visible again
@@ -144,9 +147,14 @@ class PluginWindowFlow(unittest.TestCase):
         self.assertEqual(self.calls[-1], ("avl", True, False))
         self.assertNotIn("ds", [c[0] for c in self.calls])
         win.settings["plugin_ui_auto"] = False
-        win.select_kit(self.kits[2], user_tap=False)        # setting off: plain load, bar released
+        win.select_kit(self.kits[2], user_tap=True)         # setting off: plain load, bar released
         self.assertEqual(self.calls[-1], ("mt", False, False))
         self.assertFalse(win.plugin_window.active)
+        win.settings["plugin_ui_auto"] = True
+        win.unclean_start = True                            # after a crash: stays closed even for a tap
+        win.select_kit(self.kits[0], user_tap=True)
+        self.assertEqual(self.calls[-1], ("avl", False, False))
+        win.unclean_start = False
 
     def test_bar_process_when_possible(self):
         win = self.win

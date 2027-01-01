@@ -269,11 +269,15 @@ louder and denser rather than swelling by itself).
 
 Carla presets (TONE3000, Decent Sampler, the AVL drum kits, VST3 / CLAP plugins) have a window of their own.
 Settings → **Open the plugin window now** shows it; with **Presets open their plugin window** switched on, every tap
-on such a preset opens it. The window covers the whole touch screen, so SoundJam keeps a bar above it: **−** and
-**+** at the top switch to the neighbouring preset of the same library (its window opens if it has one), **Back**
-at the bottom left returns to SoundJam. Whatever you changed in the window is saved when you leave it. Should the
-bar not be available (no X display), the window closes by itself after the time you pick (2, 5 or 15 minutes),
-and never later than 30 minutes without a tap on the bar.
+of yours on such a preset opens it (automatic loads never do: start-up, a tab's last sound, MIDI program changes).
+The window covers the whole touch screen. On the default Wayland kiosk (Cage) it closes by itself after the time you
+pick (2, 5 or 15 minutes) and whatever you changed in it is saved; on the X11 kiosk SoundJam also keeps a bar above
+it: **−** and **+** at the top switch to the neighbouring preset of the same library, **Back** at the bottom left
+returns to SoundJam. The bar is off under Cage on purpose: Cage 0.2.1 crashes (an assertion in its XWayland code)
+when such a window is destroyed, which took the whole screen down six times in a row on the NUC. If you want the bar
+and the plugin windows in general, switch the kiosk to X11 (openbox): `sudo sed -i 's/^BACKEND=.*/BACKEND=openbox/'
+/etc/soundjam/kiosk.conf && soundjam update --force` installs the X11 packages and restarts; the same line with
+`cage` switches back. After a crash the next start keeps plugin windows closed until you open one yourself.
 
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
@@ -556,7 +560,8 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | "Titan 50 USB audio not found - using …" | the Titan was off at boot; it is re-linked automatically when it appears |
 | no sound but everything green | volume slider / mute; `Out:` button points at the right device; `soundjam hw` |
 | crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
-| a plugin's window covers the screen | that is the plugin window (Settings → *Open the plugin window now*, or *Presets open their plugin window*): **Back** at the bottom left returns, − / + switch presets. No bar visible: it closes by itself after the chosen 2 / 5 / 15 minutes. Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
+| a plugin's window covers the screen | that is the plugin window (Settings → *Open the plugin window now*, or *Presets open their plugin window*): on Cage it closes by itself after the chosen 2 / 5 / 15 minutes; on the X11 kiosk **Back** at the bottom left returns and − / + switch presets. Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
+| the screen restarts and the crash screen says `cage: xwayland/xwm.c ... Assertion` | a Cage bug when an X11 window (a plugin's) goes away; the app no longer opens plugin windows by itself and keeps them closed after a crash; for plugin windows use the X11 kiosk (see *A plugin's own window*) |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
 | want a shell | Ctrl+Alt+F2 (keyboard; logged in automatically, `sudo` asks no password - `setup.sh --keep-passwords` restores Ubuntu's prompts) or SSH (password); Ctrl+Alt+F1 returns to SoundJam; `soundjam logs` (the app's output is filed under its login session: `journalctl -t soundjam-kiosk`, not `-u`) |
 | `git pull` / `soundjam update` says "Could not resolve host" | no network: `soundjam net` shows addresses; cable in, or `soundjam wifi "Network name" "password"` (kept across reboots) |

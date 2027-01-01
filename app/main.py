@@ -2106,6 +2106,7 @@ class MainWindow(QMainWindow):
         self.tuner = tunermod.Tuner(settings)
         self.engine = EngineManager(settings, self)
         self.job: Job | None = None                 # the one background maintenance job (download, import, update)
+        self.unclean_start = self._check_unclean_start()
         self._job_refresh = QTimer(self)
         self._job_refresh.setSingleShot(True)
         self._job_refresh.setInterval(400)
@@ -2624,7 +2625,9 @@ class MainWindow(QMainWindow):
             kind = kit.get("type", "drums")
             self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}.get(kind, 0))
             self.router.set_demo_mode(kind)
-        want_ui = self.wants_plugin_window(kit) if show_ui is None else (show_ui and kit.get("engine") == "carla")
+        # a plugin window only for a tap of yours: the automatic loads (start-up, a tab's last sound, MIDI program
+        # changes) never open one, so a crash in a plugin window cannot repeat itself at every start
+        want_ui = (user_tap and self.wants_plugin_window(kit)) if show_ui is None else (show_ui and kit.get("engine") == "carla")
         if want_ui:
             if self.plugin_window.active and self.engine.ui_shown:
                 self.engine.save_plugin_state()            # the previous plugin keeps what was changed in its window
@@ -2884,6 +2887,29 @@ class MainWindow(QMainWindow):
         self.toast("Checking GitHub…")
         self.updates.check_now()
 
+    # ---- crash loop guard ----------------------------------------------------
+    RUN_MARKER = "running"
+
+    def _check_unclean_start(self) -> bool:
+        """A marker file lives while the app runs and goes at a clean close. Finding it at start means the last
+        run died (or the compositor took it down): the risky conveniences stay off for this run."""
+        try:
+            marker = config.CONFIG_DIR / self.RUN_MARKER
+            unclean = marker.exists()
+            config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            marker.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+        except OSError:
+            return False
+        if unclean:
+            log.warning("the previous run did not end cleanly: plugin windows stay closed this time")
+        return unclean
+
+    def _clear_run_marker(self) -> None:
+        try:
+            (config.CONFIG_DIR / self.RUN_MARKER).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     # ---- background jobs ---------------------------------------------------
     def start_job(self, kind: str, title: str, argv: list[str], messages: dict[int, str], on_done=None,
                   stoppable: bool = True) -> "Job | None":
@@ -3007,9 +3033,10 @@ class MainWindow(QMainWindow):
     PLUGIN_WINDOW_MINUTES = (2, 5, 15)
 
     def wants_plugin_window(self, kit: dict | None) -> bool:
-        """Settings -> 'Open plugin windows': every tap on a plugin preset opens its own window."""
+        """Settings -> 'Open plugin windows': every tap on a plugin preset opens its own window. Never after an
+        unclean start (a crash loop must not reopen what crashed), and never without a display."""
         return bool(kit and kit.get("engine") == "carla" and self.settings.get("plugin_ui_auto", False)
-                    and (plugin_window.bar_possible() or os.environ.get("DISPLAY")))
+                    and not self.unclean_start and os.environ.get("DISPLAY"))
 
     def open_plugin_window(self, kit: dict | None = None, minutes: int | None = None) -> None:
         """The plugin's own window (TONE3000 rig builder, Decent Sampler browser, a drum plugin's mixer) over the
@@ -3124,6 +3151,7 @@ class MainWindow(QMainWindow):
 
     # ---- Qt events ---------------------------------------------------------
     def closeEvent(self, e) -> None:
+        self._clear_run_marker()
         self.plugin_window.shutdown()
         self.stop_startup_sound()
         self.looper.shutdown()

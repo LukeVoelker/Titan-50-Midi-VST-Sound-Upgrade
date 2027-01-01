@@ -30,8 +30,17 @@ READY_TIMEOUT_MS = 4000
 
 
 def bar_possible() -> bool:
-    """Can the override-redirect bar run here? Linux needs an X display (Cage starts XWayland for plugin UIs)."""
+    """Can the override-redirect bar run here? It needs an X display that is a real X server: under the Wayland
+    kiosk (Cage + XWayland) it is off, because Cage 0.2.1 dies with an assertion in xwayland_surface_destroy when
+    such a window goes away (seen on the NUC, 2027-01-01: six crashes in a row). On the X11 kiosk (openbox) it
+    is native and safe. SOUNDJAM_PLUGIN_BAR=1 forces it on for a test."""
+    if os.environ.get("SOUNDJAM_PLUGIN_BAR") == "1":
+        return True
+    if os.environ.get("SOUNDJAM_PLUGIN_BAR") == "0":
+        return False
     if sys.platform.startswith("linux"):
+        if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            return False
         return bool(os.environ.get("DISPLAY"))
     return True
 
