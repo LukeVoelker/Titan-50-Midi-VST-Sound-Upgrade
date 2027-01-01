@@ -105,8 +105,9 @@ filter_pkgs() {       # drop names this distro does not have, warn about them
 # apt: wait for the unattended-upgrades lock a fresh Ubuntu holds for minutes after boot, make sure the
 # "universe" component (Carla, the plugins, jalv) is enabled, and never hide apt's own error text
 APT="apt-get -o DPkg::Lock::Timeout=900"
-# the Python side of the UI: Qt bindings, MIDI, process stats (apt names; pip names are in requirements.txt)
-PYQT_PKGS="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
+# the Python side of the UI: Qt bindings, MIDI, process stats, and numpy/scipy for the looper's audio layers and
+# the demo recorder (apt names; pip names are in requirements.txt)
+PYQT_PKGS="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil python3-numpy python3-scipy"
 
 if [ "$SKIP_APT" -eq 0 ]; then
     if command -v add-apt-repository >/dev/null 2>&1 && ! apt-cache policy 2>/dev/null | grep -q '/universe'; then
@@ -284,6 +285,8 @@ else
 fi
 PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/venv/bin/python3"
 log "UI Python: $PYBIN ($(sudo -u "$SOUNDJAM_USER" "$PYBIN" -c 'import PySide6.QtCore as c, sys; print("Python %d.%d, Qt %s" % (sys.version_info[:2] + (c.qVersion(),)))' 2>/dev/null || echo '?'))"
+sudo -u "$SOUNDJAM_USER" "$PYBIN" -c "import numpy, scipy" >/dev/null 2>&1 \
+    || warn "numpy/scipy missing for $PYBIN: the looper records MIDI only, no audio layers or demo recorder (sudo apt install python3-numpy python3-scipy)"
 
 # ----------------------------------------------------------------------------- PipeWire JACK shim
 log "enabling the PipeWire JACK library system-wide"
