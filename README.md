@@ -231,7 +231,8 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing and which MIDI input is live.
+* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing, RAM, CPU and latency. The MIDI
+  input is under Settings → MIDI input (and the MIDI monitor).
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
 * Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
@@ -303,8 +304,9 @@ time, and everything else behind **Settings** and **Mix**.
   by dragging the handles of the bar, then overdubbed as often as you like - a raw demo and multitrack recorder,
   not a DAW.
 
-**From:** lists the instrument you hear and every audio input that is plugged in at that moment: an interface's
-inputs in stereo pairs and singly, and USB microphones (a plug-and-play mic, a Blue Yeti), marked as such. Pick
+**From:** lists the instrument you hear and every USB audio input that is plugged in at that moment: an interface's
+inputs in stereo pairs and singly, and USB microphones (a plug-and-play mic, a Blue Yeti), marked as such. The NUC's
+own analog jack and the Titan's USB capture are left out on purpose. Pick
 an input and it is heard through the speakers; the dialog shows a live level meter (yellow above −6 dB, red when
 it clips) and − / + for the input gain, so the level is set before the take. Plug something in later and tap
 **Rescan inputs**.
@@ -342,9 +344,11 @@ hit, the engine keeps two seconds of history so that hit's attack is kept.
   (spring / room / plate / hall / cathedral / ambience) types with time, repeats, decay and how much of the whole mix
   goes into them, master gain; **Preview 15 s** plays the mix through them. The same mixer runs live and at export,
   so what you hear is what you get.
-* **Demos**: every piece is a folder under the Library's `Recordings` (`\\soundjam\SoundJam\Recordings`): star
-  the ones you like, rename, open, delete, **Export** (24-bit WAV mix plus one WAV per track, FLAC with ffmpeg) into
-  the piece's `Export` folder.
+* **Demos**: every piece with a recorded layer is a folder under the Library's `Recordings`
+  (`\\soundjam\SoundJam\Recordings`); an empty piece is dropped when you move on. Star the ones you like, rename,
+  open, delete, **Export…** one piece or **Export all…**: to this device (the piece's `Export` folder on the share) or
+  to a **USB stick** you pick from the list (mounted for you, `SoundJam/Recordings/<piece>` on it, unmounted when
+  done), as a 24-bit WAV mix or FLAC, with one file per track if you like.
 * **Control pad**: *Set pad*, then hit the pad (or key) that should start and stop the looper. Its hits are swallowed,
   never played. Start = count-in and record (or play, when layers exist), again = stop.
 * **Metronome**: a woodblock click (accent on 1) while recording and, if you like, while the loop plays (a small

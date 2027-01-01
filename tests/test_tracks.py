@@ -327,8 +327,6 @@ class Render(TempLibrary):
         self.assertTrue(any("FLAC needs ffmpeg" in n for n in out["notes"]))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 @unittest.skipUnless(np is not None, "numpy not installed")
@@ -400,3 +398,27 @@ class MixerBuses(unittest.TestCase):
                 self.assertEqual(tr.Track.from_dict({"bus": "zz", "comp": "nope"}).bus, "master")
             finally:
                 os.environ.pop("SOUNDJAM_LIBRARY_DIR", None)
+
+
+class UsbSticks(unittest.TestCase):
+    def test_lsblk_parse(self):
+        import usbdrive
+        data = {"blockdevices": [
+            {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "tran": "nvme", "rm": False, "hotplug": False,
+             "children": [{"name": "nvme0n1p2", "path": "/dev/nvme0n1p2", "type": "part", "fstype": "ext4", "label": None,
+                           "size": "465G", "mountpoint": "/"}]},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb", "rm": True, "hotplug": True,
+             "children": [{"name": "sdb1", "path": "/dev/sdb1", "type": "part", "fstype": "vfat", "label": "LUKE",
+                           "size": "14.9G", "mountpoint": None},
+                          {"name": "sdb2", "path": "/dev/sdb2", "type": "part", "fstype": None, "label": None,
+                           "size": "1M", "mountpoint": None}]},
+        ]}
+        sticks = usbdrive.parse_lsblk(data)
+        self.assertEqual([s["path"] for s in sticks], ["/dev/sdb1"])
+        self.assertEqual(sticks[0]["label"], "LUKE")
+        self.assertIn("LUKE", usbdrive.describe(sticks[0]))
+        self.assertEqual(sticks[0]["mountpoint"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

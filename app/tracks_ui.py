@@ -1369,15 +1369,7 @@ class TakePage(QWidget):
             return
         if self.lp.state.running:
             self.lp.stop()
-
-        def done(res):
-            notes = [n for n in res.get("notes", []) if not n.startswith("exported to")]
-            n = len(res.get("files", []))
-            self.win.tracks_message.emit(f"Exported {n} files to the piece's Export folder (see \\\\soundjam\\SoundJam\\Recordings)"
-                                         + (": " + "; ".join(notes) if notes else ""))
-
-        if self.s.export("wav", stems=True, on_done=done):
-            self.win.toast("Exporting the mix and the tracks…", 4000)
+        ExportDialog(self.win, self.s, [self.s.song]).exec()
 
     # ---- display -----------------------------------------------------------
     def _set_go(self, text: str, state: str) -> None:
@@ -1408,7 +1400,11 @@ class TakePage(QWidget):
         live = lp.score if st in (LS.RECORDING, LS.PLAYING) else (lp.take_score or lp.score)
         timing = ("Timing: " + live.describe()) if live.hits else ""
         layers_txt = f"{n_layers} layer{'s' if n_layers != 1 else ''}"
-        if st == LS.IDLE:
+        if st == LS.IDLE and not s.active and s.started:
+            state = "Audio layers off" if loop else "Recording off"
+            sub = (s.error or s.why or "the audio engine is not running") + "  ·  System check explains"
+            go = ("● RECORD (MIDI only)" if loop else "● RECORD", "dim")
+        elif st == LS.IDLE:
             state, sub = "Ready", setup
             go = ("● RECORD", "idle")
         elif st == LS.ARMED:
@@ -1436,7 +1432,7 @@ class TakePage(QWidget):
             state = f"{layers_txt} · {song.duration() if song else '0:00'}" if not loop else f"{layers_txt} · {cfg.measures} bars · {cfg.bpm:g} BPM"
             sub = timing or "Play, record more on top, or Undo the last layer"
             go = ("● RECORD MORE\n" + start_txt, "idle")
-        if st == LS.IDLE:
+        if st == LS.IDLE and (s.active or not s.started):
             go = ("● RECORD\n" + start_txt, "idle")
         self.state_lbl.setText(state)
         self.sub_lbl.setText(sub)
@@ -1453,6 +1449,111 @@ class TakePage(QWidget):
         self.mix_btn.setEnabled(song is not None)
         self.opt_btn.setEnabled(not running)
         self.new_btn.setEnabled(not running)
+
+
+class ExportDialog(QDialog):
+    """Where the exported files go: this device (each piece's Export folder on the network share) or a USB stick
+    plugged in right now; WAV (24-bit) or FLAC; one piece or all of them."""
+
+    def __init__(self, win, session, songs: list):
+        super().__init__(win)
+        self.win, self.s = win, session
+        self.songs = [sg for sg in songs if sg.tracks]
+        frameless(self, 700, 420)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(14), px(10), px(14), px(10))
+        lay.setSpacing(px(6))
+        n = len(self.songs)
+        title = self.songs[0].title if n == 1 else f"{n} pieces"
+        head = QHBoxLayout()
+        head.addWidget(heading(f"Export {title}"), 1)
+        head.addWidget(flat("Rescan sticks", self._rebuild, width=120))
+        lay.addLayout(head)
+        self.area, self.inner = scroll_area()
+        lay.addWidget(self.area, 1)
+        frow = QHBoxLayout()
+        frow.setSpacing(px(6))
+        self.fmt_btns = {}
+        for key, label in (("wav", "WAV 24-bit"), ("flac", "FLAC")):
+            b = M.ToggleButton(label, key == "wav", kind="flat")
+            b.setFixedHeight(px(36))
+            b.clicked.connect(lambda _=False, k=key: self._fmt(k))
+            self.fmt_btns[key] = b
+            frow.addWidget(b)
+        self.stems_btn = M.ToggleButton("One file per track too", True, kind="flat")
+        self.stems_btn.setFixedHeight(px(36))
+        self.stems_btn.clicked.connect(lambda: self.stems_btn.set_on(not self.stems_btn.is_on()))
+        frow.addWidget(self.stems_btn)
+        frow.addStretch(1)
+        frow.addWidget(M.mk_button("Cancel", None, self.reject, width=110))
+        lay.addLayout(frow)
+        self.fmt = "wav"
+        self._rebuild()
+
+    def _fmt(self, key: str) -> None:
+        self.fmt = key
+        for k, b in self.fmt_btns.items():
+            b.set_on(k == key)
+
+    def _rebuild(self) -> None:
+        import usbdrive
+        clear_layout(self.inner)
+        b = M.mk_button("This device   (each piece's Export folder, reachable from the PC as \\\\soundjam\\SoundJam\\Recordings)", "flat",
+                        lambda: self._go(None))
+        b.setFixedHeight(px(46))
+        b.setStyleSheet("text-align: left; padding-left: %dpx;" % px(12))
+        self.inner.insertWidget(self.inner.count() - 1, b)
+        sticks = usbdrive.list_sticks()
+        for st in sticks:
+            b = M.mk_button(usbdrive.describe(st) + ("" if st["mountpoint"] else "   · will be mounted"), "flat",
+                            lambda _=False, s_=st: self._go(s_))
+            b.setFixedHeight(px(46))
+            b.setStyleSheet("text-align: left; padding-left: %dpx;" % px(12))
+            self.inner.insertWidget(self.inner.count() - 1, b)
+        note = QLabel("No USB stick listed? Plug one in (FAT / exFAT / NTFS / ext4) and tap Rescan sticks. Files land in "
+                      "SoundJam/Recordings/<piece> on the stick, which is unmounted when the export is done."
+                      if not sticks else "The stick is unmounted when the export is done: wait for the message before pulling it.")
+        note.setObjectName("stat")
+        note.setWordWrap(True)
+        self.inner.insertWidget(self.inner.count() - 1, note)
+
+    def _go(self, stick: dict | None) -> None:
+        import usbdrive
+        if not self.songs:
+            self.win.toast("Nothing recorded in these pieces")
+            self.reject()
+            return
+        dest_root = None
+        if stick is not None:
+            mp = usbdrive.mount(stick)
+            if not mp:
+                self.win.toast("Could not mount the stick (try another port, or a FAT-formatted stick)", 5000)
+                return
+            try:
+                dest_root = usbdrive.export_root(mp)
+            except OSError as exc:
+                self.win.toast(f"Cannot write to the stick: {exc}", 5000)
+                return
+        n = len(self.songs)
+        where = "the stick" if stick is not None else "this device"
+
+        def done(results):
+            files = sum(len(r.get("files", [])) for _sg, r in results)
+            bad = [sg.title for sg, r in results if any(nt.startswith("export failed") for nt in r.get("notes", []))]
+            msg = f"Exported {n} piece{'s' if n != 1 else ''} ({files} files) to {where}"
+            if stick is not None:
+                msg += " - the stick can be pulled out"
+            if bad:
+                msg += "; failed: " + ", ".join(bad)
+            self.win.tracks_message.emit(msg)
+            self.win.tracks_changed.emit()
+
+        if self.s.export_many(self.songs, dest_root, fmt=self.fmt, stems=self.stems_btn.is_on(),
+                              on_progress=lambda t: self.win.tracks_message.emit("Exporting " + t), on_done=done, stick=stick):
+            self.win.toast(f"Exporting {n} piece{'s' if n != 1 else ''} to {where}…", 4000)
+            self.accept()
+        else:
+            self.win.toast("Still busy: " + (self.s.busy or "try again in a moment"))
 
 
 # --------------------------------------------------------------------------- #
@@ -1473,13 +1574,14 @@ class DemosPage(QWidget):
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("stat")
         head.addWidget(self.count_lbl, 1)
-        head.addWidget(flat("New loop", lambda: self._new("loop"), width=110))
-        head.addWidget(flat("New recording", lambda: self._new("song"), width=140))
+        head.addWidget(flat("Export all…", self._export_all, width=110))
+        head.addWidget(flat("New loop", lambda: self._new("loop"), width=100))
+        head.addWidget(flat("New recording", lambda: self._new("song"), width=130))
         root.addLayout(head)
         self.area, self.list = scroll_area()
         root.addWidget(self.area, 1)
-        self.note = QLabel("★ pieces stay at the top. Exports land in the piece's Export folder, reachable from a PC at "
-                           "\\\\soundjam\\SoundJam\\Recordings.")
+        self.note = QLabel("★ pieces stay at the top. A piece is kept once it has a recorded layer; empty ones are dropped when "
+                           "you move on. Export… puts a piece, or all of them, on this device or on a USB stick.")
         self.note.setObjectName("stat")
         self.note.setWordWrap(True)
         root.addWidget(self.note)
@@ -1548,7 +1650,7 @@ class DemosPage(QWidget):
         lay.setSpacing(px(6))
         lay.addWidget(heading(song.title))
         for text, fn in (("Open", lambda: self._open(song)), ("Rename", lambda: self._rename(song)),
-                         ("Export mix + tracks", lambda: self._export(song))):
+                         ("Export…  (this device or a USB stick)", lambda: self._export(song))):
             b = M.mk_button(text, "flat", lambda _=False, f=fn: (d.accept(), f()))
             b.setFixedHeight(px(46))
             lay.addWidget(b)
@@ -1581,23 +1683,14 @@ class DemosPage(QWidget):
         if not song.tracks:
             self.win.toast("Nothing recorded in this piece")
             return
-        if self.s.busy:
-            self.win.toast("Still busy: " + self.s.busy)
+        ExportDialog(self.win, self.s, [song]).exec()
+
+    def _export_all(self) -> None:
+        songs = [sg for sg in self.s.songs() if sg.tracks]
+        if not songs:
+            self.win.toast("Nothing recorded yet")
             return
-        self.s.busy = "exporting"
-
-        def work():
-            try:
-                res = tr.export_song(song, fmt="wav", stems=True)
-                msg = f"Exported {len(res['files'])} files: {song.title}"
-            except Exception as exc:  # noqa: BLE001
-                msg = f"Export failed: {exc}"
-            self.s.busy = ""
-            self.win.tracks_message.emit(msg)
-            self.win.tracks_changed.emit()
-
-        threading.Thread(target=work, name="demo-export", daemon=True).start()
-        self.win.toast(f"Exporting {song.title}…", 3000)
+        ExportDialog(self.win, self.s, songs).exec()
 
 
 # --------------------------------------------------------------------------- #

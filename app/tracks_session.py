@@ -36,6 +36,19 @@ def _mix_kwargs(t: tr.Track) -> dict:
             "comp": t.comp, "send_echo": t.send_echo, "send_reverb": t.send_reverb, "bus": t.bus}
 
 
+def usable_source(node_name: str, display_name: str = "") -> bool:
+    """Inputs worth offering: USB interfaces and microphones. Not the NUC's own analog jack (nothing is ever
+    plugged into it and its name means nothing to a player), not the Titan's USB capture (its own sounds:
+    the instrument source covers the drums), not monitors or virtual sources."""
+    n = (node_name or "").lower()
+    d = (display_name or "").lower()
+    if ".monitor" in n or n.startswith("alsa_input.pci") or "hdmi" in n:
+        return False
+    if any(w in n + " " + d for w in ("simmons", "titan")):
+        return False
+    return "usb" in n or "usb" in d or any(w in d for w in ("mic", "yeti", "snowball", "interface", "umc", "behringer", "focusrite", "scarlett"))
+
+
 class TracksSession:
     def __init__(self, settings: dict, looper, engine=None, *, fake: bool = False, on_change=None, on_message=None):
         self.settings = settings
@@ -613,6 +626,45 @@ class TracksSession:
         threading.Thread(target=work, name="tracks-export", daemon=True).start()
         return True
 
+    def export_many(self, songs: list, dest_root, fmt: str = "wav", stems: bool = True, on_progress=None, on_done=None,
+                    stick: dict | None = None) -> bool:
+        """Export several pieces, one after another, into dest_root/<piece title>/ (a USB stick's
+        SoundJam/Recordings, or None for each piece's own Export folder). Off the UI thread; on_done(results)."""
+        songs = [sg for sg in songs if sg.tracks]
+        if not songs or self.busy:
+            return False
+        self.busy = "exporting"
+        self.on_change()
+
+        def work():
+            results = []
+            try:
+                for i, sg in enumerate(songs, 1):
+                    if on_progress:
+                        on_progress(f"{i} of {len(songs)}: {sg.title}")
+                    dest = None
+                    if dest_root is not None:
+                        dest = Path(dest_root) / (tr.slugify(sg.title) or sg.id)
+                    try:
+                        res = tr.export_song(sg, dest=dest, fmt=fmt, stems=stems)
+                    except Exception as exc:  # noqa: BLE001
+                        res = {"files": [], "notes": [f"export failed: {exc}"]}
+                    results.append((sg, res))
+                if stick is not None:
+                    try:
+                        import usbdrive
+                        usbdrive.unmount(stick)
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                self.busy = ""
+                self.on_change()
+            if on_done:
+                on_done(results)
+
+        threading.Thread(target=work, name="tracks-export-many", daemon=True).start()
+        return True
+
     def preview_master(self, seconds: float = 15.0, on_done=None) -> bool:
         """Render the first `seconds` of the mix with the master effects and play them (the layers are stopped)."""
         song = self.song
@@ -659,7 +711,7 @@ class TracksSession:
             return out
         for node in g.sources():
             ports = node.audio_outputs()
-            if not ports:
+            if not ports or not usable_source(node.name, node.display_name):
                 continue
             name = node.display_name
             for i in range(0, len(ports), 2):

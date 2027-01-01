@@ -31,7 +31,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import QObject, QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal, Slot  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
     QListWidgetItem, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QScroller, QSizePolicy, QSlider, QStackedWidget,
@@ -999,7 +999,12 @@ class JobDialog(QDialog):
         self.out.setReadOnly(True)
         self.out.setMaximumBlockCount(600)
         self.out.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.out.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.out.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.out.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.out.verticalScrollBar().setStyleSheet(f"QScrollBar:vertical {{ width: {D.px(18)}px; }}")
         QScroller.grabGesture(self.out.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        QScroller.grabGesture(self.out.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
         lay.addWidget(self.out, 1)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -2191,21 +2196,26 @@ class MainWindow(QMainWindow):
         self.status_lbl.setObjectName("status")
         self.status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         h.addWidget(self.status_lbl, 1)
-        self.ram_lbl = QLabel("RAM —")
-        self.ram_lbl.setObjectName("stat")
-        self.ram_lbl.setFixedWidth(D.px(140))
-        self.ram_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.cpu_lbl = QLabel("CPU —")
-        self.cpu_lbl.setObjectName("stat")
-        self.cpu_lbl.setFixedWidth(D.px(70))
-        self.cpu_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.lat_lbl = QLabel("")
-        self.lat_lbl.setObjectName("stat")
-        self.lat_lbl.setFixedWidth(D.px(96))
-        self.lat_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        mono = QFont()
+        mono.setFamilies([f.strip().strip('"') for f in MONO.split(",") if f.strip() and f.strip() != "monospace"])
+        mono.setPixelSize(D.px(13))
+        fm = QFontMetrics(mono)
+
+        def stat(longest: str) -> QLabel:              # wide enough for its longest text, never clipped
+            lbl = QLabel("")
+            lbl.setObjectName("stat")
+            lbl.setFixedWidth(fm.horizontalAdvance(longest) + D.px(12))
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            return lbl
+        self.ram_lbl = stat("RAM 16,000MB 100%")
+        self.ram_lbl.setText("RAM —")
+        self.cpu_lbl = stat("CPU 100%")
+        self.cpu_lbl.setText("CPU —")
+        self.lat_lbl = stat("256·5.3ms")
         self.sys_text = ""
-        for lbl in (self.ram_lbl, self.cpu_lbl, self.lat_lbl):     # the readout the user watches while playing
+        for lbl in (self.ram_lbl, self.cpu_lbl):       # the readout the user watches while playing, at the right edge
             h.addWidget(lbl)
+        self.lat_lbl.hide()                            # latency lives in Settings (its row) and the System check
         return bar
 
     def _build_bottombar(self) -> QFrame:
@@ -2685,8 +2695,8 @@ class MainWindow(QMainWindow):
             txt = f"{st.kit_name} · {engine} · failed"
         else:
             txt = f"{st.kit_name} · {engine} · {st.detail}"
-        midi = self.router.input_name
-        txt += ("  |  " if txt else "") + (("MIDI: " + midi) if midi else "MIDI: waiting")
+        if not txt and not self.router.input_name:
+            txt = "no MIDI input yet"                  # the one MIDI fact worth the bar: nothing is connected
         self._status_text = txt
         fm = self.status_lbl.fontMetrics()
         self.status_lbl.setText(fm.elidedText(txt, Qt.TextElideMode.ElideRight, max(40, self.status_lbl.width() - 6)))
@@ -2714,9 +2724,10 @@ class MainWindow(QMainWindow):
             return
         vm = psutil.virtual_memory()
         used_mb = (vm.total - vm.available) / (1024 * 1024)
+        cpu = psutil.cpu_percent(None)                 # once per tick: a second call measures microseconds (100 %)
         self.ram_lbl.setText(f"RAM {used_mb:,.0f}MB {vm.percent:.0f}%")
-        self.cpu_lbl.setText(f"CPU {psutil.cpu_percent(None):.0f}%")
-        self.sys_text = f"RAM {used_mb:,.0f} MB ({vm.percent:.0f}%) · CPU {psutil.cpu_percent(None):.0f}%"
+        self.cpu_lbl.setText(f"CPU {cpu:.0f}%")
+        self.sys_text = f"RAM {used_mb:,.0f} MB ({vm.percent:.0f}%) · CPU {cpu:.0f}%"
         if self.pages.currentIndex() == self.page_index["settings"]:
             self.settings_page.refresh_stats()
 
