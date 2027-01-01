@@ -2,6 +2,7 @@
 # soundjam - maintenance helper for SSH sessions.
 #   soundjam status      service + engine state
 #   soundjam logs        follow the kiosk/app log
+#   soundjam errors      the errors since boot (app crash traceback), short enough for a photo
 #   soundjam restart     restart the kiosk (UI + engine)
 #   soundjam stop|start  stop / start the kiosk
 #   soundjam hw          hardware check (audio, MIDI, touch, displays)
@@ -35,6 +36,10 @@ case "${1:-status}" in
         pgrep -a -f 'sfizz_jack|drumgizmo|fluidsynth|carla-bridge|carla-rack' | sed 's/^/  engine: /' || echo "  engine: none running"
         ;;
     logs)   journalctl -u soundjam-kiosk.service -f -n 100 ;;
+    errors) # what went wrong since boot, short enough for a photo
+            journalctl -u soundjam-kiosk.service -b --no-pager -o cat \
+              | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit' \
+              | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated' | tail -n 40 ;;
     restart) sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting" ;;
     stop)   sudo systemctl stop soundjam-kiosk.service ;;
     start)  sudo systemctl start soundjam-kiosk.service ;;
@@ -57,5 +62,5 @@ case "${1:-status}" in
             SRC="${SRC_DIR:-$APP_DIR}"
             [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/soundjam/kiosk.conf)"; exit 1; }
             (cd "$SRC" && git pull --ff-only) && (cd "$SRC" && sudo ./setup.sh --skip-apt --user "$KUSER") ;;
-    *) sed -n '2,19p' "$0" ;;
+    *) sed -n '2,20p' "$0" ;;
 esac

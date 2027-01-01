@@ -396,6 +396,14 @@ systemctl disable getty@tty1.service >/dev/null 2>&1 || true
 # ----------------------------------------------------------------------------- network: ssh, name, share, git push deploy
 log "ssh + $(hostname).local"
 systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+# Ubuntu Server holds the boot (and the splash) up to 2 minutes until *every* configured network port is up,
+# so an unplugged Ethernet socket makes the instrument boot slowly. One port up, or 15 s, is enough here.
+if [ -x /usr/lib/systemd/systemd-networkd-wait-online ]; then
+    mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
+    printf '# SoundJam: do not wait 2 minutes for an unplugged network cable\n[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=15\n' \
+        > /etc/systemd/system/systemd-networkd-wait-online.service.d/soundjam.conf
+    systemctl daemon-reload
+fi
 systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
 if [ "$WITH_SHARE" -eq 1 ] && command -v smbd >/dev/null 2>&1; then
     log "network share \\\\$(hostname)\\SoundJam -> $LIBRARY_DIR  (user $SOUNDJAM_USER)"
