@@ -19,7 +19,7 @@ import config  # noqa: E402
 import main  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
-PAGES = ("kits", "fx", "monitor", "settings", "loop", "record", "demos", "health")
+PAGES = ("kits", "fx", "monitor", "settings", "loop", "record", "demos", "health", "tuner")
 # horizontal padding + border the stylesheet gives each button kind (see main.build_style)
 PAD = {"flat": 8, "small": 8, "row": 0, "icon": 0, "mode": 4}
 

@@ -86,7 +86,9 @@ def frameless(dialog: QDialog, w: int, h: int) -> None:
 # touch keyboard
 # --------------------------------------------------------------------------- #
 class TextDialog(QDialog):
+    """An on-screen keyboard: letters (⇧ for one capital), and behind "#+=" the symbols a Wi-Fi password needs."""
     ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
+    SYMBOL_ROWS = ("1234567890", "!@#$%^&*()", "_+=.,?/:;", "\"[]{}~|")
 
     def __init__(self, parent, title: str, text: str = "", limit: int = 60):
         super().__init__(parent)
@@ -94,6 +96,8 @@ class TextDialog(QDialog):
         self.text = text
         self.limit = limit
         self.shift = not text
+        self.symbols = False
+        self.keys: list[list] = []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(14), px(10), px(14), px(10))
         lay.setSpacing(px(6))
@@ -107,10 +111,15 @@ class TextDialog(QDialog):
             hl.setSpacing(px(4))
             if i:
                 hl.addSpacing(px(18 * i))
+            keys = []
             for ch in row:
-                b = M.mk_button(ch, "flat", lambda _=False, c=ch: self._key(c))
+                b = M.mk_button(ch, "flat", None)
+                b.setProperty("ch", ch)
+                b.clicked.connect(lambda _=False, btn=b: self._key(str(btn.property("ch"))))
                 b.setFixedSize(px(60), px(46))
                 hl.addWidget(b)
+                keys.append(b)
+            self.keys.append(keys)
             hl.addStretch(1)
             lay.addLayout(hl)
         bottom = QHBoxLayout()
@@ -119,6 +128,10 @@ class TextDialog(QDialog):
         self.shift_btn.setFixedSize(px(70), px(46))
         self.shift_btn.clicked.connect(self._shift)
         bottom.addWidget(self.shift_btn)
+        self.sym_btn = M.ToggleButton("#+=", False, kind="flat")
+        self.sym_btn.setFixedSize(px(70), px(46))
+        self.sym_btn.clicked.connect(self._toggle_symbols)
+        bottom.addWidget(self.sym_btn)
         for ch in ("-", "'", "&"):
             b = M.mk_button(ch.replace("&", "&&"), "flat", lambda _=False, c=ch: self._key(c))
             b.setFixedSize(px(50), px(46))
@@ -154,6 +167,19 @@ class TextDialog(QDialog):
     def _shift(self) -> None:
         self.shift = not self.shift
         self.shift_btn.set_on(self.shift)
+
+    def _toggle_symbols(self) -> None:
+        """Swap the letter rows for the symbol rows and back (the same buttons, relabelled)."""
+        self.symbols = not self.symbols
+        self.sym_btn.set_on(self.symbols)
+        self.sym_btn.setText("abc" if self.symbols else "#+=")
+        rows = self.SYMBOL_ROWS if self.symbols else self.ROWS
+        for keys, row in zip(self.keys, rows):
+            for i, b in enumerate(keys):
+                ch = row[i] if i < len(row) else ""
+                b.setProperty("ch", ch)
+                b.setText(ch.replace("&", "&&"))
+                b.setVisible(bool(ch))
 
     def _backspace(self) -> None:
         self.text = self.text[:-1]
