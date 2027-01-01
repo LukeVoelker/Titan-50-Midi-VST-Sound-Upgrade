@@ -2140,6 +2140,7 @@ class MainWindow(QMainWindow):
         self._job_refresh.timeout.connect(self._job_tick)
         self._touch_replugs = 0
         self._touch_busy = False
+        self._started_at = time.monotonic()
         self.touch_note = ""
         self.touch_timer = QTimer(self)                 # the touch watchdog: a deaf panel is replugged by itself
         self.touch_timer.setInterval(5000)
@@ -2945,9 +2946,13 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             return True
 
+    TOUCH_REPLUG_MAX = 3            # attempts per start ...
+    TOUCH_REPLUG_WINDOW_S = 120     # ... within the first two minutes: the boot-time deaf panel, nothing else
+
     def _touch_watchdog(self) -> None:
-        """Every five seconds: no touch screen known to the app -> a software replug of the panel's USB touch
-        controller (root helper), until one appears. Nothing to tap, nothing to know: it just comes back."""
+        """Every five seconds after start: no touch screen known to the app -> a software replug of the panel's
+        USB touch controller (root helper). Bounded to a few tries in the first minutes, so a panel that works
+        but presents itself differently is never replugged behind the player's back."""
         if self.windowed or config.DEMO or not sys.platform.startswith("linux"):
             return
         if self.has_touch_screen():
@@ -2955,8 +2960,14 @@ class MainWindow(QMainWindow):
                 log.info("touch screen present again after %d replug(s)", self._touch_replugs)
                 self.touch_note = f"touch screen came back after {self._touch_replugs} USB replug(s)"
                 self._touch_replugs = 0
+            self.touch_timer.stop()                     # it is there: nothing more to watch
             return
         if self._touch_busy:
+            return
+        if self._touch_replugs >= self.TOUCH_REPLUG_MAX or time.monotonic() - self._started_at > self.TOUCH_REPLUG_WINDOW_S:
+            self.touch_timer.stop()
+            if self._touch_replugs:
+                self.touch_note = f"no touch screen for the app after {self._touch_replugs} USB replug(s): cable / hub / port?"
             return
         self._touch_busy = True
         self._touch_replugs += 1
