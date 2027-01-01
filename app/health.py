@@ -466,6 +466,15 @@ def check_startup(ctx: dict) -> list[Check]:
             out.append(Check("ok", "Startup", "screen system: X11 (openbox) - plugin windows with the − / + / Back bar"))
         else:
             out.append(Check("info", "Startup", f"screen system: {be}", "", "the next soundjam update moves to X11 (openbox) unless --cage was chosen"))
+        if os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY") and shutil.which("xinput"):
+            xi = _run(["xinput", "list", "--name-only"])
+            touch = [ln for ln in xi.splitlines() if re.search(r"touch|digitizer|xiita|hid", ln, re.I)]
+            if touch:
+                out.append(Check("ok", "Startup", "X11 sees the touch screen: " + ", ".join(t.strip() for t in touch[:2])[:120]))
+            else:
+                out.append(Check("fail", "Startup", "X11 does not list a touch screen",
+                                 "devices X sees: " + ", ".join(ln.strip() for ln in xi.splitlines()[:6])[:140],
+                                 "sudo ./setup.sh --skip-apt --cage brings the Wayland kiosk back; soundjam hw shows the USB device"))
         if "--keep-passwords" in conf:
             out.append(Check("info", "Startup", "console login asks for a name and password (installed with --keep-passwords)", "",
                              "once:  cd ~/Soundjam && sudo ./setup.sh --skip-apt   (logs the console in by itself, sudo without a password)"))

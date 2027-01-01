@@ -2,6 +2,7 @@
 # Openbox autostart for SoundJam: hide the cursor, run the UI, and end the
 # session when it exits so systemd restarts the kiosk cleanly.
 APP_DIR="${APP_DIR:-/opt/soundjam}"
-command -v unclutter >/dev/null 2>&1 && unclutter -idle 0.2 -root &
+# (no unclutter: the X server runs with -nocursor already, and the old unclutter hides the pointer with an
+# invisible window under it that swallows touch-screen taps)
 QT_QPA_PLATFORM=xcb "$APP_DIR/kiosk/run-app.sh"
 openbox --exit

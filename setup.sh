@@ -173,8 +173,9 @@ if [ "$SKIP_APT" -eq 0 ]; then
     else
         # modesetting (in -core) drives the NUC's Intel graphics; the legacy wrapper lets the session user start
         # Xorg from the kiosk service (Xwrapper.config below)
-        KIOSK="xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xinit openbox unclutter
-               x11-xserver-utils x11-utils libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0"
+        KIOSK="xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xinit openbox
+               x11-xserver-utils x11-utils xinput libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 libxkbcommon-x11-0
+               libxcb-cursor0 libxcb-xinput0 libxcb-xinerama0 libxcb-randr0 libxcb-shape0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0"
     fi
     POLKIT="polkitd"; pkg_available polkitd || POLKIT="policykit-1"
     [ "$SPLASH" -eq 1 ] && BASE="$BASE plymouth plymouth-themes"
