@@ -15,6 +15,15 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export QT_QPA_PLATFORMTHEME=""
 export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.*=false}"
 export SOUNDJAM_KIOSK=1
+# "Hide the mouse pointer" (Settings, default on): a transparent cursor theme first on the path hides the arrow
+# the compositor would draw in the middle of the screen before the UI is up, and over plugin windows.
+HIDE_CURSOR="$(python3 -c 'import json,sys
+try: print("1" if json.load(open(sys.argv[1])).get("hide_cursor", True) else "0")
+except Exception: print("1")' "$XDG_CONFIG_HOME/soundjam/settings.json" 2>/dev/null || echo 1)"
+if [ "$HIDE_CURSOR" = "1" ] && [ -d /opt/soundjam/cursors/default/cursors ]; then
+    export XCURSOR_PATH="/opt/soundjam/cursors${XCURSOR_PATH:+:$XCURSOR_PATH}:/usr/share/icons"
+    export XCURSOR_THEME=default
+fi
 
 log() { echo "$LOG_TAG: $*"; logger -t "$LOG_TAG" "$*" 2>/dev/null || true; }
 

@@ -2944,6 +2944,8 @@ def main() -> int:
     app.setFont(f)
 
     settings = config.load_settings()
+    if settings.get("hide_cursor", True) and not windowed:
+        app.setOverrideCursor(Qt.CursorShape.BlankCursor)     # from the first frame, not after the window is up
     win = MainWindow(settings, windowed=windowed, splash=not args.no_splash)
     if windowed:
         win.resize(w, h)

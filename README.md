@@ -346,7 +346,11 @@ instead of its boot menu (a theme with the picture and no menu text; Esc or Shif
 reach the menu blind), Plymouth keeps it up with a loading bar while Ubuntu starts, and the app's own splash
 takes over. Ubuntu's default would have shown the firmware logo again with an "ubuntu" word mark (its *bgrt*
 theme); setup.sh registers the SoundJam theme above it and rebuilds the initramfs, which is where the early
-splash comes from. All of that is installed by setup.sh unless it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
+splash comes from. The splash stays up until the compositor starts (the kiosk service quits Plymouth itself, like a
+display manager would), and the pointer arrow the compositor used to draw in the middle of the screen is gone:
+with *Hide the mouse pointer* on, the kiosk uses a cursor theme whose every cursor is a transparent pixel, so
+nothing is drawn before the UI is up or over a plugin window either. All of that is installed by setup.sh unless
+it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
 to FLAC by setup) starts the moment PipeWire answers, a few seconds before the UI appears, and stops when the first
 preset is ready (`"startup_sound_stop_when_ready": false` in settings.json lets it play out; `"startup_sound": "off"`
 silences it). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks

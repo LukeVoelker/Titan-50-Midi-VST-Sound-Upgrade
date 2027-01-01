@@ -24,4 +24,5 @@ LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
     printf '     soundjam start    - try the UI again           from the PC: ssh %s@%s.local\n\n' "${USER_NAME:-luke}" "$(hostname)"
 } > "$REPORT"
 logger -t soundjam-kiosk "UI crashed ${RESTARTS:-?} times in a row - crash report on tty1 (/run/soundjam/issue)"
+plymouth quit 2>/dev/null || true          # the boot splash would otherwise hide the login below
 systemctl start getty@tty1.service

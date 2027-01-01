@@ -6,9 +6,12 @@
 # Installed by setup.sh with @SOUNDJAM_USER@ / @SESSION_TYPE@ substituted.
 [Unit]
 Description=SoundJam kiosk (compositor + touch UI on tty1)
-After=systemd-user-sessions.service plymouth-quit-wait.service systemd-logind.service
+# Like a display manager: the boot splash (Plymouth) is kept on screen until this unit is about to start the
+# compositor (ExecStartPre quits it and leaves its last frame up), instead of a black screen with a pointer
+# in the middle between the splash and the UI.
+After=systemd-user-sessions.service plymouth-start.service plymouth-quit.service systemd-logind.service
 Wants=systemd-user-sessions.service
-Conflicts=getty@tty1.service
+Conflicts=getty@tty1.service plymouth-quit.service plymouth-quit-wait.service
 After=getty@tty1.service
 # 6 crashes within 10 minutes: stop looping (the restart loop pulls the screen back to tty1 every few
 # seconds, which makes a text login impossible) and let soundjam-kiosk-failed show the log + a login.
@@ -33,6 +36,7 @@ UtmpMode=user
 Environment=XDG_SESSION_TYPE=@SESSION_TYPE@
 Environment=XDG_SESSION_CLASS=user
 ExecStartPre=/bin/sleep 1
+ExecStartPre=+-/usr/bin/plymouth quit --retain-splash
 ExecStart=/usr/local/bin/soundjam-kiosk
 Restart=always
 RestartSec=2

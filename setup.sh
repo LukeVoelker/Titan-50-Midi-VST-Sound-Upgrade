@@ -398,6 +398,32 @@ if [ "$SPLASH" -eq 1 ] && command -v plymouth-set-default-theme >/dev/null 2>&1;
     esac
 fi
 
+# ----------------------------------------------------------------------------- invisible pointer
+# The compositor draws an arrow in the middle of the screen from the moment it starts, before the UI can hide it
+# (and again whenever a plugin window is up). A cursor theme whose every cursor is a transparent pixel, put first
+# on XCURSOR_PATH by the kiosk launcher when "hide the mouse pointer" is on, hides it everywhere.
+log "invisible pointer theme"
+mkdir -p /opt/soundjam/cursors/default/cursors
+python3 - <<'PY' || warn "could not write the blank cursor theme"
+import os, struct
+d = "/opt/soundjam/cursors/default/cursors"
+size = 24
+blob = (struct.pack("<4sIII", b"Xcur", 16, 1, 1) + struct.pack("<III", 0xfffd0002, size, 28)
+        + struct.pack("<IIIIIIIII", 36, 0xfffd0002, size, 1, size, size, 0, 0, 0) + b"\x00" * (size * size * 4))
+names = ["default", "left_ptr", "arrow", "pointer", "hand1", "hand2", "text", "xterm", "ibeam", "watch", "wait",
+         "progress", "left_ptr_watch", "crosshair", "cross", "grab", "grabbing", "move", "fleur", "not-allowed",
+         "help", "question_arrow", "size_ver", "size_hor", "size_fdiag", "size_bdiag", "col-resize", "row-resize",
+         "n-resize", "s-resize", "e-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize",
+         "top_side", "bottom_side", "left_side", "right_side", "top_left_corner", "top_right_corner",
+         "bottom_left_corner", "bottom_right_corner", "sb_h_double_arrow", "sb_v_double_arrow", "dnd-move", "copy",
+         "alias", "context-menu", "cell", "vertical-text", "zoom-in", "zoom-out", "all-scroll", "link", "no-drop"]
+for n in names:
+    with open(os.path.join(d, n), "wb") as f:
+        f.write(blob)
+with open("/opt/soundjam/cursors/default/index.theme", "w") as f:
+    f.write("[Icon Theme]\nName=SoundJam blank pointer\nComment=every cursor is a transparent pixel\n")
+PY
+
 # ----------------------------------------------------------------------------- per-user audio config
 log "PipeWire / WirePlumber tuning for $SOUNDJAM_USER"
 as_user() { sudo -u "$SOUNDJAM_USER" -H "$@"; }
