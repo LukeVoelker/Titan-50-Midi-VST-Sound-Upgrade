@@ -7,7 +7,10 @@ set -u
 mkdir -p /run/soundjam
 REPORT=/run/soundjam/issue
 USER_NAME="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null)"
+# starts that ended badly (a crash, a kill) versus clean exits (an update's restart is a clean exit): the guard
+# counts both, the report should not call an update a crash
 RESTARTS="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep -c 'Main process exited' || echo '?')"
+CRASHES="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep 'Main process exited' | grep -vc 'status=0/SUCCESS\|status=15/TERM\|status=143\|code=killed, status=15' || true)"
 # what the compositor / app printed: filed under the login session, found by the stream's identifier (-t),
 # not under the unit (-u), which only has systemd's own lines
 LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
@@ -27,8 +30,8 @@ if [ -r "$CONF" ] && grep -q '^BACKEND=.*openbox' "$CONF" && ! grep -q '^BACKEND
 fi
 mkdir -p /var/lib/soundjam
 {
-    printf 'when: %s\nwhat: the screen crashed %s times in a row (screen system: %s)\naction: %s\nreason (last log lines):\n' \
-        "$(date '+%F %T')" "${RESTARTS:-several}" "${BACKEND_NOW:-?}" "$ACTION"
+    printf 'when: %s\nwhat: the screen stopped after %s starts in 10 minutes (%s of them crashes, the rest clean restarts such as updates; screen system: %s)\naction: %s\nreason (last log lines):\n' \
+        "$(date '+%F %T')" "${RESTARTS:-several}" "${CRASHES:-?}" "${BACKEND_NOW:-?}" "$ACTION"
     printf '%s\n' "$LOG" | sed 's/^/  /'
 } > /var/lib/soundjam/last-crash.txt 2>/dev/null
 chmod 644 /var/lib/soundjam/last-crash.txt 2>/dev/null || true
@@ -41,7 +44,7 @@ if [ "$FALLBACK" -eq 1 ]; then
     systemctl start soundjam-kiosk.service && exit 0
 fi
 {
-    printf '\n  SoundJam could not start: the app crashed %s times in a row. Last log lines:\n\n' "${RESTARTS:-several}"
+    printf '\n  SoundJam stopped: %s starts in 10 minutes (%s crashes, the rest clean restarts). Last log lines:\n\n' "${RESTARTS:-several}" "${CRASHES:-?}"
     # agetty treats backslash as an escape in the issue file: double them; keep lines inside 800x480 (100 cols)
     printf '%s\n' "$LOG" | cut -c1-96 | sed 's/\\/\\\\/g; s/^/  /'
     printf '\n  Log in below (the user and password from the install), then:\n'

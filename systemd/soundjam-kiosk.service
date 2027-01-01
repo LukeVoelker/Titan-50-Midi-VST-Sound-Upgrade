@@ -17,7 +17,7 @@ After=getty@tty1.service
 # seconds, which makes a text login impossible) and let soundjam-kiosk-failed show the log + a login.
 # (10 minutes, not 2: a crash that comes 20 s into every start would otherwise never trip the limit.)
 StartLimitIntervalSec=600
-StartLimitBurst=6
+StartLimitBurst=8
 OnFailure=soundjam-kiosk-failed.service
 
 [Service]
