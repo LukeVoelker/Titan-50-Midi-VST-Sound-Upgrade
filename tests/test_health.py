@@ -28,7 +28,7 @@ class CrashReport(unittest.TestCase):
         self.assertEqual(len(blocks), 1)
         b = blocks[0]
         self.assertTrue(b[0].endswith("Traceback (most recent call last):"))
-        self.assertIn("19:10", b[0])
+        self.assertIn("2027-01-01 19:10", b[0])
         self.assertTrue(b[-1].startswith("AttributeError"))
         self.assertTrue(any(ln.startswith('File "/opt/soundjam/app/plugin_window.py"') for ln in b))
 
@@ -36,7 +36,7 @@ class CrashReport(unittest.TestCase):
         self.assertEqual(health._strip_journal_prefix(J[0]), "soundjam.engine WARNING effects off: no ports after 30s")
         hits = health._grep(J, r"died|effects off")
         self.assertEqual(len(hits), 2)
-        self.assertTrue(health._fmt(hits[-1]).startswith("19:10  "))
+        self.assertTrue(health._fmt(hits[-1]).startswith("2027-01-01 19:10  "), health._fmt(hits[-1]))
 
     def test_wrap(self):
         long = "x" * 200

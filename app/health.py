@@ -685,8 +685,8 @@ def check_crashes(ctx: dict) -> list[Check]:
         block = [_strip_journal_prefix(ln) for ln in lines[i:i + 60]]
         exc = next((b for b in block[1:] if re.match(r"^[A-Za-z_.]*(Error|Exception|Exit)\b", b)), block[-1])
         where = [b for b in block if b.startswith('File "') and "/app/" in b]
-        stamp = lines[i][11:16]
-        out.append(Check("fail", "Crashes", f"the app crashed at {stamp}: {exc[:120]}",
+        stamp = _stamp(lines[i]) or "?"
+        out.append(Check("fail", "Crashes", f"the app crashed {stamp}: {exc[:110]}",
                          (where[-1][:150] if where else "") + ("\n" + where[-2][:150] if len(where) > 1 else ""),
                          "Details opens the crash report (photograph it); soundjam errors prints the same", "crash-report"))
     exits = [ln for ln in unit_log.splitlines() if "Main process exited" in ln or "Failed with result" in ln
@@ -694,16 +694,16 @@ def check_crashes(ctx: dict) -> list[Check]:
     if exits:
         last = exits[-1]
         out.append(Check("warn", "Crashes", f"the screen restarted {len(exits)} time{'s' if len(exits) != 1 else ''} since boot",
-                         f"last at {last[11:16]}: {_strip_journal_prefix(last)[:140]}",
+                         f"last {_stamp(last) or '?'}: {_strip_journal_prefix(last)[:130]}",
                          "a crash of the app or of the compositor: Details opens the crash report", "crash-report"))
     sig = [ln for ln in app_log.splitlines() if re.search(r"Assertion|Segmentation fault|core dumped|Aborted", ln)]
     if sig:
-        out.append(Check("fail", "Crashes", "a program died hard (assertion / segfault)", _strip_journal_prefix(sig[-1])[:150],
+        out.append(Check("fail", "Crashes", f"a program died hard (assertion / segfault) {_stamp(sig[-1])}".rstrip(), _strip_journal_prefix(sig[-1])[:150],
                          "if it was cage: a compositor bug; Details opens the crash report", "crash-report"))
-    warns = [_strip_journal_prefix(ln) for ln in lines if " WARNING " in ln or " ERROR " in ln]
+    warns = [_fmt(ln) for ln in lines if " WARNING " in ln or " ERROR " in ln]
     warns = [w for w in warns if w][-3:]
     if warns:
-        out.append(Check("info", "Crashes", "last warnings", "\n".join(w[:150] for w in warns)))
+        out.append(Check("info", "Crashes", "last warnings (date, time)", "\n".join(w[:150] for w in warns)))
     if not out:
         mark = crashes_cleared_at()
         out.append(Check("ok", "Crashes", "no crash, no restart since boot" + (f" (cleared at {mark[11:16]})" if mark[:10] == time.strftime("%Y-%m-%d") else "")))
@@ -846,7 +846,8 @@ def _grep(lines: list[str], pattern: str, exclude: str | None = None, last: int 
 
 
 def _stamp(line: str) -> str:
-    return line[11:16] if len(line) > 16 and line[10] == "T" else ""
+    """'2027-01-01 21:16' from a journal short-iso line (date and time: a crash from yesterday must say so)."""
+    return line[:16].replace("T", " ") if len(line) > 16 and line[10] == "T" else ""
 
 
 def _fmt(line: str) -> str:
