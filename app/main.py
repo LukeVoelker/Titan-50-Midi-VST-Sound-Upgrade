@@ -2431,6 +2431,9 @@ def main() -> int:
     app.setApplicationName("SoundJam")
 
     windowed = args.windowed or bool(args.screenshot)
+    if args.screenshot:
+        import tempfile
+        os.environ.setdefault("SOUNDJAM_LIBRARY_DIR", tempfile.mkdtemp(prefix="soundjam-shots-"))   # no recordings in the real Library
     if args.size:
         w, h = (int(x) for x in args.size.lower().split("x"))
     elif windowed:
@@ -2503,11 +2506,44 @@ def main() -> int:
             def shot(name):
                 return lambda: win.grab().save(f"{base}-{name}.png")
 
+            def song_with_tracks():
+                """Song mode with two short layers, so the trim bar and the track / bus dialogs have something to show."""
+                import numpy as np
+                import tracks as tr
+                sess = win.tracks
+                sess.new_song("song", "Kitchen demo")
+                song = sess.song
+                for name, inst, frames in (("Drums 1", "drums", 48000 * 6), ("Vocals", "mic", 48000 * 5)):
+                    t = song.add_track(name, song.new_track_file(name), inst, frames=frames)
+                    with tr.WavWriter(song.path_of(t)) as w:
+                        w.write(np.zeros((frames, 2), np.float32))
+                song.tracks[1].send_reverb, song.tracks[1].bus = 30, "b"
+                song.buses["b"]["name"] = "Vocal bus"
+                song.save()
+                sess._apply_song(song)
+                win.looper_page.refresh_layers()
+                win.looper_page.refresh()
+
+            def dialog_shots():
+                import tracks_ui
+                song = win.tracks.song
+                for name, dlg in (("trackdialog", lambda: tracks_ui.TrackDialog(win, win, win.tracks, song.tracks[1].id)),
+                                  ("busdialog", lambda: tracks_ui.BusDialog(win, win, win.tracks, "b")),
+                                  ("masterdialog", lambda: tracks_ui.MasterDialog(win, win, win.tracks)),
+                                  ("keyboard", lambda: tracks_ui.TextDialog(win, "Track name", "Vocals"))):
+                    d = dlg()
+                    d.show()
+                    QApplication.processEvents()
+                    d.grab().save(f"{base}-{name}.png")
+                    d.close()
+                    d.deleteLater()
+
             run_steps([
                 (300, lambda: (keys_then_plugin(), win.show_page("fx"))),
                 (400, lambda: (shot("fx")(), win.show_page("monitor"))),
                 (400, lambda: (shot("monitor")(), win.show_page("looper"), win.looper_page._ts(3, 4))),
-                (600, lambda: (shot("looper")(), win.show_page("demos"))),
+                (600, lambda: (shot("looper")(), song_with_tracks())),
+                (500, lambda: (shot("song")(), dialog_shots(), win.show_page("demos"))),
                 (400, lambda: (shot("demos")(), win.show_page("health"))),
                 (2500, lambda: (shot("health")(), win.show_page("settings"))),
                 (400, lambda: (shot("settings")(), print("minimum size:", win.minimumSizeHint().width(),

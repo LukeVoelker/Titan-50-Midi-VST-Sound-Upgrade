@@ -329,3 +329,74 @@ class Render(TempLibrary):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(np is not None, "numpy not installed")
+class MixerBuses(unittest.TestCase):
+    def test_tracks_buses_sends_and_master(self):
+        m = tr.Mixer()
+        a = tr.Track("a", "A", "a.wav", gain_db=0, bus="a")
+        b = tr.Track("b", "B", "b.wav", gain_db=-6.0206, bus="master")
+        m.set_track("a", a)
+        m.set_track("b", b)
+        x = np.full((1024, 2), 0.2, np.float32)
+        out = m.process({"a": x, "b": x}, 1024)
+        self.assertAlmostEqual(float(out[500, 0]), 0.2 + 0.1, places=4)
+        m.set_buses({"a": {"gain_db": -6.0206}})
+        out = m.process({"a": x, "b": x}, 1024)
+        self.assertAlmostEqual(float(out[500, 0]), 0.1 + 0.1, places=4)
+        # an echo send: the repeat of an impulse shows up D frames later, only from the sending track
+        m = tr.Mixer()
+        m.set_master({"echo": "digital", "echo_time_ms": 100, "echo_feedback": 0, "echo_mix": 0})
+        m.set_track("a", tr.Track("a", "A", "a.wav", send_echo=100))
+        m.set_track("b", tr.Track("b", "B", "b.wav", send_echo=0))
+        imp = np.zeros((9600, 2), np.float32)
+        imp[0] = 1.0
+        out = m.process({"a": imp, "b": imp}, 9600)
+        self.assertAlmostEqual(float(out[0, 0]), 2.0, places=5)
+        self.assertAlmostEqual(float(out[4800, 0]), 1.0, places=5)       # one echo (track a's), not two
+        self.assertGreaterEqual(m.tail, 4800)
+        # a master compressor squashes, bypass_master removes everything after the buses
+        m.set_master({"compressor": "hard", "echo": "off"})
+        loud = np.full((24000, 2), 1.0, np.float32)
+        y = m.process({"a": loud}, 24000)
+        self.assertLess(float(np.abs(y[-2000:]).max()), 0.5)
+        m.bypass_master = True
+        y = m.process({"a": loud}, 24000)
+        self.assertAlmostEqual(float(y[-1, 0]), 1.0, places=5)
+        self.assertFalse(m.active)
+        # a track compressor is an insert: stem() keeps it, sends do not
+        m = tr.Mixer()
+        m.set_track("a", tr.Track("a", "A", "a.wav", comp="limit"))
+        st = m.stem("a", loud)
+        self.assertLess(float(np.abs(st[-2000:]).max()), 0.7)
+        m.set_track("a", tr.Track("a", "A", "a.wav", comp="off"))
+        self.assertIsNone(m.tracks["a"]["comp"])
+
+    def test_track_block_rotates_loops_and_allows_negative_offsets(self):
+        data = np.stack([np.arange(100, dtype=np.float32)] * 2, axis=1)
+        t = tr.Track("a", "A", "a.wav", offset=10, frames=100)
+        np.testing.assert_array_equal(tr.track_block(t, data, 0, 5, cycle=100)[:, 0], [90, 91, 92, 93, 94])
+        t.offset = -10
+        np.testing.assert_array_equal(tr.track_block(t, data, 0, 3, cycle=100)[:, 0], [10, 11, 12])
+        short = data[:50]
+        t.offset = 0
+        blk = tr.track_block(t, short, 45, 10, cycle=100)
+        np.testing.assert_array_equal(blk[:, 0], [45, 46, 47, 48, 49, 0, 0, 0, 0, 0])
+
+    def test_song_round_trips_buses_and_track_sends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["SOUNDJAM_LIBRARY_DIR"] = tmp
+            try:
+                s = tr.new_song({}, "B")
+                t = s.add_track("V", "v.wav", "mic")
+                t.comp, t.send_reverb, t.bus = "gentle", 40, "b"
+                s.buses["b"].update({"name": "Vocals", "comp": "medium", "send_echo": 10})
+                s.save()
+                back = tr.Song.load(s.folder)
+                tb = back.tracks[0]
+                self.assertEqual((tb.comp, tb.send_reverb, tb.bus), ("gentle", 40.0, "b"))
+                self.assertEqual((back.buses["b"]["name"], back.buses["b"]["comp"], back.buses["a"]["name"]), ("Vocals", "medium", "Bus A"))
+                self.assertEqual(tr.Track.from_dict({"bus": "zz", "comp": "nope"}).bus, "master")
+            finally:
+                os.environ.pop("SOUNDJAM_LIBRARY_DIR", None)

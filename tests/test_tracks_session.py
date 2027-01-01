@@ -53,6 +53,8 @@ class FakeClient:
     def unload(self, tid): return self._c("unload", tid)
     def mix(self, tid, **kw): return self._c("mix", tid, **kw)
     def set_loop(self, frames): return self._c("set_loop", frames)
+    def buses(self, buses): return self._c("buses", buses)
+    def master(self, master): return self._c("master", master)
     def set_region(self, s, e): return self._c("set_region", s, e)
     def play(self, frm=0, at=None): return self._c("play", frm, at)
     def stop(self): return self._c("stop")
@@ -117,7 +119,7 @@ class LoopTakes(unittest.TestCase):
         song = sess.song
         self.assertTrue(song.is_loop)
         self.assertEqual(song.cycle_frames, 96000)
-        self.assertEqual([c[0] for c in client.calls][:2], ["set_loop", "set_region"])
+        self.assertEqual([c[0] for c in client.calls][:4], ["set_loop", "set_region", "buses", "master"])
         L.record()                                      # count-in: the take starts one bar later
         self.assertEqual(L.state, lp.LoopState.COUNT_IN)
         rec = client.named("record")
@@ -170,6 +172,17 @@ class LoopTakes(unittest.TestCase):
         self.assertEqual((t.name, t.gain_db, t.file), ("Kick pattern", -3.0, Path(rec[1]).name))
         self.assertFalse(Path(path).exists(), "the old take is deleted")
         self.assertEqual(len(sess.song.tracks), 1)
+        sess.set_track(tid, bus="a", comp="gentle", send_reverb=35)
+        sess.set_bus("a", name="Drums bus", comp="medium", gain_db=-2)
+        self.assertEqual(client.named("buses")[-1][1][0]["a"]["comp"], "medium")
+        self.assertEqual((t.bus, t.comp, t.send_reverb), ("a", "gentle", 35.0))
+        sess.nudge(tid, 10)
+        self.assertEqual(t.offset, 480)
+        sess.nudge(tid, -20)
+        self.assertEqual(t.offset, -480, "a loop track rotates: small negative offsets stay small")
+        self.assertEqual(client.named("mix")[-1][2]["offset"], -480)
+        sess.set_master(reverb="plate")
+        self.assertEqual(client.named("master")[-1][1][0]["reverb"], "plate")
 
     def test_stopping_a_loop_take_early_discards_it(self):
         sess, L, client, msgs, _ = make_session(self.tmp)

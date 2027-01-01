@@ -315,6 +315,12 @@ class TracksClient:
     def mix(self, track_id: str, **kw) -> bool:
         return self._send(cmd="mix", id=track_id, **kw)
 
+    def buses(self, buses: dict) -> bool:
+        return self._send(cmd="buses", buses=buses)
+
+    def master(self, master: dict) -> bool:
+        return self._send(cmd="master", master=master)
+
     def set_loop(self, frames: int) -> bool:
         return self._send(cmd="loop", frames=int(frames))
 

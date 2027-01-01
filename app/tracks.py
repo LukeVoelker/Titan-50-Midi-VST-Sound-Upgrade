@@ -65,6 +65,14 @@ DEFAULT_MASTER = {
     "echo": "off", "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25,
     "reverb": "off", "reverb_decay": 2.0, "reverb_mix": 25,
 }
+BUS_KEYS = ("a", "b")
+DEFAULT_BUS = {"name": "Bus A", "gain_db": 0.0, "comp": "off", "send_echo": 0.0, "send_reverb": 0.0}
+
+
+def default_buses() -> dict:
+    return {"a": {**DEFAULT_BUS, "name": "Bus A"}, "b": {**DEFAULT_BUS, "name": "Bus B"}}
+
+
 # threshold dB, ratio, attack s, release s, make-up dB
 COMPRESSOR_PRESETS = {
     "gentle": (-18.0, 2.0, 0.020, 0.250, 2.0),
@@ -276,9 +284,13 @@ class Track:
     mute: bool = False
     solo: bool = False
     eq: EQ = field(default_factory=EQ)
-    offset: int = 0                 # timeline frame of the file's first frame
+    offset: int = 0                 # timeline frame of the file's first frame (a loop track: rotation)
     frames: int = 0
     created: str = ""
+    comp: str = "off"               # insert compressor: off / gentle / medium / hard / limit
+    send_echo: float = 0.0          # % of the track into the shared echo
+    send_reverb: float = 0.0        # % of the track into the shared reverb
+    bus: str = "master"             # master | a | b
 
     @property
     def end(self) -> int:
@@ -298,8 +310,12 @@ class Track:
                 source=str(d.get("source") or ""), gain_db=float(clamp(float(d.get("gain_db", 0.0) or 0.0), -40, 12)),
                 pan=float(clamp(float(d.get("pan", 0.0) or 0.0), -1, 1)), mute=bool(d.get("mute", False)),
                 solo=bool(d.get("solo", False)), eq=EQ.from_dict(d.get("eq")),
-                offset=max(0, int(d.get("offset", 0) or 0)), frames=max(0, int(d.get("frames", 0) or 0)),
-                created=str(d.get("created") or ""))
+                offset=int(d.get("offset", 0) or 0), frames=max(0, int(d.get("frames", 0) or 0)),
+                created=str(d.get("created") or ""),
+                comp=str(d.get("comp") or "off") if str(d.get("comp") or "off") in COMPRESSOR_PRESETS or d.get("comp") in (None, "off") else "off",
+                send_echo=float(clamp(float(d.get("send_echo", 0.0) or 0.0), 0.0, 100.0)),
+                send_reverb=float(clamp(float(d.get("send_reverb", 0.0) or 0.0), 0.0, 100.0)),
+                bus=str(d.get("bus") or "master") if d.get("bus") in ("master", "a", "b", None) else "master")
         return t
 
 
@@ -316,6 +332,7 @@ class Song:
     end: int = 0                    # trim: frame after the last one that counts (0 = longest track)
     tracks: list = field(default_factory=list)
     master: dict = field(default_factory=lambda: dict(DEFAULT_MASTER))
+    buses: dict = field(default_factory=default_buses)
     starred: bool = False
     created: str = ""
     updated: str = ""
@@ -442,7 +459,9 @@ class Song:
                    beat_unit=int(d.get("beat_unit", 4) or 4), measures=int(d.get("measures", 2) or 2),
                    start=max(0, int(d.get("start", 0) or 0)), end=max(0, int(d.get("end", 0) or 0)),
                    tracks=[Track.from_dict(t) for t in d.get("tracks", [])],
-                   master={**DEFAULT_MASTER, **(d.get("master") or {})}, starred=bool(d.get("starred", False)),
+                   master={**DEFAULT_MASTER, **(d.get("master") or {})},
+                   buses={k: {**DEFAULT_BUS, "name": f"Bus {k.upper()}", **((d.get("buses") or {}).get(k) or {})} for k in BUS_KEYS},
+                   starred=bool(d.get("starred", False)),
                    created=str(d.get("created") or ""), updated=str(d.get("updated") or ""),
                    notes=str(d.get("notes") or ""), rate=int(d.get("rate", RATE) or RATE))
         if song.mode not in ("loop", "song"):
@@ -610,14 +629,21 @@ def read_span(data, start: int, n: int):
 
 
 def track_block(track: Track, data, pos: int, n: int, cycle: int = 0):
-    """Timeline frames [pos, pos+n) of a track; a loop (cycle > 0) wraps at the cycle length."""
+    """Timeline frames [pos, pos+n) of a track. A loop (cycle > 0) wraps at the cycle length and the track's
+    offset rotates it (a nudge of +10 ms moves the whole loop later, its tail coming round to the front)."""
     if not cycle:
         return read_span(data, pos - track.offset, n)
-    p = pos % cycle
-    first = min(n, cycle - p)
-    out = read_span(data, p - track.offset, first)
-    if n > first:
-        out = np.concatenate([out, track_block(track, data, 0, n - first, cycle)])
+    total = len(data)
+    idx = (np.arange(pos, pos + n) - track.offset) % cycle
+    out = np.zeros((n, 2), np.float32)
+    valid = idx < total
+    if valid.any():
+        seg = np.asarray(data[idx[valid]], dtype=np.float32)
+        if seg.ndim == 1:
+            seg = seg[:, None]
+        if seg.shape[1] == 1:
+            seg = np.repeat(seg, 2, axis=1)
+        out[valid] = seg[:, :2]
     return out
 
 
@@ -676,7 +702,8 @@ class Echo:
         self.idx = 0
         self.lp = np.zeros((1, 2))
 
-    def process(self, x):
+    def wet(self, x):
+        """The echo of x alone (100 % wet); for the send bus."""
         n = len(x)
         wet = np.empty((n, 2), np.float32)
         i = 0
@@ -695,7 +722,10 @@ class Echo:
             self.buf[self.idx: self.idx + m] = x[i: i + m] + fb_in * self.fb
             self.idx = (self.idx + m) % self.D
             i += m
-        return (x + wet * self.mix).astype(np.float32)
+        return wet
+
+    def process(self, x):
+        return (x + self.wet(x) * self.mix).astype(np.float32)
 
     @property
     def tail(self) -> int:
@@ -764,7 +794,8 @@ class Reverb:
             i += m
         return out
 
-    def process(self, x):
+    def wet(self, x):
+        """The reverb of x alone (100 % wet); for the send bus."""
         n = len(x)
         mono = (x.mean(axis=1) * 0.015).astype(np.float32)
         if self.pre is not None:
@@ -787,7 +818,10 @@ class Reverb:
             for a in self.allps[ch]:
                 acc = self._allpass(a, acc)
             wet[:, ch] = acc
-        return (x + wet * (self.mix * 1.5)).astype(np.float32)
+        return wet * 1.5
+
+    def process(self, x):
+        return (x + self.wet(x) * self.mix).astype(np.float32)
 
     @property
     def tail(self) -> int:
@@ -842,6 +876,151 @@ def describe_master(master: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# the mixer: the same code mixes live (tracks_engine) and at export
+# --------------------------------------------------------------------------- #
+def _echo_key(m: dict) -> tuple:
+    return (m.get("echo", "off"), float(m.get("echo_time_ms", 380)), float(m.get("echo_feedback", 35)))
+
+
+def _reverb_key(m: dict) -> tuple:
+    return (m.get("reverb", "off"), float(m.get("reverb_decay", 2.0)))
+
+
+class Mixer:
+    """track -> gain/pan/EQ -> insert compressor -> its bus (A / B: gain, compressor) or straight to the master;
+    echo and reverb are shared send effects (each track, bus and the whole mix can send into them);
+    master -> compressor -> gain. Stateful, block by block; settings can change between blocks."""
+
+    def __init__(self, rate: int = RATE):
+        _need_np()
+        self.rate = rate
+        self.tracks: dict[str, dict] = {}
+        self.buses = default_buses()
+        self.bus_comp: dict[str, Compressor | None] = {k: None for k in BUS_KEYS}
+        self.master = dict(DEFAULT_MASTER)
+        self.master_comp: Compressor | None = None
+        self.echo: Echo | None = None
+        self.reverb: Reverb | None = None
+        self.bypass_master = False
+        self.set_master(DEFAULT_MASTER)
+
+    # ---- configuration -----------------------------------------------------
+    def set_track(self, tid: str, track) -> None:
+        t = track if isinstance(track, Track) else Track.from_dict(dict(track, id=tid))
+        e = self.tracks.get(tid)
+        if e is None:
+            e = {"cfg": t, "dsp": TrackDSP(t, self.rate), "comp": None, "comp_kind": "off"}
+            self.tracks[tid] = e
+        else:
+            e["cfg"] = t
+            e["dsp"].update(t)
+        if t.comp != e["comp_kind"]:
+            e["comp"] = Compressor(t.comp, self.rate) if t.comp in COMPRESSOR_PRESETS else None
+            e["comp_kind"] = t.comp
+
+    def remove_track(self, tid: str) -> None:
+        self.tracks.pop(tid, None)
+
+    def set_buses(self, buses: dict | None) -> None:
+        for k in BUS_KEYS:
+            b = {**self.buses.get(k, DEFAULT_BUS), **((buses or {}).get(k) or {})}
+            old_kind = self.buses.get(k, {}).get("comp", "off")
+            self.buses[k] = b
+            if b.get("comp", "off") != old_kind or (self.bus_comp[k] is None and b.get("comp", "off") in COMPRESSOR_PRESETS):
+                self.bus_comp[k] = Compressor(b["comp"], self.rate) if b.get("comp", "off") in COMPRESSOR_PRESETS else None
+
+    def set_master(self, master: dict | None) -> None:
+        m = {**self.master, **(master or {})}
+        if self.echo is None or _echo_key(m) != _echo_key(self.master):
+            self.echo = Echo(m["echo"], m.get("echo_time_ms", 380), m.get("echo_feedback", 35), 100, self.rate) if m.get("echo", "off") != "off" else None
+        if self.reverb is None or _reverb_key(m) != _reverb_key(self.master):
+            self.reverb = Reverb(m["reverb"], m.get("reverb_decay", 2.0), 100, self.rate) if m.get("reverb", "off") in REVERB_PRESETS else None
+        if self.master_comp is None or m.get("compressor", "off") != self.master.get("compressor", "off"):
+            self.master_comp = Compressor(m["compressor"], self.rate) if m.get("compressor", "off") in COMPRESSOR_PRESETS else None
+        self.master = m
+
+    # ---- audio -------------------------------------------------------------
+    def process(self, inputs: dict, n: int):
+        """inputs: track id -> (n x 2) block (only the tracks that should sound). Returns the (n x 2) mix."""
+        zeros = np.zeros((n, 2), np.float32)
+        bus_sum = {k: zeros.copy() for k in BUS_KEYS}
+        master = zeros.copy()
+        echo_in = zeros.copy() if self.echo is not None and not self.bypass_master else None
+        rev_in = zeros.copy() if self.reverb is not None and not self.bypass_master else None
+        for tid, x in inputs.items():
+            e = self.tracks.get(tid)
+            if e is None:
+                master += x
+                continue
+            cfg = e["cfg"]
+            y = e["dsp"].process(x)
+            if e["comp"] is not None:
+                y = e["comp"].process(y)
+            if cfg.bus in bus_sum:
+                bus_sum[cfg.bus] += y
+            else:
+                master += y
+            if echo_in is not None and cfg.send_echo:
+                echo_in += y * (cfg.send_echo / 100.0)
+            if rev_in is not None and cfg.send_reverb:
+                rev_in += y * (cfg.send_reverb / 100.0)
+        for k in BUS_KEYS:
+            b = self.buses[k]
+            y = bus_sum[k]
+            if not y.any():
+                continue
+            g = db_to_gain(b.get("gain_db", 0.0))
+            if g != 1.0:
+                y = y * g
+            if self.bus_comp[k] is not None:
+                y = self.bus_comp[k].process(y)
+            master += y
+            if echo_in is not None and b.get("send_echo"):
+                echo_in += y * (float(b["send_echo"]) / 100.0)
+            if rev_in is not None and b.get("send_reverb"):
+                rev_in += y * (float(b["send_reverb"]) / 100.0)
+        if self.bypass_master:
+            return master
+        m = self.master
+        if echo_in is not None:
+            if m.get("echo_mix"):
+                echo_in += master * (float(m["echo_mix"]) / 100.0)
+            master = master + self.echo.wet(echo_in)
+        if rev_in is not None:
+            if m.get("reverb_mix"):
+                rev_in += master * (float(m["reverb_mix"]) / 100.0)
+            master = master + self.reverb.wet(rev_in)
+        if self.master_comp is not None:
+            master = self.master_comp.process(master)
+        g = db_to_gain(m.get("gain_db", 0.0))
+        return (master * g if g != 1.0 else master).astype(np.float32, copy=False)
+
+    def stem(self, tid: str, x):
+        """One track as it sounds in the mix, dry (gain, pan, EQ, its compressor; no sends, no bus)."""
+        e = self.tracks.get(tid)
+        if e is None:
+            return x
+        y = e["dsp"].process(x)
+        if e["comp"] is not None:
+            y = e["comp"].process(y)
+        return y
+
+    @property
+    def tail(self) -> int:
+        t = 0
+        if self.echo is not None:
+            t = max(t, self.echo.tail)
+        if self.reverb is not None:
+            t = max(t, self.reverb.tail)
+        return 0 if self.bypass_master else t
+
+    @property
+    def active(self) -> bool:
+        return not self.bypass_master and (self.echo is not None or self.reverb is not None or self.master_comp is not None
+                                           or self.master.get("gain_db", 0.0) != 0.0)
+
+
+# --------------------------------------------------------------------------- #
 # mixdown and export
 # --------------------------------------------------------------------------- #
 def _open_tracks(song: Song, only: list | None = None):
@@ -872,24 +1051,33 @@ def render_blocks(song: Song, tracks=None, with_master: bool = True, loop_repeat
         start = 0 if song.is_loop else song.start
     if end is None:
         end = start + (cycle * max(1, loop_repeats) if song.is_loop else song.length())
-    master = MasterChain(song.master, song.rate) if with_master else None
-    tail = master.tail if master and master.active else 0
-    dsp = {t.id: TrackDSP(t, song.rate) for t, _ in opened}
+    mixer = Mixer(song.rate)
+    mixer.set_buses(song.buses)
+    mixer.set_master(song.master)
+    mixer.bypass_master = not with_master
+    for t, _ in opened:
+        mixer.set_track(t.id, t)
+    tail = mixer.tail if with_master else 0
     block = max(256, min(block, cycle) if cycle else block)
     pos = start
     total_end = end + tail
+    stem_id = opened[0][0].id if mix_only and len(opened) == 1 else None
     while pos < total_end:
         n = min(block, total_end - pos)
-        mix = np.zeros((n, 2), np.float32)
-        if pos < end:
-            live = min(n, end - pos)
+        inputs = {}
+        live = min(n, end - pos) if pos < end else 0
+        if live > 0:
             for t, data in opened:
                 if not mix_only and not song.audible(t):
                     continue
                 seg = track_block(t, data, pos, live, cycle)
-                mix[:live] += dsp[t.id].process(seg)
-        if master is not None and master.active:
-            mix = master.process(mix)
+                if live < n:
+                    seg = np.concatenate([seg, np.zeros((n - live, 2), np.float32)])
+                inputs[t.id] = seg
+        if stem_id is not None:
+            mix = mixer.stem(stem_id, inputs.get(stem_id, np.zeros((n, 2), np.float32)))
+        else:
+            mix = mixer.process(inputs, n)
         yield mix
         pos += n
 
@@ -969,7 +1157,7 @@ def export_song(song: Song, dest: str | Path | None = None, fmt: str = "wav", st
     return {"files": files, "notes": notes + [f"exported to {dest}"]}
 
 
-__all__ = ["RATE", "MAX_TRACKS", "EQ", "Track", "Song", "TracksFull", "NeedsNumpy", "WavWriter", "read_wav", "wav_info",
+__all__ = ["RATE", "MAX_TRACKS", "EQ", "Track", "Song", "TracksFull", "Mixer", "BUS_KEYS", "DEFAULT_BUS", "default_buses", "NeedsNumpy", "WavWriter", "read_wav", "wav_info",
            "write_pcm24", "loop_frames", "fmt_duration", "recordings_dir", "new_song", "list_songs", "delete_song",
            "TrackDSP", "MasterChain", "Compressor", "Echo", "Reverb", "render_blocks", "render_song", "export_song",
            "describe_master", "COMPRESSOR_TYPES", "ECHO_TYPES", "REVERB_TYPES", "DEFAULT_MASTER", "INSTRUMENT_LABELS"]

@@ -32,7 +32,8 @@ log = logging.getLogger("soundjam.tracks_session")
 
 def _mix_kwargs(t: tr.Track) -> dict:
     return {"gain_db": t.gain_db, "pan": t.pan, "mute": t.mute, "solo": t.solo,
-            "eq": {"low": t.eq.low, "mid": t.eq.mid, "high": t.eq.high}, "offset": t.offset, "name": t.name}
+            "eq": {"low": t.eq.low, "mid": t.eq.mid, "high": t.eq.high}, "offset": t.offset, "name": t.name,
+            "comp": t.comp, "send_echo": t.send_echo, "send_reverb": t.send_reverb, "bus": t.bus}
 
 
 class TracksSession:
@@ -56,6 +57,8 @@ class TracksSession:
         self.source_key = str(st.get("source") or "instrument")
         self.available, self.why = (True, "") if fake else engine_available()
         self.busy = ""                            # "exporting" / "preview" while a background job runs
+        self.monitoring = False
+        self._monitor_links: list = []
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self) -> bool:
@@ -142,6 +145,8 @@ class TracksSession:
                 self._loaded.clear()
                 self.client.set_loop(song.cycle_frames if song.is_loop else 0)
                 self.client.set_region(song.start, song.end or (song.length() + song.start) if not song.is_loop else 0)
+                self.client.buses(song.buses)
+                self.client.master(song.master)
                 for t in song.tracks:
                     if song.path_of(t).exists():
                         self.client.load(t.id, song.path_of(t), **_mix_kwargs(t))
@@ -346,6 +351,14 @@ class TracksSession:
                     setattr(t, k, bool(v))
                 elif k == "name":
                     t.name = str(v).strip()[:40] or t.name
+                elif k == "comp":
+                    t.comp = str(v) if str(v) in tr.COMPRESSOR_PRESETS else "off"
+                elif k in ("send_echo", "send_reverb"):
+                    setattr(t, k, float(tr.clamp(float(v), 0.0, 100.0)))
+                elif k == "bus":
+                    t.bus = str(v) if str(v) in ("master",) + tr.BUS_KEYS else "master"
+                elif k == "offset":
+                    t.offset = int(v)
             song.touch()
             if save:
                 song.save()
@@ -465,7 +478,94 @@ class TracksSession:
             self.song.master.update(kw)
             self.song.touch()
             self.song.save()
+            if self.client is not None:
+                self.client.master(self.song.master)
         self.on_change()
+
+    def set_bus(self, key: str, **kw) -> None:
+        with self.lock:
+            song = self.song
+            if song is None or key not in tr.BUS_KEYS:
+                return
+            b = song.buses.setdefault(key, {**tr.DEFAULT_BUS, "name": f"Bus {key.upper()}"})
+            for k, v in kw.items():
+                if k == "gain_db":
+                    b["gain_db"] = float(tr.clamp(float(v), -40.0, 12.0))
+                elif k == "comp":
+                    b["comp"] = str(v) if str(v) in tr.COMPRESSOR_PRESETS else "off"
+                elif k in ("send_echo", "send_reverb"):
+                    b[k] = float(tr.clamp(float(v), 0.0, 100.0))
+                elif k == "name":
+                    b["name"] = str(v).strip()[:24] or b["name"]
+            song.touch()
+            song.save()
+            if self.client is not None:
+                self.client.buses(song.buses)
+        self.on_change()
+
+    def nudge(self, tid: str, ms: float) -> None:
+        """Move a track by a few milliseconds (a loop track rotates; a song track shifts, not before 0)."""
+        with self.lock:
+            song = self.song
+            t = song.get(tid) if song else None
+            if t is None:
+                return
+            frames = int(round(ms / 1000.0 * song.rate))
+            if song.is_loop:
+                t.offset = (t.offset + frames) % max(1, song.cycle_frames)
+                if t.offset > song.cycle_frames // 2:
+                    t.offset -= song.cycle_frames          # keep it as a small +/- number
+            else:
+                t.offset = max(0, t.offset + frames)
+            song.touch()
+            song.save()
+            if self.client is not None:
+                self.client.mix(tid, **_mix_kwargs(t))
+        self.on_change()
+
+    # ---- input monitoring (hear the mic / line input while recording) ------
+    def monitor(self, on: bool) -> bool:
+        """Link the chosen input straight to the speakers (dry, no latency worth mentioning). Off for the
+        instrument source (you hear it anyway)."""
+        if pw is None:
+            self.monitoring = bool(on) and self.fake
+            return self.monitoring
+        try:
+            g = pw.dump()
+        except Exception:  # noqa: BLE001
+            return False
+        for lid in getattr(self, "_monitor_links", []):
+            try:
+                pw.unlink(lid)
+            except Exception:  # noqa: BLE001
+                pass
+        self._monitor_links = []
+        self.monitoring = False
+        if not on or self.source_key == "instrument":
+            return False
+        ports = None
+        for s_ in self.sources():
+            if s_["key"] == self.source_key:
+                ports = s_
+                break
+        sink = g.default_sink()
+        if ports is None or sink is None:
+            return False
+        left_in, right_in = pw.sink_stereo_inputs(sink)
+        pairs = [(o, left_in.id) for o in ports["left"] if left_in is not None] + \
+                [(o, right_in.id) for o in ports["right"] if right_in is not None]
+        made = 0
+        for o, i in pairs:
+            if pw.link(o, i):
+                made += 1
+        try:
+            g2 = pw.dump()
+            ins = {left_in.id if left_in else -1, right_in.id if right_in else -1}
+            self._monitor_links = [lnk.id for o in ports["left"] + ports["right"] for lnk in g2.links_from(o) if lnk.in_port in ins]
+        except Exception:  # noqa: BLE001
+            pass
+        self.monitoring = made > 0
+        return self.monitoring
 
     # ---- export and preview (background threads) ---------------------------
     def export(self, fmt: str = "wav", stems: bool = True, on_done=None) -> bool:
@@ -555,6 +655,8 @@ class TracksSession:
         return self.source_key.split("|")[0]
 
     def set_source(self, key: str) -> None:
+        if self.monitoring:
+            self.monitor(False)
         self.source_key = key or "instrument"
         self.settings.setdefault("tracks", {})["source"] = self.source_key
         self._save_settings()

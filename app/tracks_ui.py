@@ -10,7 +10,8 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QScroller,
                                QSizePolicy, QVBoxLayout, QWidget)
 
@@ -88,7 +89,7 @@ class TextDialog(QDialog):
 
     def __init__(self, parent, title: str, text: str = ""):
         super().__init__(parent)
-        frameless(self, 760, 430)
+        frameless(self, 760, 400)
         self.text = text
         self.shift = not text
         lay = QVBoxLayout(self)
@@ -117,7 +118,7 @@ class TextDialog(QDialog):
         self.shift_btn.clicked.connect(self._shift)
         bottom.addWidget(self.shift_btn)
         for ch in ("-", "'", "&"):
-            b = M.mk_button(ch, "flat", lambda _=False, c=ch: self._key(c))
+            b = M.mk_button(ch.replace("&", "&&"), "flat", lambda _=False, c=ch: self._key(c))
             b.setFixedSize(px(50), px(46))
             bottom.addWidget(b)
         space = M.mk_button("space", "flat", lambda: self._key(" "))
@@ -133,6 +134,7 @@ class TextDialog(QDialog):
         done.setFixedSize(px(100), px(46))
         bottom.addWidget(done)
         lay.addLayout(bottom)
+        lay.addStretch(1)
         self._show()
 
     def _show(self) -> None:
@@ -206,7 +208,7 @@ class SliderRow(QWidget):
         hl.setSpacing(px(8))
         lbl = QLabel(label)
         lbl.setObjectName("stat")
-        lbl.setFixedWidth(px(52))
+        lbl.setFixedWidth(px(64))
         hl.addWidget(lbl)
         self.slider = M.TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(int(round(lo * scale)), int(round(hi * scale)))
@@ -217,7 +219,7 @@ class SliderRow(QWidget):
         hl.addWidget(self.slider, 1)
         self.value_lbl = QLabel(fmt(value))
         self.value_lbl.setObjectName("value")
-        self.value_lbl.setFixedWidth(px(74))
+        self.value_lbl.setFixedWidth(px(96))
         self.value_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         hl.addWidget(self.value_lbl)
 
@@ -265,6 +267,10 @@ class TrackDialog(QDialog):
         head.addWidget(info)
         head.addWidget(flat("Rename", self._rename, width=100))
         lay.addLayout(head)
+        body = QHBoxLayout()
+        body.setSpacing(px(14))
+        left = QVBoxLayout()
+        left.setSpacing(px(2))
         self.gain = SliderRow("Gain", -40, 12, t.gain_db, fmt_db, 2)
         self.pan = SliderRow("Pan", -1, 1, t.pan, fmt_pan, 50)
         self.low = SliderRow("Low", -12, 12, t.eq.low, fmt_db, 2)
@@ -273,7 +279,59 @@ class TrackDialog(QDialog):
         for row, key in ((self.gain, "gain_db"), (self.pan, "pan"), (self.low, "low"), (self.mid, "mid"), (self.high, "high")):
             row.changed.connect(lambda v, k=key: self._live(k, v))
             row.released.connect(self.s.save_song)
-            lay.addWidget(row)
+            left.addWidget(row)
+        body.addLayout(left, 11)
+        right = QVBoxLayout()
+        right.setSpacing(px(2))
+        self.echo = SliderRow("Echo", 0, 100, t.send_echo, lambda v: f"{v:.0f}%", 1)
+        self.reverb = SliderRow("Reverb", 0, 100, t.send_reverb, lambda v: f"{v:.0f}%", 1)
+        for row, key in ((self.echo, "send_echo"), (self.reverb, "send_reverb")):
+            row.changed.connect(lambda v, k=key: self._live(k, v))
+            row.released.connect(self.s.save_song)
+            right.addWidget(row)
+        comp_row = QHBoxLayout()
+        comp_row.setSpacing(px(3))
+        lbl = QLabel("Comp")
+        lbl.setObjectName("stat")
+        lbl.setFixedWidth(px(52))
+        comp_row.addWidget(lbl)
+        self.comp_btns = {}
+        for val, text in tr.COMPRESSOR_TYPES:
+            b = M.ToggleButton(text, t.comp == val, kind="flat")
+            b.setFixedHeight(px(32))
+            b.clicked.connect(lambda _=False, v=val: self._comp(v))
+            self.comp_btns[val] = b
+            comp_row.addWidget(b, 1)
+        right.addLayout(comp_row)
+        bus_row = QHBoxLayout()
+        bus_row.setSpacing(px(3))
+        lbl = QLabel("Bus")
+        lbl.setObjectName("stat")
+        lbl.setFixedWidth(px(52))
+        bus_row.addWidget(lbl)
+        self.bus_btns = {}
+        for val, text in (("master", "Master"), ("a", session.song.buses["a"]["name"]), ("b", session.song.buses["b"]["name"])):
+            b = M.ToggleButton(text, t.bus == val, kind="flat")
+            b.setFixedHeight(px(32))
+            b.clicked.connect(lambda _=False, v=val: self._bus(v))
+            self.bus_btns[val] = b
+            bus_row.addWidget(b, 1)
+        right.addLayout(bus_row)
+        nudge_row = QHBoxLayout()
+        nudge_row.setSpacing(px(3))
+        lbl = QLabel("Nudge")
+        lbl.setObjectName("stat")
+        lbl.setFixedWidth(px(52))
+        nudge_row.addWidget(lbl)
+        nudge_row.addWidget(flat("◀ 5 ms", lambda: self._nudge(-5)))
+        nudge_row.addWidget(flat("5 ms ▶", lambda: self._nudge(+5)))
+        self.offset_lbl = QLabel("")
+        self.offset_lbl.setObjectName("value")
+        nudge_row.addWidget(self.offset_lbl, 1)
+        right.addLayout(nudge_row)
+        body.addLayout(right, 10)
+        lay.addLayout(body)
+        self._show_offset()
         toggles = QHBoxLayout()
         toggles.setSpacing(px(6))
         self.mute = M.ToggleButton("Mute", t.mute, kind="flat")
@@ -305,6 +363,27 @@ class TrackDialog(QDialog):
             self.s.set_track(self.tid, save=False, eq={key: v})
         else:
             self.s.set_track(self.tid, save=False, **{key: v})
+
+    def _comp(self, val: str) -> None:
+        self.s.set_track(self.tid, comp=val)
+        for k, b in self.comp_btns.items():
+            b.set_on(k == val)
+
+    def _bus(self, val: str) -> None:
+        self.s.set_track(self.tid, bus=val)
+        for k, b in self.bus_btns.items():
+            b.set_on(k == val)
+
+    def _nudge(self, ms: float) -> None:
+        self.s.nudge(self.tid, ms)
+        self._show_offset()
+
+    def _show_offset(self) -> None:
+        t = self.s.song.get(self.tid) if self.s.song else None
+        if t is None:
+            return
+        ms = t.offset / self.s.song.rate * 1000.0
+        self.offset_lbl.setText("in time" if abs(ms) < 0.5 else f"{ms:+.0f} ms")
 
     def _flip(self, btn, key: str) -> None:
         btn.set_on(not btn.is_on())
@@ -366,11 +445,11 @@ class MasterDialog(QDialog):
                 row.addWidget(b, 1)
             lay.addLayout(row)
         self.sliders = {}
-        for key, label, lo, hi, fmt, scale in (("echo_time_ms", "Echo ms", 40, 1200, lambda v: f"{v:.0f} ms", 1),
+        for key, label, lo, hi, fmt, scale in (("echo_time_ms", "Time", 40, 1200, lambda v: f"{v:.0f} ms", 1),
                                                ("echo_feedback", "Repeats", 0, 90, lambda v: f"{v:.0f}%", 1),
-                                               ("echo_mix", "Echo mix", 0, 100, lambda v: f"{v:.0f}%", 1),
+                                               ("echo_mix", "Echo", 0, 100, lambda v: f"{v:.0f}% of mix", 1),
                                                ("reverb_decay", "Decay", 0.3, 10, lambda v: f"{v:.1f} s", 10),
-                                               ("reverb_mix", "Verb mix", 0, 100, lambda v: f"{v:.0f}%", 1),
+                                               ("reverb_mix", "Reverb", 0, 100, lambda v: f"{v:.0f}% of mix", 1),
                                                ("gain_db", "Gain", -12, 12, fmt_db, 2)):
             row = SliderRow(label, lo, hi, float(m.get(key, tr.DEFAULT_MASTER.get(key, 0))), fmt, scale)
             row.changed.connect(lambda v, k=key: self._val(k, v))
@@ -410,6 +489,184 @@ class MasterDialog(QDialog):
         self.win.toast("Rendering the preview…", 3000)
 
 
+class BusDialog(QDialog):
+    """One group bus: its gain, compressor, sends, and which tracks go through it."""
+
+    def __init__(self, parent, win, session, key: str):
+        super().__init__(parent)
+        frameless(self, 760, 440)
+        self.win, self.s, self.key = win, session, key
+        song = session.song
+        b = song.buses[key]
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(14), px(10), px(14), px(10))
+        lay.setSpacing(px(6))
+        head = QHBoxLayout()
+        self.title = QLabel(b["name"])
+        self.title.setObjectName("title")
+        head.addWidget(self.title, 1)
+        head.addWidget(flat("Rename", self._rename, width=100))
+        lay.addLayout(head)
+        self.gain = SliderRow("Gain", -40, 12, float(b.get("gain_db", 0.0)), fmt_db, 2)
+        self.gain.changed.connect(lambda v: self.s.set_bus(self.key, gain_db=v))
+        lay.addWidget(self.gain)
+        self.echo = SliderRow("Echo", 0, 100, float(b.get("send_echo", 0.0)), lambda v: f"{v:.0f}%", 1)
+        self.echo.changed.connect(lambda v: self.s.set_bus(self.key, send_echo=v))
+        lay.addWidget(self.echo)
+        self.reverb = SliderRow("Reverb", 0, 100, float(b.get("send_reverb", 0.0)), lambda v: f"{v:.0f}%", 1)
+        self.reverb.changed.connect(lambda v: self.s.set_bus(self.key, send_reverb=v))
+        lay.addWidget(self.reverb)
+        comp_row = QHBoxLayout()
+        comp_row.setSpacing(px(3))
+        lbl = QLabel("Comp")
+        lbl.setObjectName("stat")
+        lbl.setFixedWidth(px(52))
+        comp_row.addWidget(lbl)
+        self.comp_btns = {}
+        for val, text in tr.COMPRESSOR_TYPES:
+            bt = M.ToggleButton(text, b.get("comp", "off") == val, kind="flat")
+            bt.setFixedHeight(px(34))
+            bt.clicked.connect(lambda _=False, v=val: self._comp(v))
+            self.comp_btns[val] = bt
+            comp_row.addWidget(bt, 1)
+        lay.addLayout(comp_row)
+        lay.addWidget(heading("Tracks on this bus  (tap to add / remove)"))
+        grid = QGridLayout()
+        grid.setSpacing(px(4))
+        self.track_btns = {}
+        for i, t in enumerate(song.tracks):
+            bt = M.ToggleButton(t.name, t.bus == key, kind="flat")
+            bt.setFixedHeight(px(36))
+            bt.clicked.connect(lambda _=False, tid=t.id: self._assign(tid))
+            self.track_btns[t.id] = bt
+            grid.addWidget(bt, i // 5, i % 5)
+        if not song.tracks:
+            hint = QLabel("no tracks yet")
+            hint.setObjectName("stat")
+            grid.addWidget(hint, 0, 0)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+        lay.addWidget(M.mk_button("Close", "big", self.accept))
+
+    def _comp(self, val: str) -> None:
+        self.s.set_bus(self.key, comp=val)
+        for k, b in self.comp_btns.items():
+            b.set_on(k == val)
+
+    def _assign(self, tid: str) -> None:
+        t = self.s.song.get(tid)
+        if t is None:
+            return
+        new = "master" if t.bus == self.key else self.key
+        self.s.set_track(tid, bus=new)
+        self.track_btns[tid].set_on(new == self.key)
+
+    def _rename(self) -> None:
+        name = TextDialog.ask(self, "Bus name", self.s.song.buses[self.key]["name"])
+        if name:
+            self.s.set_bus(self.key, name=name)
+            self.title.setText(name)
+
+
+class TrimBar(QWidget):
+    """Song mode: the whole recording as a bar; drag the left / right handle to trim the start / end."""
+
+    HANDLE = 16
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.setFixedHeight(px(40))
+        self._drag: str | None = None
+        self._preview: tuple[int, int] | None = None
+
+    def _song(self):
+        return self.page.s.song
+
+    def _extent(self) -> int:
+        song = self._song()
+        if song is None:
+            return 1
+        return max(1, max((t.end for t in song.tracks), default=0))
+
+    def _x_of(self, frame: int) -> float:
+        m = px(self.HANDLE)
+        return m + (self.width() - 2 * m) * (frame / self._extent())
+
+    def _frame_of(self, x: float) -> int:
+        m = px(self.HANDLE)
+        span = max(1, self.width() - 2 * m)
+        return int(round(max(0.0, min(1.0, (x - m) / span)) * self._extent()))
+
+    def _region(self) -> tuple[int, int]:
+        song = self._song()
+        if song is None:
+            return 0, 1
+        if self._preview is not None:
+            return self._preview
+        return song.start, song.end or self._extent()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = self.rect()
+        p.fillRect(r, QColor("#151515"))
+        song = self._song()
+        if song is None or not song.tracks:
+            p.setPen(QColor("#666666"))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "record a song, then trim it here")
+            p.end()
+            return
+        start, end = self._region()
+        x0, x1 = self._x_of(start), self._x_of(end)
+        m = px(self.HANDLE)
+        p.fillRect(QRectF(m, r.height() * 0.3, r.width() - 2 * m, r.height() * 0.4), QColor("#2a2a2a"))
+        p.fillRect(QRectF(x0, r.height() * 0.2, max(2.0, x1 - x0), r.height() * 0.6), QColor(90, 200, 90, 110))
+        for x in (x0, x1):
+            p.fillRect(QRectF(x - m / 2, 2, m, r.height() - 4), QColor("#9be69b"))
+        pos = self.page.s.client.position() if self.page.s.client is not None and self.page.lp.state.running else None
+        if pos is not None:
+            xp = self._x_of(max(0, min(self._extent(), pos)))
+            p.setPen(QPen(QColor("#ffffff"), 2))
+            p.drawLine(int(xp), 2, int(xp), r.height() - 2)
+        p.setPen(QColor("#c8c8c8"))
+        p.drawText(r.adjusted(m + 4, 0, -m - 4, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   f"{tr.fmt_duration(start)} – {tr.fmt_duration(end)}  ({tr.fmt_duration(max(0, end - start))})")
+        p.end()
+
+    def mousePressEvent(self, ev) -> None:
+        if self._song() is None or not self._song().tracks:
+            return
+        x = ev.position().x()
+        start, end = self._region()
+        d0, d1 = abs(x - self._x_of(start)), abs(x - self._x_of(end))
+        if min(d0, d1) <= px(28):
+            self._drag = "start" if d0 <= d1 else "end"
+            ev.accept()
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._drag is None:
+            return
+        f = self._frame_of(ev.position().x())
+        start, end = self._region()
+        if self._drag == "start":
+            start = min(f, end - self._song().rate // 4)
+        else:
+            end = max(f, start + self._song().rate // 4)
+        self._preview = (max(0, start), min(self._extent(), end))
+        self.update()
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if self._drag is None:
+            return
+        if self._preview is not None:
+            start, end = self._preview
+            rate = self._song().rate
+            self.page.s.set_trim(start_s=start / rate, end_s=end / rate if end < self._extent() else 0)
+        self._drag, self._preview = None, None
+        self.update()
+
+
 # --------------------------------------------------------------------------- #
 # the Loop / Song page
 # --------------------------------------------------------------------------- #
@@ -424,7 +681,14 @@ class LayerRow(QWidget):
         self.btn.setFixedHeight(px(34))
         self.btn.setStyleSheet("text-align: left; padding-left: %dpx;" % px(10))
         hl.addWidget(self.btn, 1)
-        info = QLabel(f"{track.instrument_label} · {tr.fmt_duration(track.frames, song.rate)}" + (f" · {track.gain_db:+.0f} dB" if abs(track.gain_db) >= 0.5 else ""))
+        bits = [track.instrument_label, tr.fmt_duration(track.frames, song.rate)]
+        if abs(track.gain_db) >= 0.5:
+            bits.append(f"{track.gain_db:+.0f} dB")
+        if track.bus in song.buses:
+            bits.append(song.buses[track.bus]["name"])
+        if track.send_reverb or track.send_echo:
+            bits.append("fx")
+        info = QLabel(" · ".join(bits))
         info.setObjectName("stat")
         info.setFixedWidth(px(150))
         hl.addWidget(info)
@@ -544,16 +808,7 @@ class TracksPage(QWidget):
         self.mrow.setSpacing(px(4))
         self.m_btns: dict[int, object] = {}
         rl.addLayout(self.mrow)
-        self.trim_widget = QWidget()
-        tl = QHBoxLayout(self.trim_widget)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(px(4))
-        self.trim_lbl = QLabel("")
-        self.trim_lbl.setObjectName("value")
-        tl.addWidget(self.trim_lbl, 1)
-        for text, fn in (("⇤−", lambda: self._trim("start", -1)), ("⇤+", lambda: self._trim("start", +1)),
-                         ("−⇥", lambda: self._trim("end", -1)), ("+⇥", lambda: self._trim("end", +1))):
-            tl.addWidget(flat(text, fn, width=54))
+        self.trim_widget = TrimBar(self)
         rl.addWidget(self.trim_widget)
         self._build_measure_buttons()
         rl.addWidget(heading("Options"))
@@ -573,6 +828,10 @@ class TracksPage(QWidget):
         srow.setSpacing(px(4))
         self.source_btn = flat("Record from: Instrument", self._source)
         srow.addWidget(self.source_btn, 1)
+        self.monitor_btn = M.ToggleButton("Monitor", False, kind="flat")
+        self.monitor_btn.setFixedSize(px(92), px(36))
+        self.monitor_btn.clicked.connect(self._monitor)
+        srow.addWidget(self.monitor_btn)
         rl.addLayout(srow)
         prow = QHBoxLayout()
         prow.setSpacing(px(4))
@@ -586,7 +845,8 @@ class TracksPage(QWidget):
         foot = QHBoxLayout()
         foot.setSpacing(px(4))
         foot.addWidget(flat("Demos", lambda: win.show_page("demos")))
-        foot.addWidget(flat("Master FX", self._master))
+        foot.addWidget(flat("Master", self._master))
+        foot.addWidget(flat("Buses", self._buses))
         self.export_btn = flat("Export", self._export)
         foot.addWidget(self.export_btn)
         foot.addWidget(flat("New", self._new))
@@ -665,7 +925,7 @@ class TracksPage(QWidget):
         cfg = self.lp.cfg
         p = loopermod.pulses_per_bar(cfg.beats_per_bar, cfg.beat_unit)
         loop = not self.lp.free
-        self.bars_head.setText(("Bars" if p in (2, 4) else f"Bars  (phrases of {p} in {cfg.beats_per_bar}/{cfg.beat_unit})") if loop else "Trim  (start / end, one bar at a time)")
+        self.bars_head.setText(("Bars" if p in (2, 4) else f"Bars  (phrases of {p} in {cfg.beats_per_bar}/{cfg.beat_unit})") if loop else "Trim  (drag the handles)")
         for b in self.m_btns.values():
             b.setVisible(loop)
         self.trim_widget.setVisible(not loop)
@@ -701,17 +961,37 @@ class TracksPage(QWidget):
         self._build_measure_buttons()
         self.refresh()
 
-    def _trim(self, which: str, d: int) -> None:
-        song = self.s.song
-        if song is None:
+    def _monitor(self) -> None:
+        on = not self.s.monitoring
+        if on and self.s.source_key == "instrument":
+            self.win.toast("The instrument is heard anyway; Monitor is for a mic or line input")
+            self.monitor_btn.set_on(False)
             return
-        bar = self.lp.bar_len
-        if which == "start":
-            self.s.set_trim(start_s=song.start / song.rate + d * bar)
-        else:
-            end = (song.end or (song.length() + song.start)) / song.rate
-            self.s.set_trim(end_s=max(bar, end + d * bar))
-        self.refresh()
+        ok = self.s.monitor(on)
+        self.monitor_btn.set_on(ok)
+        if on and not ok:
+            self.win.toast("Could not route the input to the speakers")
+
+    def _buses(self) -> None:
+        if self.s.song is None:
+            return
+        d = QDialog(self.win)
+        frameless(d, 420, 200)
+        lay = QVBoxLayout(d)
+        lay.setContentsMargins(px(14), px(10), px(14), px(10))
+        lay.addWidget(heading("Which bus?"))
+        for key in tr.BUS_KEYS:
+            name = self.s.song.buses[key]["name"]
+            n = sum(1 for t in self.s.song.tracks if t.bus == key)
+            b = M.mk_button(f"{name}   ({n} track{'s' if n != 1 else ''})", "flat", lambda _=False, k=key: (d.accept(), self._open_bus(k)))
+            b.setFixedHeight(px(44))
+            lay.addWidget(b)
+        lay.addWidget(M.mk_button("Cancel", None, d.reject))
+        d.exec()
+
+    def _open_bus(self, key: str) -> None:
+        BusDialog(self.win, self.win, self.s, key).exec()
+        self.refresh_layers()
 
     def _undo(self) -> None:
         song = self.s.song
@@ -790,7 +1070,8 @@ class TracksPage(QWidget):
         song = self.s.song
         if song is None:
             return
-        key = tuple((t.id, t.name, t.mute, t.solo, t.frames, round(t.gain_db)) for t in song.tracks) + (song.id,)
+        key = tuple((t.id, t.name, t.mute, t.solo, t.frames, round(t.gain_db), t.bus, bool(t.send_reverb or t.send_echo))
+                    for t in song.tracks) + (song.id, tuple(b["name"] for b in song.buses.values()))
         if key == self._layers_key:
             return
         self._layers_key = key
@@ -855,9 +1136,9 @@ class TracksPage(QWidget):
             b.set_on(key == (cfg.beats_per_bar, cfg.beat_unit))
         for n, b in self.m_btns.items():
             b.set_on(n == cfg.measures)
-        if lp.free and song is not None:
-            end = song.end or (song.length() + song.start)
-            self.trim_lbl.setText(f"{tr.fmt_duration(song.start)} – {tr.fmt_duration(end)}")
+        if lp.free and self.trim_widget.isVisible():
+            self.trim_widget.update()
+        self.monitor_btn.set_on(s.monitoring)
         for key, b in self.opt_btns.items():
             b.set_on(bool(getattr(cfg, key)))
         self.trigger_btn.setText("Start: " + dict(loopermod.START_TRIGGERS).get(cfg.start_trigger, cfg.start_trigger).lower())
@@ -1139,4 +1420,4 @@ class HealthPage(QWidget):
         self.win.toast(f"Report saved: {p.name} in the Library (network share)" if p else "Could not save the report", 5000)
 
 
-__all__ = ["TracksPage", "DemosPage", "HealthPage", "TextDialog", "TrackDialog", "MasterDialog", "SourceDialog"]
+__all__ = ["TracksPage", "DemosPage", "HealthPage", "TextDialog", "TrackDialog", "MasterDialog", "SourceDialog", "BusDialog", "TrimBar"]

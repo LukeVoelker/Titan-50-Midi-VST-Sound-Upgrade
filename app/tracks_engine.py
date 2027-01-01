@@ -56,7 +56,7 @@ except Exception:  # noqa: BLE001  (pragma: no cover)
 log = logging.getLogger("soundjam.tracks_engine")
 
 RATE = 48000
-BLOCK = 512                    # frames the feeder renders at a time (10.7 ms)
+BLOCK = 1024                   # frames the feeder renders at a time (21 ms: fewer Python round trips per second)
 HISTORY_S = 2.0                # capture kept for "the first hit starts bar 1"
 CAL_BURST = 2048               # frames of calibration noise
 CAL_AMP = 0.01                 # -40 dBFS: inaudible next to an instrument, plenty for a matched filter
@@ -319,7 +319,6 @@ class TrackState:
         self.id = tid
         self.data = data                    # (frames x 2) float32, memmap or array (a growing recording buffer)
         self.track = track
-        self.dsp = tr.TrackDSP(track, rate)
         self.frames = len(data)
 
 
@@ -367,6 +366,7 @@ class Engine:
         self.emit = emit or (lambda ev: None)
         self.lock = threading.RLock()
         self.tracks: dict[str, TrackState] = {}
+        self.mixer = tr.Mixer(rate)
         self.loop_frames = 0
         self.region = [0, 0]
         self.playing = False
@@ -421,11 +421,13 @@ class Engine:
         track = tr.Track.from_dict({"id": tid, "name": tid, "file": p.name, **mix})
         with self.lock:
             self.tracks[tid] = TrackState(tid, data, track, self.rate)
+            self.mixer.set_track(tid, track)
         return {"ev": "loaded", "id": tid, "frames": int(len(data))}
 
     def unload(self, tid: str) -> None:
         with self.lock:
             self.tracks.pop(tid, None)
+            self.mixer.remove_track(tid)
 
     def mix(self, tid: str, **kw) -> None:
         with self.lock:
@@ -435,7 +437,15 @@ class Engine:
             d = st.track.to_dict()
             d.update(kw)
             st.track = tr.Track.from_dict(d)
-            st.dsp.update(st.track)
+            self.mixer.set_track(tid, st.track)
+
+    def set_buses(self, buses: dict) -> None:
+        with self.lock:
+            self.mixer.set_buses(buses)
+
+    def set_master(self, master: dict) -> None:
+        with self.lock:
+            self.mixer.set_master(master)
 
     def set_loop(self, frames: int) -> None:
         with self.lock:
@@ -497,8 +507,11 @@ class Engine:
                     rec.note = f"first {(p_now - rec.start - back) / self.rate * 1000:.0f} ms were already gone"
             if rec.buffer is not None:
                 offset = rec.start % self.loop_frames if loop else rec.start
-                track = tr.Track.from_dict({"id": rid, "name": rid, "file": rec.path.name, "offset": offset})
+                prev = self.tracks.get(rid)
+                track = prev.track if prev is not None else tr.Track.from_dict({"id": rid, "name": rid, "file": rec.path.name})
+                track.offset = offset
                 self.tracks[rid] = TrackState(rid, rec.buffer, track, self.rate)
+                self.mixer.set_track(rid, track)
             return {"ev": "recording", "id": rid, "from": rec.start, "frames": rec.frames, "note": rec.note}
 
     def record_stop(self) -> None:
@@ -594,13 +607,16 @@ class Engine:
                 L = self.loop_frames
                 if p + n > 0:
                     any_solo = any(st.track.solo for st in self.tracks.values())
+                    inputs = {}
                     for st in self.tracks.values():
                         t = st.track
                         if t.mute or (any_solo and not t.solo):
                             continue
                         seg = tr.track_block(t, st.data, p, n, L) if p >= 0 else \
                             np.concatenate([np.zeros((-p, 2), np.float32), tr.track_block(t, st.data, 0, n + p, L)])
-                        out += st.dsp.process(seg)
+                        inputs[st.id] = seg
+                    if inputs or self.mixer.active:
+                        out += self.mixer.process(inputs, n)
                 end = self.region[1]
                 if L:
                     if p >= 0 and (p + n) // L > max(p, 0) // L:
@@ -721,6 +737,10 @@ class Engine:
                 self.unload(str(cmd["id"]))
             elif kind == "mix":
                 self.mix(str(cmd["id"]), **{k: v for k, v in cmd.items() if k not in ("cmd", "id")})
+            elif kind == "buses":
+                self.set_buses(cmd.get("buses") or {})
+            elif kind == "master":
+                self.set_master(cmd.get("master") or {})
             elif kind == "loop":
                 self.set_loop(int(cmd.get("frames", 0)))
             elif kind == "region":
