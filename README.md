@@ -37,7 +37,9 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
   keys, guitar, a USB mic or an interface, layer up to 10 takes one instrument after another, mix them (gain, pan,
   EQ, compressor, echo/reverb sends, two buses, a master), trim, export 24-bit WAV / FLAC with stems; a library of demos.
 * **System check** page in Settings: what is broken, what still needs doing, what is fine - with the fix next to it.
-* **★ Favourites**: your live set across the three libraries, in your order, picked by the Titan's kit buttons.
+* **Favourites**: star any preset; the Titan's kit buttons (MIDI program change) pick them in your order.
+* **Tuner** tab, a blinking **MIDI socket** that goes solid when a device is connected, **Wi-Fi** from the panel
+  (a Settings row with the network and signal, a chooser, the password on the screen) and signal bars at the top right.
 * **Tuner** in the guitar pane (x42 Tuna through jalv, fed from the guitar interface).
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
 * Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
@@ -231,9 +233,11 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing, RAM, CPU and the CPU
-  temperature at the far right (green, yellow from 72 °C, red from 85 °C, from whatever sensor the machine has).
-  The MIDI input is under Settings → MIDI input (and the MIDI monitor).
+* Top bar: **Drums / Keys / Guitar** library switch, **Tuner**, the MIDI socket (blinks while no device is connected,
+  solid when one is; a tap names the devices), what is playing, RAM, CPU and the CPU temperature (green, yellow from
+  72 °C, red from 85 °C, from whatever sensor the machine has), and the **Wi-Fi bars** at the far right (four bars by
+  strength, a plug when wired; a tap opens the Wi-Fi chooser). The MIDI input is under Settings → MIDI input (and the
+  MIDI monitor).
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
 * Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
@@ -287,14 +291,20 @@ yourself.
 Maintenance over SSH: `soundjam status | logs | restart | hw | chains | kits | test | edit`.
 Press Ctrl+Alt+F2 on an attached keyboard for a console (Cage allows VT switching).
 
-## ★ Favourites (your live set)
+## Favourites (your live set)
 
-Every preset button has a star corner; tap it (or the ☆ button under the list) and the preset joins the **★** tab,
-which shows your favourites from all three libraries in your order (list view, move up / down). Selecting one from
-there loads it without jumping to its library. **MIDI program change** picks them hands-free: program 1 is the first
-favourite, 2 the second, and so on, which is what the Titan's kit buttons (and a keyboard's program buttons) send.
-The toast says which number a preset got. Switch that off with *Prog→★* in Settings if you want program changes to
-reach the engine instead.
+Every preset button has a star corner; tap it (or the ☆ button under the list) and the preset becomes a favourite.
+**MIDI program change** picks them hands-free: program 1 is the first favourite, 2 the second, and so on, which is
+what the Titan's kit buttons (and a keyboard's program buttons) send. The toast says which number a preset got.
+(The separate ★ tab is gone; its place in the top bar is the **Tuner**.)
+
+## Wi-Fi from the panel
+
+Settings → **Wi-Fi** shows the network and its signal; a tap lists the networks in range (strongest first, the joined
+one lit, Rescan, Forget), the password is typed on the screen (the keyboard has a `#+=` symbols layer) and the join
+runs as a job with its outcome ("Connected to HomeNet", "Wrong password or out of range"). The same from a console:
+`soundjam wifi` lists the networks, `soundjam wifi "Network name" "password"` joins one (kept across reboots). The
+root helper is `kiosk/soundjam-wifi` (netplan + wpa_supplicant; `iw` for the scan).
 
 ## Tuner
 

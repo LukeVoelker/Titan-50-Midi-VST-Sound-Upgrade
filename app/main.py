@@ -20,6 +20,7 @@ Bars
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 from collections import deque
 import math
@@ -2495,6 +2496,13 @@ class MainWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001
                 log.warning("leftover check failed: %s", exc)
         QTimer.singleShot(recovery.QUIET_MINUTES * 60000, self._quiet_minutes)
+        reports.EXTRA_PROVIDERS.append(lambda: {               # the shared report carries the app's own memory too
+            "Engine log (last 200 lines)": "\n".join(self.engine.recent_log(200)),
+            "Engine status now": f"{self.status.state.name}: {self.status.detail or ''} {self.status.warning or ''}".strip(),
+            "Recovery log (last 30)": "\n".join(recovery.recent(30)),
+            "Safe mode": recovery.describe_safe_mode(self.safe_mode) if self.safe_mode else "off",
+            "Touch / input": self.touch_note or "touch screen seen" if not self.windowed else "windowed",
+            "Presets loaded": str(len(self.kits)), "Mode / page": f"{self.mode} / page index {self.pages.currentIndex()}"})
         if self.safe_mode:
             QTimer.singleShot(2500, lambda: self.toast("Safe mode after repeated crashes: the last preset, plugin windows, master "
                                                        "effects and the startup song stay off this time. All back after 10 quiet minutes.", 9000))
@@ -2879,6 +2887,7 @@ class MainWindow(QMainWindow):
     # ---- navigation --------------------------------------------------------
     def show_page(self, name: str) -> None:
         name = {"looper": "loop"}.get(name, name)
+        log.info("ui: page %s", name)                      # the shared report shows the last taps
         leaving_tuner = self.pages.currentIndex() == self.page_index["tuner"] and name != "tuner"
         self.pages.setCurrentIndex(self.page_index[name])
         lit = {"monitor": "settings", "health": "settings", "demos": "settings"}.get(name, name)
@@ -2993,6 +3002,7 @@ class MainWindow(QMainWindow):
         self.looper.set_hihat_notes(notes)
 
     def apply_mode(self, save: bool = True) -> None:
+        log.info("ui: mode %s", self.mode)
         for key, b in self.mode_btns.items():
             b.set_on(key == self.mode)
         self.browser.empty_text = "No presets in this library.\nDrop a library into the SoundJam Library folder,\nor edit kits.json and tap Reload."
@@ -3030,6 +3040,7 @@ class MainWindow(QMainWindow):
             self.toast(f"Could not load {kit.get('name', 'the preset')}: {type(exc).__name__}: {exc}"[:160], 6000)
 
     def _select_kit(self, kit: dict, user_tap: bool = True, show_ui: bool | None = None) -> None:
+        log.info("ui: select '%s' (%s%s)", kit.get("name"), kit.get("engine"), ", tap" if user_tap else ", auto")
         if self.status.state.busy and self.status.kit_id == kit["id"]:
             return
         if not kit.get("available", True):
@@ -3847,6 +3858,7 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     global D
+    faulthandler.enable()                  # a segfault in Qt still leaves the Python traceback in the journal
     parser = argparse.ArgumentParser(description="SoundJam touch UI")
     parser.add_argument("--windowed", action="store_true", help="run in a window instead of fullscreen")
     parser.add_argument("--demo", action="store_true", help="fake PipeWire/MIDI (same as SOUNDJAM_DEMO=1)")

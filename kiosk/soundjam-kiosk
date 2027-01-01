@@ -13,7 +13,9 @@ LOG_TAG="soundjam-kiosk"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export QT_QPA_PLATFORMTHEME=""
-export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.*=false}"
+# Qt's platform warnings stay visible (a Wayland / xcb complaint before a crash is worth gold in the shared report);
+# only the chatter below warning level is off
+export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.*.debug=false;qt.qpa.*.info=false}"
 export SOUNDJAM_KIOSK=1
 # "Hide the mouse pointer" (Settings, default on): a transparent cursor theme first on the path hides the arrow
 # the compositor would draw in the middle of the screen before the UI is up, and over plugin windows.

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Root helper: what a crash left behind, as text, for the shared report (app/reports.py) - things the kiosk user
+# cannot read: core dumps known to systemd-coredump (list + the last three backtraces), apport's crash files in
+# /var/crash (their text fields, never the dump itself), and the whole journal of this or the previous boot when
+# the caller is not in the journal group. The sudoers line written by setup.sh allows it without a password.
+#   soundjam-crashinfo              dumps + the kernel log tail
+#   soundjam-crashinfo dumps        core dumps + apport files only
+#   soundjam-crashinfo journal      the whole journal of this boot (-o short-iso, last 8000 lines)
+#   soundjam-crashinfo journal-prev the previous boot (last 4000 lines)
+#   soundjam-crashinfo kernel       the kernel log of this boot (last 1500 lines)
+set -u
+what="${1:-all}"
+section() { printf '\n==== %s ====\n' "$*"; }
+dumps() {
+    section "core dumps (systemd-coredump)"
+    if command -v coredumpctl >/dev/null 2>&1; then
+        coredumpctl list --no-pager --no-legend 2>/dev/null | tail -n 15
+        [ "${PIPESTATUS[0]}" -eq 0 ] || echo "none recorded"
+        for pid in $(coredumpctl list --no-pager --no-legend 2>/dev/null | tail -n 3 | awk '{print $5}'); do
+            section "coredumpctl info $pid"
+            coredumpctl info "$pid" --no-pager 2>/dev/null | grep -v -E '^\s*(Boot ID|Machine ID|Storage):' | head -n 160
+        done
+    else
+        echo "coredumpctl not installed (setup.sh installs systemd-coredump; until then apport keeps the dumps)"
+    fi
+    section "apport crash files (/var/crash)"
+    ls -la /var/crash 2>/dev/null || echo "no /var/crash"
+    for f in $(ls -t /var/crash/*.crash 2>/dev/null | head -n 3); do
+        section "$f (text fields)"
+        # the text fields only: a multi-line value continues on lines that start with a space, so a skipped key
+        # (the dump, the memory maps) skips its continuation lines too
+        awk '/^[A-Za-z][A-Za-z0-9_.-]*:/{key=$1; skip=(key=="CoreDump:"||key=="ProcMaps:"||key=="Registers:"||key=="Disassembly:"||key=="ProcEnviron:")} !skip{print}' "$f" | head -n 400
+    done
+}
+case "$what" in
+    dumps) dumps ;;
+    journal) journalctl -b --no-pager -o short-iso 2>/dev/null | tail -n 8000 ;;
+    journal-prev) journalctl -b -1 --no-pager -o short-iso 2>/dev/null | tail -n 4000 ;;
+    kernel) journalctl -k -b --no-pager -o short-iso 2>/dev/null | tail -n 1500 ;;
+    *) dumps; section "kernel log (tail)"; journalctl -k -b --no-pager -o short-iso 2>/dev/null | tail -n 400 ;;
+esac
+exit 0

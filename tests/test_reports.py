@@ -60,9 +60,10 @@ class DeviceCode(unittest.TestCase):
 
 class CaptureAndSend(unittest.TestCase):
     def setUp(self):
+        import shutil
         reports.save_state({"login": "demo", "repo": "demo/soundjam-reports", "connected": True})
         for p in list(reports.OUTBOX.glob("*")) + list(reports.SENT.glob("*")) + list(Path(FAKE).glob("*")):
-            p.unlink()
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
         self._upload = reports._upload
 
     def tearDown(self):
@@ -71,11 +72,12 @@ class CaptureAndSend(unittest.TestCase):
     def test_capture_writes_the_whole_story(self):
         p = reports.capture({}, "manual", "the keys page froze", "a tap on Share")
         self.assertEqual(p.parent, reports.OUTBOX)
-        text = p.read_text(encoding="utf-8")
+        self.assertTrue(p.is_dir())
+        text = (p / "report.txt").read_text(encoding="utf-8")
         self.assertIn("kind: manual", text.splitlines()[0])
         self.assertIn("note from the player: the keys page froze", text)
         self.assertIn("why now: a tap on Share", text)
-        for title in ("==== Crash report", "==== System check", "==== settings.json", "==== Log: this boot", "==== Kernel log"):
+        for title in ("==== Crash report", "==== System check", "==== settings.json", "==== Log: this boot", "==== Kernel log", "==== Last taps"):
             self.assertIn(title, text)
         self.assertLess(len(text.encode("utf-8")), reports.MAX_REPORT_BYTES + 200)
 
@@ -83,32 +85,32 @@ class CaptureAndSend(unittest.TestCase):
         ok, msg = reports.send({}, "manual", "hello")
         self.assertTrue(ok, msg)
         self.assertTrue(msg.startswith("Shared as reports/"), msg)
-        name = msg.split("reports/", 1)[1].split()[0]
-        self.assertTrue((Path(FAKE) / name).exists())
-        self.assertTrue((reports.SENT / name).exists())
-        self.assertEqual(list(reports.OUTBOX.glob("*.txt")), [])
+        name = msg.split("reports/", 1)[1].split("/")[0]
+        self.assertTrue((Path(FAKE) / name / "report.txt").exists())
+        self.assertTrue((reports.SENT / name / "report.txt").exists())
+        self.assertEqual(list(reports.OUTBOX.iterdir()), [])
         st = reports.status()
         self.assertTrue(st["connected"])
-        self.assertEqual(st["last_path"], f"reports/{name}")
+        self.assertEqual(st["last_path"], f"reports/{name}/")
         self.assertIn("demo", reports.describe(st))
         self.assertIn("last ", reports.describe(st))
 
     def test_offline_keeps_the_report_and_sends_it_later(self):
-        reports._upload = lambda p, st: (False, "error connecting to api.github.com: dial tcp: i/o timeout")
+        reports._upload = lambda p, st, rel=None: (False, "error connecting to api.github.com: dial tcp: i/o timeout")
         ok, msg = reports.send({}, "crash")
         self.assertFalse(ok)
         self.assertIn("offline", msg)
-        waiting = list(reports.OUTBOX.glob("*-crash.txt"))
+        waiting = [d for d in reports.OUTBOX.iterdir() if d.name.endswith("-crash")]
         self.assertEqual(len(waiting), 1)
         self.assertIn("1 waiting", reports.describe(reports.status()))
         reports._upload = self._upload
         sent, error = reports.flush()
         self.assertEqual(sent, [waiting[0].name])
         self.assertEqual(error, "")
-        self.assertTrue((Path(FAKE) / waiting[0].name).exists())
+        self.assertTrue((Path(FAKE) / waiting[0].name / "report.txt").exists())
 
     def test_revoked_login_is_noticed_and_connect_fixes_it(self):
-        reports._upload = lambda p, st: (False, "HTTP 401: Bad credentials")
+        reports._upload = lambda p, st, rel=None: (False, "HTTP 401: Bad credentials")
         ok, msg = reports.send({}, "manual")
         self.assertFalse(ok)
         self.assertIn("connect again", msg)
@@ -127,8 +129,9 @@ class CaptureAndSend(unittest.TestCase):
         reports.save_state({})
         ok, msg = reports.share_link({}, "manual", "by link please")
         self.assertTrue(ok, msg)
-        self.assertIn("Shared by link: https://fake.link/", msg)
-        self.assertTrue(list(Path(FAKE).glob("link-*-manual.txt")))
+        self.assertIn("Shared by link: https://fake.link/report.txt", msg)
+        self.assertTrue((Path(FAKE) / "link-report.txt").exists())
+        self.assertTrue(any(d.is_dir() and d.name.endswith("-manual") for d in reports.SENT.iterdir()))
         st = reports.status()
         self.assertTrue(st["last_link"].startswith("https://fake.link/"))
         self.assertIn("link: fake.link/", reports.describe(st))
@@ -148,7 +151,7 @@ class CaptureAndSend(unittest.TestCase):
             ok, msg = reports.send({}, "manual")
             self.assertFalse(ok)
             self.assertIn("Not connected", msg)
-            self.assertEqual(list(reports.OUTBOX.glob("*.txt")), [])
+            self.assertEqual(list(reports.OUTBOX.iterdir()), [])
         finally:
             reports.FAKE_REMOTE = fake
             os.environ["SOUNDJAM_REPORTS_FAKE_REMOTE"] = fake
@@ -199,8 +202,8 @@ class Evidence(unittest.TestCase):
             p.unlink()
         ok, msg = reports.auto_send({}, False, "crash-loop", force=True)
         self.assertTrue(ok, msg)
-        self.assertTrue(list(Path(FAKE).glob("*-crash-loop.txt")))
-        text = next(Path(FAKE).glob("*-crash-loop.txt")).read_text(encoding="utf-8")
+        self.assertTrue(list(Path(FAKE).glob("*-crash-loop/report.txt")))
+        text = next(Path(FAKE).glob("*-crash-loop/report.txt")).read_text(encoding="utf-8")
         self.assertIn("sent by: the instrument itself", text)
         self.assertIn("why now:", text)
 

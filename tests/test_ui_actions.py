@@ -108,9 +108,10 @@ class Actions(unittest.TestCase):
         self.assertEqual(seen.get("title"), "Connect GitHub for crash reports")
         self.assertTrue(wait_for(lambda: d._status.startswith("Shared as reports/"), 40), d._status)
         self.assertTrue(any("DEMO-1234" in ln for ln in win.job.log), list(win.job.log))
-        files = list(pathlib.Path(fake).glob("*-manual.txt"))
+        files = list(pathlib.Path(fake).glob("*-manual/report.txt"))
         self.assertEqual(len(files), 1)
         self.assertIn("==== Crash report", files[0].read_text(encoding="utf-8"))
+        self.assertIn("==== Engine log (last 200 lines)", files[0].read_text(encoding="utf-8"))
         win.show_page("settings")
         pump(100)
         win.settings_page.refresh()
@@ -394,8 +395,9 @@ class Actions(unittest.TestCase):
         self.assertTrue(page.go_btn.text().startswith("● RECORD"), page.go_btn.text())
         page._go()                                          # arm
         pump(30)
-        self.assertEqual(lp.state.name, "ARMED")
-        self.assertIn("Cancel", page.go_btn.text() if (page.refresh() or True) else "")
+        self.assertIn(lp.state.name, ("ARMED", "RECORDING"))   # a demo-mode note may already have started the take
+        page.refresh()
+        self.assertTrue("Cancel" in page.go_btn.text() or "Done" in page.go_btn.text(), page.go_btn.text())
         win.router._route([0x99, 36, 100], "Simmons Titan 50")   # first hit starts bar 1
         self.assertTrue(wait_for(lambda: lp.state.name == "RECORDING", 3), lp.state)
         page.refresh()

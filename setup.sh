@@ -153,7 +153,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant"
+          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant systemd-coredump"
     # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
     BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
     SHARE_PKGS="samba wsdd"
@@ -360,7 +360,8 @@ install -m 755 "$SRC_DIR/kiosk/soundjam-update" /usr/local/bin/soundjam-update
 install -m 755 "$SRC_DIR/kiosk/soundjam-usb" /usr/local/bin/soundjam-usb
 install -m 755 "$SRC_DIR/kiosk/soundjam-touchreset" /usr/local/bin/soundjam-touchreset
 install -m 755 "$SRC_DIR/kiosk/soundjam-wifi" /usr/local/bin/soundjam-wifi
-printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt\n' \
+install -m 755 "$SRC_DIR/kiosk/soundjam-crashinfo" /usr/local/bin/soundjam-crashinfo
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/local/bin/soundjam-crashinfo, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt\n' \
     "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam
 chmod 440 /etc/sudoers.d/soundjam
 rm -f /etc/sudoers.d/soundjam-touchcal

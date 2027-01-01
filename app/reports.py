@@ -56,7 +56,10 @@ LINK_SERVICES = (
 AUTO_MARK = REPORTS_DIR / "auto-captured"      # when the last automatic capture was made (and what it saw)
 AUTO_GAP_S = 600                              # at most one automatic capture per 10 minutes
 KEEP_SENT = 30
-MAX_REPORT_BYTES = 800_000                    # GitHub's contents API takes 1 MB; keep a margin for base64
+MAX_REPORT_BYTES = 800_000                    # GitHub's contents API takes 1 MB per file; keep a margin for base64
+PART_LIMIT = 900_000                          # every other part of a bundle (the raw journals) is cut to this, tail kept
+CRASHINFO = "/usr/local/bin/soundjam-crashinfo"   # root helper: core dumps, apport texts, the whole journal
+EXTRA_PROVIDERS: list = []                    # callables -> {title: text}; the app adds its engine log etc.
 CRASH_RECORD = "/var/lib/soundjam/last-crash.txt"
 FAKE_REMOTE = os.environ.get("SOUNDJAM_REPORTS_FAKE_REMOTE")   # tests / demo: 'upload' = copy into this folder
 
@@ -101,13 +104,13 @@ def gh_path() -> str | None:
 def status() -> dict:
     """What the Settings row and `soundjam reports` show. Reads the saved state only (no network)."""
     st = load_state()
-    outbox = sorted(p.name for p in OUTBOX.glob("*.txt")) if OUTBOX.is_dir() else []
+    outbox = sorted(p.name for p in OUTBOX.iterdir() if p.is_dir() or p.suffix == ".txt") if OUTBOX.is_dir() else []
     connected = bool(st.get("login") and st.get("repo") and st.get("connected", True))
     return {"connected": connected, "login": st.get("login", ""), "repo": st.get("repo", ""),
             "url": f"https://github.com/{st['repo']}" if st.get("repo") else "",
             "last_shared": st.get("last_shared", ""), "last_path": st.get("last_path", ""),
             "last_error": st.get("last_error", ""), "outbox": outbox, "gh": bool(gh_path() or FAKE_REMOTE or config.DEMO),
-            "last_link": st.get("last_link", ""), "last_link_at": st.get("last_link_at", ""),
+            "last_link": st.get("last_link", ""), "last_link_at": st.get("last_link_at", ""), "last_link_full": st.get("last_link_full", ""),
             "connect_error": st.get("connect_error", "")}
 
 
@@ -117,7 +120,7 @@ def describe(st: dict | None = None, auto: bool = True) -> str:
     if not s["connected"]:
         if s.get("last_link") and s.get("last_link_at", "")[:10] == time.strftime("%Y-%m-%d"):
             return "link: " + s["last_link"].replace("https://", "")
-        return "not connected · tap to set up" if s["gh"] else "by link · GitHub tool not installed yet"
+        return "not connected · tap" if s["gh"] else "by link · no gh yet"
     bits = [s["login"]]
     if s["outbox"]:
         bits.append(f"{len(s['outbox'])} waiting")
@@ -229,6 +232,32 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
             _tail_chars(_journalctl(["-b", "-1", "-t", "soundjam-kiosk", "-u", "soundjam-kiosk.service", "--no-pager", "-o", "short-iso", "-n", "300"]), 80_000),
             "none (first boot, or the journal does not keep old boots)")
     section("Kernel log: USB, audio, display (tail)", _tail_chars(_journalctl(["-k", "-b", "--no-pager", "-o", "short-iso", "-n", "120"]), 30_000))
+    # what the player did last: every page, tab and preset tap is logged as "ui: ..."
+    app_log = _journalctl(["-b", "-t", "soundjam-kiosk", "--no-pager", "-o", "short-iso", "-n", "3000"])
+    taps = [ln for ln in app_log.splitlines() if " ui: " in ln][-60:]
+    section("Last taps: pages, tabs, presets (oldest first)", "\n".join(taps), "none logged yet (an older build?)")
+    for provider in list(EXTRA_PROVIDERS):
+        try:
+            for title, body in (provider() or {}).items():
+                section(title, str(body)[:60_000])
+        except Exception as exc:  # noqa: BLE001
+            section("extra", f"provider failed: {exc!r}")
+    if LINUX_LIKE and not config.DEMO:
+        section("Crash leftovers: core dumps, apport files (root helper)", _cmd(["sudo", "-n", CRASHINFO, "dumps"], 40) if os.path.exists(CRASHINFO)
+                else "helper not installed yet (soundjam update installs it)")
+        section("Audio: wpctl status", _cmd(["wpctl", "status"], 10))
+        section("ALSA: cards, MIDI ports, sequencer clients", "\n".join(x for x in (
+            _cmd(["aplay", "-l"], 6), _cmd(["arecord", "-l"], 6), _cmd(["amidi", "-l"], 6), _read("/proc/asound/seq/clients", 12_000)) if x.strip()))
+        section("USB: lsusb -t / lsusb", _cmd(["lsusb", "-t"], 6) + "\n" + _cmd(["lsusb"], 6))
+        section("Processes (by CPU)", _cmd(["ps", "-eo", "pid,ppid,user,%cpu,%mem,etime,comm,args", "--sort=-%cpu"], 8)[:30_000])
+        section("Services", "\n".join(x for x in (_cmd(["systemctl", "status", "soundjam-kiosk.service", "--no-pager", "-l", "-n", "0"], 8),
+                                               _cmd(["systemctl", "--failed", "--no-pager"], 8),
+                                               _cmd(["systemctl", "--user", "status", "pipewire", "wireplumber", "--no-pager", "-n", "0"], 8)) if x.strip()))
+        section("Memory, disk, uptime", "\n".join(x for x in (_cmd(["free", "-m"], 5), _cmd(["df", "-h", "/", "/home"], 5), _cmd(["uptime"], 5)) if x.strip()))
+        section("Display connectors (sysfs)", _cmd(["sh", "-c", "for s in /sys/class/drm/card*-*/status; do echo \"$s: $(cat $s) $(cat $(dirname $s)/enabled 2>/dev/null)\"; done"], 5))
+        section("Environment of the app (display, session)", "\n".join(f"{k}={os.environ.get(k, '')}" for k in (
+            "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM", "QT_LOGGING_RULES", "NOTIFY_SOCKET", "WATCHDOG_USEC",
+            "SOUNDJAM_KIOSK", "XDG_RUNTIME_DIR", "PATH")))
     text = scrub("".join(parts)) + "\n"
     if len(text.encode("utf-8")) > MAX_REPORT_BYTES:
         text = text.encode("utf-8")[:MAX_REPORT_BYTES].decode("utf-8", "ignore") + "\n… (cut: the report was over the size limit)\n"
@@ -244,18 +273,54 @@ def report_name(kind: str, when: float | None = None) -> str:
     return time.strftime("%Y-%m-%d_%H%M%S", time.localtime(when)) + f"-{kind}.txt"
 
 
+def _cmd(argv: list[str], timeout: float = 8.0) -> str:
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, errors="replace")
+        return (r.stdout or "") + (("\n" + r.stderr.strip()) if r.returncode != 0 and r.stderr.strip() else "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"({argv[0]}: {exc})"
+
+
+def _whole_journal(args: list[str], helper_word: str, limit: int) -> str:
+    """The raw journal as the kiosk user (journal group), or through the root helper when that gives nothing."""
+    text = _journalctl(args, timeout=30)
+    if not text.strip() and LINUX_LIKE and not config.DEMO and os.path.exists(CRASHINFO):
+        text = _cmd(["sudo", "-n", CRASHINFO, helper_word], 40)
+    return _tail_chars(text, limit)
+
+
+def build_parts(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> list[tuple[str, str]]:
+    """Everything: the report (what the panel shows, the System check, the state of audio / MIDI / USB / processes,
+    core dumps, the last taps) plus the raw journals as their own files, each cut to what one GitHub file takes."""
+    parts = [("report.txt", build(settings, kind, note, why))]
+    if LINUX_LIKE and not config.DEMO:
+        parts.append(("journal-boot.txt", _whole_journal(["-b", "--no-pager", "-o", "short-iso", "-n", "8000"], "journal", PART_LIMIT)))
+        parts.append(("journal-prev.txt", _whole_journal(["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "4000"], "journal-prev", PART_LIMIT // 2)))
+        parts.append(("kernel.txt", _whole_journal(["-k", "-b", "--no-pager", "-o", "short-iso", "-n", "1500"], "kernel", PART_LIMIT // 3)))
+        parts.append(("user-journal.txt", _tail_chars(_journalctl(["--user", "-b", "--no-pager", "-o", "short-iso", "-n", "3000"], timeout=20), PART_LIMIT // 2)))
+        kits = _read(config.KITS_FILE, 200_000)
+        if kits:
+            parts.append(("kits.json", kits))
+    return [(name, scrub(text) if name != "report.txt" else text) for name, text in parts if text.strip()]
+
+
 def capture(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> Path:
-    """Write a report into the outbox (the freshest logs, now) - sent by flush()."""
+    """Write a report bundle into the outbox (the freshest logs, now): a folder with report.txt and the raw
+    journals - sent by flush(), which keeps the folder name under reports/ in the repository."""
     _dirs()
-    text = build(settings, kind, note, why)
-    p = OUTBOX / report_name(kind)
+    parts = build_parts(settings, kind, note, why)
+    folder = OUTBOX / report_name(kind)[:-4]
     n = 1
-    while p.exists():
+    while folder.exists():
         n += 1
-        p = OUTBOX / report_name(kind).replace(".txt", f"-{n}.txt")
-    p.write_text(text, encoding="utf-8")
-    log.info("report captured: %s (%d KB)", p.name, len(text) // 1024)
-    return p
+        folder = OUTBOX / (report_name(kind)[:-4] + f"-{n}")
+    folder.mkdir(parents=True)
+    total = 0
+    for name, text in parts:
+        (folder / name).write_text(text, encoding="utf-8")
+        total += len(text)
+    log.info("report captured: %s (%d files, %d KB)", folder.name, len(parts), total // 1024)
+    return folder
 
 
 def _gh(args: list[str], timeout: float = 60.0, input_text: str | None = None) -> tuple[int, str, str]:
@@ -288,33 +353,57 @@ def classify_error(text: str) -> str:
     return "other"
 
 
-def _upload(path: Path, st: dict) -> tuple[bool, str]:
-    """One file → reports/<name> in the private repo. Returns (ok, url or reason)."""
+def _upload(path: Path, st: dict, rel: str | None = None) -> tuple[bool, str]:
+    """One file → reports/<rel> in the private repo (rel = '<folder>/<file>', or the file's name). Returns
+    (ok, url or reason)."""
+    rel = rel or path.name
     if FAKE_REMOTE:
-        dest = Path(FAKE_REMOTE)
-        if not dest.is_dir():
+        dest = Path(FAKE_REMOTE) / rel
+        if not Path(FAKE_REMOTE).is_dir():
             return False, "offline (fake remote missing)"
-        shutil.copy2(path, dest / path.name)
-        return True, f"fake://{REPO_NAME}/reports/{path.name}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest)
+        return True, f"fake://{REPO_NAME}/reports/{rel}"
     repo = st.get("repo") or ""
     if not repo:
         return False, "not connected"
-    body = {"message": f"SoundJam report {path.name}",
+    body = {"message": f"SoundJam report {rel}",
             "content": base64.b64encode(path.read_bytes()).decode("ascii")}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
         json.dump(body, f)
         tmp = f.name
     try:
-        rc, out, err = _gh(["api", "-X", "PUT", f"repos/{repo}/contents/reports/{path.name}", "--input", tmp,
-                            "--jq", ".content.html_url"], timeout=120)
+        rc, out, err = _gh(["api", "-X", "PUT", f"repos/{repo}/contents/reports/{rel}", "--input", tmp,
+                            "--jq", ".content.html_url"], timeout=180)
     finally:
         try:
             os.unlink(tmp)
         except OSError:
             pass
     if rc == 0:
-        return True, out.strip() or f"https://github.com/{repo}/blob/main/reports/{path.name}"
+        return True, out.strip() or f"https://github.com/{repo}/blob/main/reports/{rel}"
     return False, (err or out).strip()[:300] or f"gh exited with {rc}"
+
+
+def _bundle_files(item: Path) -> list[tuple[Path, str]]:
+    """(file, path under reports/) for a bundle folder, or for a single report file of an older build."""
+    if item.is_dir():
+        files = sorted(item.iterdir())
+        files.sort(key=lambda p: (p.name != "report.txt", p.name))     # the report first
+        return [(p, f"{item.name}/{p.name}") for p in files if p.is_file()]
+    return [(item, item.name)]
+
+
+def _upload_bundle(item: Path, st: dict) -> tuple[bool, str]:
+    """Every file of the bundle; a file that is already there (a retry) counts as sent."""
+    url = ""
+    for p, rel in _bundle_files(item):
+        ok, info = _upload(p, st, rel)
+        if not ok and classify_error(info) != "exists":
+            return False, info
+        if rel.endswith("report.txt") or not url:
+            url = info if ok else url
+    return True, url or f"reports/{item.name}"
 
 
 def flush(limit: int = 6) -> tuple[list[str], str]:
@@ -335,15 +424,18 @@ def flush(limit: int = 6) -> tuple[list[str], str]:
         except (OSError, ImportError):
             lock = None
     def done(p: Path, info: str) -> None:
-        shutil.move(str(p), str(SENT / p.name))
+        target = SENT / p.name
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink()
+        shutil.move(str(p), str(target))
         sent.append(p.name)
-        st.update(last_shared=time.strftime("%Y-%m-%d %H:%M:%S"), last_path=f"reports/{p.name}", last_url=info,
-                  last_error="", connected=True)
+        st.update(last_shared=time.strftime("%Y-%m-%d %H:%M:%S"), last_path=f"reports/{p.name}" + ("/" if target.is_dir() else ""),
+                  last_url=info, last_error="", connected=True)
         log.info("report shared: %s", info)
 
     try:
-        for p in sorted(OUTBOX.glob("*.txt"))[:limit]:
-            ok, info = _upload(p, st)
+        for p in sorted(x for x in OUTBOX.iterdir() if x.is_dir() or x.suffix == ".txt")[:limit]:
+            ok, info = _upload_bundle(p, st)
             if ok:
                 done(p, info)
                 continue
@@ -351,17 +443,13 @@ def flush(limit: int = 6) -> tuple[list[str], str]:
             if kind == "missing":                       # the repository is gone: make it again, try once more
                 made, why = ensure_repo(st)
                 if made:
-                    ok, info = _upload(p, st)
+                    ok, info = _upload_bundle(p, st)
                     if ok:
                         done(p, info)
                         continue
                     kind = classify_error(info)
                 else:
                     info = why
-            if kind == "exists":
-                new = OUTBOX / p.name.replace(".txt", f"-{int(time.time()) % 1000}.txt")
-                p.rename(new)
-                continue
             if kind == "auth":
                 st["connected"] = False
                 error = "GitHub login expired or revoked: connect again (Settings → Share reports)"
@@ -376,9 +464,9 @@ def flush(limit: int = 6) -> tuple[list[str], str]:
     finally:
         if lock is not None:
             lock.close()
-    for old in sorted(SENT.glob("*.txt"))[:-KEEP_SENT]:
+    for old in sorted(SENT.iterdir())[:-KEEP_SENT]:
         try:
-            old.unlink()
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
         except OSError:
             pass
     return sent, error
@@ -414,22 +502,37 @@ def share_link(settings: dict | None = None, kind: str = "manual", note: str = "
     """Capture now and put the report on a public paste service: for the first report, before GitHub is connected,
     or when the gh tool is missing. The address goes on the screen and into the state for the Settings row."""
     try:
-        p = capture(settings, kind, note, "shared by link")
+        folder = capture(settings, kind, note, "shared by link")
     except Exception as exc:  # noqa: BLE001
         log.exception("could not capture a report")
         return False, f"Could not write the report: {exc}"
-    ok, info = upload_link(p)
+    ok, info = upload_link(folder / "report.txt")
     st = load_state()
-    if ok:
-        _dirs()
-        shutil.move(str(p), str(SENT / p.name))
-        st.update(last_link=info, last_link_at=time.strftime("%Y-%m-%d %H:%M:%S"), last_error="")
+    if not ok:
+        st["last_error"] = "link: " + info
         save_state(st)
-        log.info("report shared by link: %s", info)
-        return True, f"Shared by link: {info}  - tell the developer this address"
-    st["last_error"] = "link: " + info
+        return False, f"Saved in the outbox, no link: {info} (" + ("offline?" if classify_error(info) == "offline" else "try again later") + ")"
+    # the raw journals as a second address (one file, the report's name first inside)
+    full = folder / "full-log.txt"
+    extra = [p for p in sorted(folder.iterdir()) if p.name not in ("report.txt", "full-log.txt")]
+    info2 = ""
+    if extra:
+        with full.open("w", encoding="utf-8") as f:
+            for p in extra:
+                f.write(f"\n\n######## {p.name} ########\n")
+                f.write(p.read_text(encoding="utf-8", errors="replace"))
+        ok2, info2 = upload_link(full)
+        if not ok2:
+            info2 = ""
+    _dirs()
+    target = SENT / folder.name
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+    shutil.move(str(folder), str(target))
+    st.update(last_link=info, last_link_full=info2, last_link_at=time.strftime("%Y-%m-%d %H:%M:%S"), last_error="")
     save_state(st)
-    return False, f"Saved in the outbox, no link: {info} (" + ("offline?" if classify_error(info) == "offline" else "try again later") + ")"
+    log.info("report shared by link: %s %s", info, info2)
+    return True, f"Shared by link: {info}" + (f"  and the full log: {info2}" if info2 else "") + "  - tell the developer"
 
 
 def send(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> tuple[bool, str]:
@@ -445,7 +548,8 @@ def send(settings: dict | None = None, kind: str = "manual", note: str = "", why
     sent, error = flush()
     if p.name in sent:
         more = f" (+{len(sent) - 1} older)" if len(sent) > 1 else ""
-        return True, f"Shared as reports/{p.name}{more}"
+        n = len(_bundle_files(SENT / p.name)) if (SENT / p.name).exists() else 0
+        return True, f"Shared as reports/{p.name}/ ({n} files){more}"
     return False, f"Saved, not sent yet - {error}" if error else "Saved, not sent yet"
 
 
@@ -706,6 +810,7 @@ def _main(argv: list[str]) -> int:
         print(f"connected: {'yes, as ' + s['login'] if s['connected'] else 'no'}"
               + (f"\nrepository: {s['url']}" if s["url"] else "")
               + (f"\nlast link: {s['last_link']} ({s['last_link_at']})" if s["last_link"] else "")
+              + (f"\nfull log link: {s['last_link_full']}" if s.get("last_link_full") else "")
               + (f"\nlast connection attempt: {s['connect_error']}" if s["connect_error"] else "")
               + (f"\nlast shared: {s['last_shared']}  {s['last_path']}" if s["last_shared"] else "")
               + (f"\nwaiting in the outbox: {', '.join(s['outbox'])}" if s["outbox"] else "")

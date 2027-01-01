@@ -1777,7 +1777,7 @@ class CrashReportDialog(QDialog):
     def set_status(self, text: str) -> None:
         self._status = text
         fm = self.status_lbl.fontMetrics()
-        self.status_lbl.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(self.status_lbl.width(), px(150))))
+        self.status_lbl.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(self.status_lbl.width(), px(260))))
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -1819,7 +1819,7 @@ class CrashReportDialog(QDialog):
         self._report = text
         self.text.setPlainText(text)
         n = sum(1 for ln in text.splitlines() if ln.startswith("== "))
-        self.set_status(f"{len(text.splitlines())} lines · {n} sections · Share sends it to the developer")
+        self.set_status(f"{len(text.splitlines())} lines · {n} sections")
 
     def _save(self) -> None:
         p = health.save_crash_report(self.win.settings)
