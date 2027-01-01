@@ -88,9 +88,18 @@ fi
 rm -rf "$APP_DIR.prev"
 echo "$after" > "$DEPLOYED_FILE"
 if [ $RESTART -eq 1 ]; then
-    echo "-- restarting SoundJam"
-    ( sleep 2; systemctl reset-failed soundjam-kiosk.service; systemctl restart soundjam-kiosk.service ) >/dev/null 2>&1 &
-    disown
+    echo "-- restarting SoundJam in 2 s (the screen goes away and comes back by itself)"
+    systemctl reset-failed soundjam-kiosk.service >/dev/null 2>&1 || true
+    # From outside this process tree: when the update was started from the screen itself, this script lives in
+    # the kiosk's own cgroup and dies with it, so the restart is handed to systemd as a small timed job.
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --quiet --on-active=2 --unit="soundjam-kiosk-restart-$$" --description="SoundJam: restart the screen after an update" \
+            systemctl restart soundjam-kiosk.service >/dev/null 2>&1 \
+            || ( sleep 2; systemctl restart soundjam-kiosk.service ) >/dev/null 2>&1 &
+    else
+        ( sleep 2; systemctl restart soundjam-kiosk.service ) >/dev/null 2>&1 &
+    fi
+    disown 2>/dev/null || true
 fi
 echo "== done $(date '+%T')"
 exit 0
