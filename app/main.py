@@ -34,7 +34,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTe
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
     QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScroller, QSizePolicy, QSlider, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
 import calibration  # noqa: E402
@@ -180,10 +180,10 @@ QListWidget::item:selected {{ background: {ACCENT_DIM}; color: {ACCENT_LIGHT}; b
 QScrollBar:vertical {{ width: {p(18)}px; background: #0e0e0e; border: none; margin: 0; }}
 QScrollBar::handle:vertical {{ background: #3a3a3a; min-height: {p(40)}px; border-radius: {p(8)}px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-QSlider::groove:horizontal {{ height: {p(14)}px; background: #1e1e1e; border-radius: {p(7)}px; border: 1px solid {BORDER}; }}
-QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: {p(7)}px; }}
-QSlider::handle:horizontal {{ width: {p(40)}px; height: {p(40)}px; margin: {-p(13)}px 0; background: {TEXT};
-                             border: 3px solid {ACCENT}; border-radius: {p(20)}px; }}
+QSlider::groove:horizontal {{ height: {p(12)}px; background: #1e1e1e; border-radius: {p(6)}px; border: 1px solid {BORDER}; }}
+QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: {p(6)}px; }}
+QSlider::handle:horizontal {{ width: {p(28)}px; height: {p(28)}px; margin: {-p(8)}px 0; background: {TEXT};
+                             border: 3px solid {ACCENT}; border-radius: {p(14)}px; }}
 QSlider::handle:horizontal:pressed {{ background: {ACCENT}; border-color: {TEXT}; }}
 QDialog {{ background: {PANEL}; border: 2px solid {ACCENT}; border-radius: {p(12)}px; }}
 """
@@ -205,6 +205,53 @@ def mk_button(text: str, kind: str | None = None, slot=None, width: int | None =
     if slot:
         b.clicked.connect(slot)
     return b
+
+
+class TouchSlider(QSlider):
+    """A slider for fingers: a tap anywhere on the track jumps the handle there, and dragging on from that point
+    works. (A plain QSlider treats a press beside the handle as page-step with auto-repeat, so a finger held on the
+    track makes the value run away.)"""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._tap = False
+
+    def _rects(self):
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        st = self.style()
+        return (st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self),
+                st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderGroove, self))
+
+    def _value_at(self, x: float) -> int:
+        handle, groove = self._rects()
+        span = max(1, groove.width() - handle.width())
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(),
+                                              int(x) - groove.x() - handle.width() // 2, span)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.MouseButton.LeftButton and not self._rects()[0].contains(ev.position().toPoint()):
+            self._tap = True
+            self.setSliderDown(True)
+            self.setSliderPosition(self._value_at(ev.position().x()))
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._tap:
+            self.setSliderPosition(self._value_at(ev.position().x()))
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if self._tap:
+            self._tap = False
+            self.setSliderDown(False)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
 
 
 class SpeakerIcon(QWidget):
@@ -1916,7 +1963,9 @@ class MainWindow(QMainWindow):
         self.mode_btns: dict[str, ToggleButton] = {}
         for key, label in MODE_LABELS.items():
             b = ToggleButton(label, False, kind="mode")
-            b.setFixedWidth(D.px(70 if key != "live" else 46))
+            b.setFixedWidth(D.px(70 if key != "live" else 58))
+            if key == "live":
+                b.setStyleSheet(f"font-size: {D.px(24)}px; padding-bottom: {D.px(3)}px;")   # the star reads small at 16 px
             b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
             self.mode_btns[key] = b
             h.addWidget(b)
@@ -1950,7 +1999,7 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(D.px(8), D.px(8), D.px(8), D.px(8))
         h.setSpacing(D.px(6))
         self.vol_down = mk_button("−", "icon", lambda: self.nudge_volume(-1))
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 100)
         self.slider.setFixedWidth(D.px(170))
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -2322,14 +2371,14 @@ class MainWindow(QMainWindow):
         if st.state == EngineState.IDLE:
             txt = MODE_IDLE.get(self.mode, "Tap a preset")
         elif st.state == EngineState.RUNNING:
-            # the preset name lives in the side panel; the top bar only has room for it when that panel is off
-            txt = f"{engine} {st.detail}" if self.settings.get("show_visualizer", True) else f"{st.kit_name} · {engine} {st.detail}"
+            # the preset name lives in the side panel (and above the kit/keyboard); the top bar stays clean
+            txt = "" if self.settings.get("show_visualizer", True) else f"{st.kit_name} · {engine} {st.detail}"
         elif st.state == EngineState.FAILED:
             txt = f"{st.kit_name} · {engine} · failed"
         else:
             txt = f"{st.kit_name} · {engine} · {st.detail}"
         midi = self.router.input_name
-        txt += "  |  " + (("MIDI: " + midi) if midi else "MIDI: waiting")
+        txt += ("  |  " if txt else "") + (("MIDI: " + midi) if midi else "MIDI: waiting")
         self._status_text = txt
         fm = self.status_lbl.fontMetrics()
         self.status_lbl.setText(fm.elidedText(txt, Qt.TextElideMode.ElideRight, max(40, self.status_lbl.width() - 6)))
