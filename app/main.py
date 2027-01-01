@@ -24,6 +24,7 @@ import logging
 from collections import deque
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -1932,11 +1933,14 @@ class SettingsPage(QWidget):
 
     def _touch(self) -> None:
         key = ListDialog.pick(self.win, "Touch screen",
-                              [("Calibrate (tap three targets)", "cal"), ("Reset to the default", "reset")])
+                              [("Calibrate (tap three targets)", "cal"), ("Reset the calibration to the default", "reset"),
+                               ("Replug the touch screen's USB (when touch went deaf)", "replug")])
         if key == "cal":
             self.win.start_calibration(first_run=False)
         elif key == "reset":
             self.win.reset_calibration()
+        elif key == "replug":
+            self.win.touch_replug()
 
 
 class BeatLamps(QWidget):
@@ -2926,6 +2930,23 @@ class MainWindow(QMainWindow):
         self._update_toast_pending = True
         self.toast("Checking GitHub…")
         self.updates.check_now()
+
+    def touch_replug(self) -> None:
+        """A software replug of the touch controller's USB connection (root helper), for a panel that went deaf."""
+        argv = ["sudo", "-n", "/usr/local/bin/soundjam-touchreset"]
+        if config.DEMO or sys.platform.startswith("win"):
+            argv = [sys.executable, "-c", "print('(demo) touch screen replug')"]
+        self.toast("Replugging the touch screen… (two seconds, no taps meanwhile)", 3000)
+
+        def work() -> None:
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+                msg = "Touch screen replugged" if r.returncode == 0 else ("No USB touch screen found" if r.returncode == 4 else
+                                                                           "Replug failed: " + (r.stdout or r.stderr).strip()[-100:])
+            except (OSError, subprocess.SubprocessError) as exc:
+                msg = f"Replug failed: {exc}"
+            self.tracks_message.emit(msg)
+        threading.Thread(target=work, name="touch-replug", daemon=True).start()
 
     # ---- crash loop guard ----------------------------------------------------
     RUN_MARKER = "running"

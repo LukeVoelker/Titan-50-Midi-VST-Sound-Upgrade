@@ -59,6 +59,11 @@ handover_splash() {
         log "boot splash handed over"
     fi
 }
+# The touch panel's USB controller has come up deaf at boot (a cable replug cured it): do the replug in software
+# before the compositor enumerates its input devices. TOUCHRESET=0 in kiosk.conf turns it off.
+if [ "${TOUCHRESET:-1}" = "1" ] && [ -x /usr/local/bin/soundjam-touchreset ]; then
+    sudo -n /usr/local/bin/soundjam-touchreset 2>&1 | while read -r line; do log "touchreset: $line"; done
+fi
 run_cage() {
     export XDG_SESSION_TYPE=wayland
     export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet

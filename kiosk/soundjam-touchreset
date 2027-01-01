@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Root helper: a software "replug" of the touch screen's USB connection. Some HDMI + USB touch panels bring their
+# touch controller up in a state the host never hears from again until the cable is pulled and put back; this does
+# the same through sysfs (deauthorize, pause, authorize). Run by the kiosk launcher before the compositor starts,
+# and from Settings -> Touch screen. Exit 0 when at least one touch controller was reset, 4 when none was found.
+set -u
+found=0
+for ev in /dev/input/event*; do
+    [ -e "$ev" ] || continue
+    props="$(udevadm info -q property -n "$ev" 2>/dev/null)" || continue
+    printf '%s\n' "$props" | grep -q -E '^ID_INPUT_TOUCHSCREEN=1|^ID_INPUT_TABLET=1' || continue
+    printf '%s\n' "$props" | grep -q '^ID_BUS=usb' || continue
+    syspath="$(udevadm info -q path -n "$ev" 2>/dev/null)" || continue
+    # climb from the input node to the USB *device* (the directory with an "authorized" file and a busnum)
+    dir="/sys$syspath"
+    dev=""
+    while [ "$dir" != "/sys" ] && [ -n "$dir" ]; do
+        if [ -f "$dir/authorized" ] && [ -f "$dir/busnum" ]; then dev="$dir"; break; fi
+        dir="$(dirname "$dir")"
+    done
+    [ -n "$dev" ] || continue
+    name="$(cat "$dev/product" 2>/dev/null || basename "$dev")"
+    echo "touch screen '$name' at $(basename "$dev"): USB replug"
+    echo 0 > "$dev/authorized" 2>/dev/null || { echo "   could not deauthorize (not root?)"; continue; }
+    sleep 0.6
+    echo 1 > "$dev/authorized" 2>/dev/null || echo "   could not authorize again"
+    found=1
+done
+if [ "$found" -eq 0 ]; then
+    echo "no USB touch screen found to reset"
+    exit 4
+fi
+udevadm settle --timeout=5 2>/dev/null || true
+exit 0
