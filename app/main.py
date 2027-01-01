@@ -1088,7 +1088,7 @@ class FXPage(QWidget):
         self.echo_type.currentIndexChanged.connect(lambda _i: self._changed())
         el.addWidget(self.echo_type)
         self.echo_time = FXSlider("Time", 40, 1500, 10, lambda v: f"{int(v)} ms", self._changed)
-        self.echo_fb = FXSlider("Feedback", 0, 90, 1, lambda v: f"{int(v)} %", self._changed)
+        self.echo_fb = FXSlider("Feedback", 0, 120, 1, lambda v: ("forever" if int(v) == 100 else f"wash {int(v)} %" if v > 100 else f"{int(v)} %"), self._changed)
         self.echo_mix = FXSlider("Mix", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
         for s in (self.echo_time, self.echo_fb, self.echo_mix):
             el.addWidget(s)
@@ -1538,7 +1538,6 @@ class SettingsPage(QWidget):
         self.r_latency = add(left, SettingRow("Latency", self._pick_latency))
         self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
         self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
-        self.r_prog = add(left, SettingRow("Titan kit buttons pick ★ favourites", lambda: self._flip("midi_program_favourites", self.r_prog), toggle=True))
         self.r_vis = add(left, SettingRow("Kit and keyboard picture", lambda: (self._flip("show_visualizer", self.r_vis), win.apply_visualizer()), toggle=True))
         self.r_cursor = add(left, SettingRow("Hide the mouse pointer", lambda: (self._flip("hide_cursor", self.r_cursor), win.apply_cursor()), toggle=True))
         self.r_plugin_auto = add(left, SettingRow("Presets open their plugin window", self._toggle_plugin_auto, toggle=True))
@@ -1588,7 +1587,6 @@ class SettingsPage(QWidget):
         self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
-        self.r_prog.set_on(s.get("midi_program_favourites", True))
         self.r_vis.set_on(s.get("show_visualizer", True))
         self.r_cursor.set_on(s.get("hide_cursor", True))
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"
@@ -2056,9 +2054,9 @@ class MainWindow(QMainWindow):
         self.lat_lbl.setObjectName("stat")
         self.lat_lbl.setFixedWidth(D.px(96))
         self.lat_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        # RAM / CPU / latency moved off the bar (Settings → Memory and CPU, System check); the labels stay as the
-        # place update_stats() writes to.
         self.sys_text = ""
+        for lbl in (self.ram_lbl, self.cpu_lbl, self.lat_lbl):     # the readout the user watches while playing
+            h.addWidget(lbl)
         return bar
 
     def _build_bottombar(self) -> QFrame:
@@ -2288,7 +2286,7 @@ class MainWindow(QMainWindow):
         self.show_page("kits")
 
     def favourite_kits(self) -> list[dict]:
-        by_id = {k["id"]: k for k in self.kits}
+        by_id = {k["id"]: k for k in self.kits if not k.get("hidden")}
         return [by_id[kid] for kid in (self.settings.get("favourites") or []) if kid in by_id]
 
     def toggle_favourite(self, kit: dict) -> None:
@@ -2307,9 +2305,8 @@ class MainWindow(QMainWindow):
             self.browser.refresh_stars()
 
     def _midi_program(self, program: int, _channel: int) -> bool:
-        """MIDI thread: program change n picks favourite n when that is switched on and the slot exists."""
-        if not self.settings.get("midi_program_favourites", True):
-            return False
+        """MIDI thread: program change n (the Titan's kit buttons) picks favourite n when that slot exists.
+        Always on: there is no switch for it any more (it was too easy to turn off by accident)."""
         favs = self.settings.get("favourites") or []
         if 0 <= program < len(favs):
             self.program_change.emit(program)
@@ -2343,7 +2340,7 @@ class MainWindow(QMainWindow):
             kind = (self.engine.current_kit or {}).get("type", "drums")
         else:
             self.browser.empty_text = "No presets in this library.\nDrop a library into the SoundJam Library folder,\nor edit kits.json and tap Reload."
-            self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode])
+            self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode and not k.get("hidden")])
             kind = self.mode
         if self.tuner.running and kind != "guitar":
             self.tuner.stop()
@@ -2790,7 +2787,7 @@ class MainWindow(QMainWindow):
 
     def _kit_siblings(self, kit: dict) -> list[dict]:
         kind = kit.get("type", "drums")
-        return [k for k in self.kits if k.get("type", "drums") == kind and k.get("available", True)]
+        return [k for k in self.kits if k.get("type", "drums") == kind and k.get("available", True) and not k.get("hidden")]
 
     def _kit_position(self, kit: dict) -> str:
         sib = self._kit_siblings(kit)

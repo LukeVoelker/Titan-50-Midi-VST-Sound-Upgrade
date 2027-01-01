@@ -60,7 +60,8 @@ log = logging.getLogger("soundjam.engine")
 SIM_ENGINES = os.environ.get("SOUNDJAM_SIM_ENGINES")
 
 
-EXTRA_BIN_DIRS = ("/usr/local/bin", os.path.expanduser("~/.local/bin"), "/opt/soundjam/bin", "/usr/bin")
+EXTRA_BIN_DIRS = ("/usr/local/bin", os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"), "/opt/soundjam/bin",
+                  "/snap/bin", "/usr/bin", "/usr/local/lib/sfizz", os.path.expanduser("~/sfizz/build/clients"))
 
 
 def find_binary(name: str) -> str | None:
@@ -740,6 +741,11 @@ class EngineManager(QObject):
             with self._proc_lock:
                 old = [m for m in self._procs if m.role == "fx"]
                 self._procs = [m for m in self._procs if m.role != "fx"]
+            # Gapless: first wire the instrument straight to the speakers again (the old effects still run for
+            # a moment, so nothing goes quiet), then drop the old effects, load the new ones with the direct
+            # path still up, and only then move the signal over (_ensure_links adds the new links before it
+            # removes the direct one).
+            self._relink_safe()
             for m in old:
                 self._kill_process(m.proc)
             try:
@@ -957,14 +963,6 @@ class EngineManager(QObject):
                 break
             wanted |= self._want_links(last_outs, stage.audio_in(), kit.get("audio_out") if stage is chain[1] else None)
             last_outs = stage.audio_out()
-        if sink is not None and len(chain) > 1:
-            # with an fx stage the dry engine must not also reach the sink
-            sink_ids = {n.id for n in graph.sinks()}
-            for p in main.audio_out():
-                for lnk in graph.links_from(p.id):
-                    dst = graph.ports.get(lnk.in_port)
-                    if dst is not None and dst.node_id in sink_ids:
-                        pw.unlink(lnk.id)
         if sink is not None:
             sink_label = sink.display_name
             if not last_outs:
@@ -992,6 +990,15 @@ class EngineManager(QObject):
         for out_id, in_id in sorted(wanted):
             if not graph.has_link(out_id, in_id):
                 pw.link(out_id, in_id)
+        if sink is not None and len(chain) > 1:
+            # with an fx stage the dry engine must not also reach the sink - removed only now, after the path
+            # through the effects exists, so a switch overlaps for a moment instead of going silent
+            sink_ids = {n.id for n in graph.sinks()}
+            for p in main.audio_out():
+                for lnk in graph.links_from(p.id):
+                    dst = graph.ports.get(lnk.in_port)
+                    if dst is not None and dst.node_id in sink_ids:
+                        pw.unlink(lnk.id)
         self.status.sink_name = sink_label
         detail = f"-> {sink_label}" if sink_label else "no audio output"
         if len(chain) > 1:

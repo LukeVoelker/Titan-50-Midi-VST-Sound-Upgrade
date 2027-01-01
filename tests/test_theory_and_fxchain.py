@@ -79,6 +79,16 @@ class MasterChain(unittest.TestCase):
         self.assertEqual(hall["late_level"], 25)
         self.assertEqual(hall["dry_level"], 100)
 
+    def test_echo_wash_above_100_percent(self):
+        """100 % = unity loop (repeats forever); 101-120 % keeps the loop at unity and raises the echo level."""
+        base = {"echo": "digital", "echo_time_ms": 300, "echo_mix": 30, "reverb": "off"}
+        forever = self.params_of(self.build({**base, "echo_feedback": 100})[0])[0][1]
+        wash = self.params_of(self.build({**base, "echo_feedback": 120})[0])[0][1]
+        self.assertAlmostEqual(forever["feedback"], 1.0)
+        self.assertAlmostEqual(wash["feedback"], 1.0)
+        self.assertGreater(wash["amount"], forever["amount"])
+        self.assertLessEqual(wash["amount"], 4.0)
+
     def test_long_echo_times_stay_in_bpm_range(self):
         for ms in (60, 120, 500, 900, 1400):
             path, _ = self.build({"echo": "digital", "echo_time_ms": ms, "reverb": "off"})

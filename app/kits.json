@@ -351,8 +351,9 @@
       "plugin_format": "vst3",
       "path": "~/.vst3/DecentSampler.vst3",
       "extra_args": [],
+      "hidden": true,
       "hint": "soundjam kits --decentsampler  (Decent_Sampler-*-Linux-Static folder in the Library's Plugins folder, vendor/Plugins or ~/Downloads)",
-      "note": "first time: Settings -> Plugin UI, open a library (Pianobook .dspreset libraries dropped into Library/Keys play on sfizz without this), then Save state",
+      "note": "the bare plugin, kept out of the Keys list: Decent Sampler libraries dropped into Library/Keys are converted to SFZ and play on sfizz; this entry only matters for browsing libraries inside the plugin's own window (it crashes without one)",
       "midi_map": {
         "force_channel": 1
       }

@@ -74,6 +74,7 @@ class PluginWindowFlow(unittest.TestCase):
             {"id": "sal", "name": "Salamander", "engine": "sfizz", "path": "x.sfz", "type": "drums"},
             {"id": "mt", "name": "MT Power Drum Kit", "engine": "carla", "path": "mt.vst3", "type": "drums"},
             {"id": "ep", "name": "Rhodes", "engine": "sfizz", "path": "ep.sfz", "type": "keys"},
+            {"id": "ds", "name": "Decent Sampler", "engine": "carla", "path": "ds.vst3", "type": "drums", "hidden": True},
         ]
         win.kits = self.kits
         win.engine._kit = self.kits[0]
@@ -139,8 +140,9 @@ class PluginWindowFlow(unittest.TestCase):
         self.assertFalse(win.plugin_window.active)
         win.step_kit(+1)                                    # MT Power: a window again
         self.assertEqual(self.calls[-1], ("mt", True, False))
-        win.step_kit(+1)                                    # wraps to the first drum preset, keys untouched
+        win.step_kit(+1)                                    # wraps to the first drum preset; keys and hidden entries skipped
         self.assertEqual(self.calls[-1], ("avl", True, False))
+        self.assertNotIn("ds", [c[0] for c in self.calls])
         win.settings["plugin_ui_auto"] = False
         win.select_kit(self.kits[2], user_tap=False)        # setting off: plain load, bar released
         self.assertEqual(self.calls[-1], ("mt", False, False))

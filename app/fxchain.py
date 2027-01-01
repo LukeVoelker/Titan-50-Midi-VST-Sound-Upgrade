@@ -98,7 +98,11 @@ def echo_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
     if kind == "off":
         return None
     ms = float(m.get("echo_time_ms", 380))
-    fb = clamp(float(m.get("echo_feedback", 35)), 0, 95) / 100.0
+    # Feedback up to 100 % repeats forever (the delay plugins' loop gain tops out at unity); the "wash" range
+    # above it keeps the loop at unity and pushes the echo level up instead, so the tail swamps the dry signal.
+    fb_pct = clamp(float(m.get("echo_feedback", 35)), 0, 120)
+    fb = min(fb_pct, 100.0) / 100.0
+    wash = max(0.0, fb_pct - 100.0) / 20.0        # 0..1 over 100..120 %
     mix = clamp(float(m.get("echo_mix", 25)), 0, 100) / 100.0
     if kind == "slapback":
         ms, fb = clamp(ms, 60, 160) if ms <= 160 else 110.0, min(fb, 0.15)
@@ -115,7 +119,7 @@ def echo_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
                 break
         if not params:
             params = {"bpm": 30, "subdiv": 16, "time_l": 8, "time_r": 8}
-        params.update({"feedback": round(fb, 3), "amount": round(mix * 1.5, 3), "dry": 1.0,
+        params.update({"feedback": round(fb, 3), "amount": round(min(4.0, mix * 1.5 * (1.0 + 1.5 * wash)), 3), "dry": 1.0,
                        "medium": 2 if kind == "tape" else 0,
                        "mix_mode": 1 if kind == "pingpong" else 0, "width": 1.0})
         return uri, ECHO_LABEL[kind], params

@@ -115,14 +115,19 @@ def check_software(ctx: dict) -> list[Check]:
             else:
                 out.append(Check("ok", "Software", tool + (f"  ({path})" if tool == "sfizz_jack" else "")))
         elif tool == "sfizz_jack" and _elsewhere(tool):
-            out.append(Check("warn", "Software", f"{tool} is installed but not on the app's PATH",
-                             f"found at {_elsewhere(tool)}; the app looks there too since build 47 - restart SoundJam",
-                             "soundjam restart"))
+            where = _elsewhere(tool)
+            problem = _binary_problem(where)
+            out.append(Check("fail" if problem else "warn", "Software",
+                             f"{tool} is installed but does not run" if problem else f"{tool} is installed but not on the app's PATH",
+                             f"found at {where}" + (f"\n{problem}" if problem else f"\napp PATH: {os.environ.get('PATH', '')}"),
+                             "rebuild it:  sudo ./setup.sh --skip-apt --rebuild-sfizz" if problem else
+                             f"sudo ln -sf {where} /usr/local/bin/{tool}   then soundjam restart"))
         else:
             fix = "soundjam update (runs the installer again)"
             action = "update"
             detail = f"needed for {why}"
             if tool == "sfizz_jack":
+                detail += "\nlooked along PATH " + os.environ.get("PATH", "") + " and in /usr/local/bin, ~/.local/bin, ~/bin"
                 failed = Path("/var/cache/soundjam/sfizz-failed")
                 if failed.exists():
                     fix = ("the sfizz build failed on this Ubuntu (compiler too new for sfizz 1.2.3): the next "
@@ -220,7 +225,7 @@ def missing_downloads(kits: list) -> list[tuple[str, str, str]]:
     missing hint names a get-kits flag (size "plugin": they come from the Library's Plugins folder)."""
     out = []
     for k in kits or []:
-        if k.get("available", True):
+        if k.get("available", True) or k.get("hidden"):
             continue
         p = str(k.get("path") or "").lower()
         for marker, flag, label, size in DOWNLOADS:
@@ -345,11 +350,18 @@ def check_library(ctx: dict) -> list[Check]:
 
 
 def _elsewhere(tool: str) -> str:
-    """The binary outside PATH, in the folders setup.sh and hand installs use."""
-    for d in ("/usr/local/bin", os.path.expanduser("~/.local/bin"), "/opt/soundjam/bin"):
+    """The binary outside the app's PATH: the folders setup.sh and hand installs use, then wherever a login
+    shell of this user finds it (its PATH has ~/bin, ~/.local/bin, snap and whatever .profile adds)."""
+    for d in ("/usr/local/bin", os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"), "/opt/soundjam/bin",
+              "/snap/bin", "/usr/local/lib/sfizz", os.path.expanduser("~/sfizz/build/clients"),
+              os.path.expanduser("~/Soundjam/sfizz/build/clients")):
         cand = os.path.join(d, tool)
         if os.path.isfile(cand):
             return cand
+    if sys.platform.startswith("linux"):
+        found = _run(["bash", "-lc", f"command -v {tool}"], timeout=6)
+        if found and os.path.isfile(found.strip().splitlines()[-1]):
+            return found.strip().splitlines()[-1]
     return ""
 
 

@@ -231,12 +231,13 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 * Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing and which MIDI input is live.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
+* Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb; feedback up to 100 % repeats
+  forever, 101-120 % is the wash range where the echo swamps the dry sound), **Loop**,
   **Record**, **⚙ Settings**, and the power button (shutdown / reboot with confirmation). The lit tab is the page
   on screen; while a take runs, the Loop or Record tab shows ● or ▶ from any page.
 * Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
-  by default), latency 64 / 128 / 256 samples, master effects, load the last preset at start, Titan kit buttons pick
-  ★ favourites, kit picture, mouse pointer, plugin windows (see below), **Restart audio** (panic: restarts PipeWire
+  by default), latency 64 / 128 / 256 samples, master effects, load the last preset at start, kit picture, mouse pointer,
+  plugin windows (see below), **Restart audio** (panic: restarts PipeWire
   and reloads the preset); on the right software update, **System check**, Library (rescan, network path), **Import
   from a USB stick**, **Download free kits and plugins** (everything a preset still misses: Salamander, DRSKit,
   Crocell, the Mellotron tapes, the pianos, plus TONE3000 / Decent Sampler / Omni-84 from the Library's Plugins
@@ -454,7 +455,9 @@ or rig can be generated from the `.nam` files in `Guitar/`.
 
 **Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library) installs the same way
 (`soundjam kits --decentsampler`). The keys preset *Decent Sampler* needs its window once to open a library
-(*Open the plugin window now*, then *Back*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
+(*Open the plugin window now*, then *Back*). The bare *Decent Sampler* entry is hidden from the Keys list (`"hidden": true`
+in kits.json): without its window the plugin has nothing to play and may crash, and it is not needed for the
+libraries. Drop the library into `Keys/` instead: `.dspreset` libraries are
 converted to SFZ and play on sfizz.
 
 ### Chains (effects + guitar rigs)
