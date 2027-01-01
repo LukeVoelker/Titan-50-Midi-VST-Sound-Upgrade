@@ -387,7 +387,9 @@ no password, unless the install was done with `--keep-passwords`; to switch that
 
 ## System check
 
-Settings → **System check**: everything the appliance needs, grouped into *Fix these*, *Still to do*, *Keep an eye on*
+Settings → **System check**: everything the appliance needs, grouped into *Fix these*, *Still to do*, *Keep an eye on*;
+a **Crashes** area shows the last crash of the app (the error and where), screen restarts since boot and the last
+warnings, read from the system log (the same as `soundjam errors`)
 and *Fine* - Python modules and tools, the sfizz build, PipeWire outputs and inputs (Titan, interfaces), MIDI inputs,
 presets per library with the free kits that are still to download (**Download kits** fetches them), the Library
 folders and copies still in progress, disk, RAM, temperature, services, network, clock, touch calibration, the looper's

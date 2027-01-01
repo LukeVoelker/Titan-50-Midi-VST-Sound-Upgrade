@@ -86,7 +86,7 @@ if ! id "$SOUNDJAM_USER" >/dev/null 2>&1; then
 fi
 HOME_DIR="$(getent passwd "$SOUNDJAM_USER" | cut -d: -f6)"
 USER_UID="$(id -u "$SOUNDJAM_USER")"
-for grp in audio video input render plugdev dialout tty; do
+for grp in audio video input render plugdev dialout tty systemd-journal adm; do      # journal: the System check reads crashes
     getent group "$grp" >/dev/null && usermod -aG "$grp" "$SOUNDJAM_USER"
 done
 

@@ -10,6 +10,7 @@ ctx keys (all optional): settings, kits, engine_status, router, tracks (TracksSe
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -553,6 +554,69 @@ def check_network(ctx: dict) -> list[Check]:
     return out
 
 
+def _journal(args: list[str]) -> str:
+    """The system journal as the kiosk user (setup.sh puts it in systemd-journal); sudo -n as a fallback."""
+    if not sys.platform.startswith("linux") or not shutil.which("journalctl"):
+        return ""
+    for argv in (["journalctl", *args], ["sudo", "-n", "journalctl", *args]):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0 and r.stdout.strip() and "No journal files" not in r.stderr:
+            return r.stdout
+    return ""
+
+
+def _strip_journal_prefix(line: str) -> str:
+    # "2027-01-01T19:09:42+0000 host soundjam-kiosk[1234]: 2027-01-01 19:09:42,123 soundjam.engine WARNING text"
+    m = re.search(r"\]: (.*)$", line)
+    body = m.group(1) if m else line
+    return re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ ", "", body).strip()
+
+
+def check_crashes(ctx: dict) -> list[Check]:
+    """What went wrong since boot, read from the journal: the last crash of the app (traceback), restarts of the
+    screen, the last warnings. The same as `soundjam errors`, on the screen."""
+    if not sys.platform.startswith("linux"):
+        return []
+    app_log = _journal(["-b", "-t", "soundjam-kiosk", "-n", "800", "--no-pager", "-o", "short-iso"])
+    unit_log = _journal(["-b", "-u", "soundjam-kiosk.service", "-n", "300", "--no-pager", "-o", "short-iso"])
+    if not app_log and not unit_log:
+        return [Check("info", "Crashes", "the log is not readable from here", "",
+                      "soundjam errors in a console; after soundjam update the screen can read it itself")]
+    out = []
+    lines = app_log.splitlines()
+    tb = [i for i, ln in enumerate(lines) if "Traceback (most recent call last)" in ln]
+    if tb:
+        i = tb[-1]
+        block = [_strip_journal_prefix(ln) for ln in lines[i:i + 60]]
+        exc = next((b for b in block[1:] if re.match(r"^[A-Za-z_.]*(Error|Exception|Exit)\b", b)), block[-1])
+        where = [b for b in block if b.startswith('File "') and "/app/" in b]
+        stamp = lines[i][11:16]
+        out.append(Check("fail", "Crashes", f"the app crashed at {stamp}: {exc[:120]}",
+                         (where[-1][:150] if where else "") + ("\n" + where[-2][:150] if len(where) > 1 else ""),
+                         "send a photo of this row; soundjam errors shows the whole trace"))
+    exits = [ln for ln in unit_log.splitlines() if "Main process exited" in ln or "Failed with result" in ln
+             or "Start request repeated" in ln]
+    if exits:
+        last = exits[-1]
+        out.append(Check("warn", "Crashes", f"the screen restarted {len(exits)} time{'s' if len(exits) != 1 else ''} since boot",
+                         f"last at {last[11:16]}: {_strip_journal_prefix(last)[:140]}",
+                         "a crash of the app or of the compositor; the row above says which when it was the app"))
+    sig = [ln for ln in app_log.splitlines() if re.search(r"Assertion|Segmentation fault|core dumped|Aborted", ln)]
+    if sig:
+        out.append(Check("fail", "Crashes", "a program died hard (assertion / segfault)", _strip_journal_prefix(sig[-1])[:150],
+                         "if it was cage: a compositor bug; soundjam errors shows what ran before it"))
+    warns = [_strip_journal_prefix(ln) for ln in lines if " WARNING " in ln or " ERROR " in ln]
+    warns = [w for w in warns if w][-3:]
+    if warns:
+        out.append(Check("info", "Crashes", "last warnings", "\n".join(w[:150] for w in warns)))
+    if not out:
+        out.append(Check("ok", "Crashes", "no crash, no restart since boot"))
+    return out
+
+
 def check_looper(ctx: dict) -> list[Check]:
     """Settings of the looper that silently change what the pads do."""
     lp = ctx.get("looper")
@@ -589,7 +653,7 @@ def check_tracks(ctx: dict) -> list[Check]:
 
 
 PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
-          check_network, check_tracks, check_looper]
+          check_network, check_tracks, check_looper, check_crashes]
 
 
 def run_checks(ctx: dict | None = None) -> list[Check]:
