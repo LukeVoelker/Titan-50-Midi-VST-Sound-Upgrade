@@ -33,6 +33,12 @@ mkdir -p /var/lib/soundjam
     printf 'when: %s\nwhat: the screen stopped after %s starts in 10 minutes (%s of them crashes, the rest clean restarts such as updates; screen system: %s)\naction: %s\nreason (last log lines):\n' \
         "$(date '+%F %T')" "${RESTARTS:-several}" "${CRASHES:-?}" "${BACKEND_NOW:-?}" "$ACTION"
     printf '%s\n' "$LOG" | sed 's/^/  /'
+    # the state that matters for MIDI trouble: who holds the ALSA sequencer's client slots right now
+    if [ -r /proc/asound/seq/clients ]; then
+        printf 'alsa midi clients at this moment: %s\n' "$(grep -E 'cur +clients' /proc/asound/seq/clients | tr -s ' ')"
+        grep -E '^Client' /proc/asound/seq/clients | sed -E 's/^Client +[0-9]+ *: *"([^"]*)".*/\1/' | sort | uniq -c | sort -rn | head -n 8 | sed 's/^/  /'
+    fi
+    printf 'processes alive: %s\n' "$(ps -eo comm= | sort | uniq -c | sort -rn | awk '$1>1{printf "%s x%d, ", $2, $1}' | cut -c1-200)"
 } > /var/lib/soundjam/last-crash.txt 2>/dev/null
 chmod 644 /var/lib/soundjam/last-crash.txt 2>/dev/null || true
 if [ "$FALLBACK" -eq 1 ]; then
