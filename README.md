@@ -33,7 +33,10 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **The SoundJam Library**: four folders on the device (`\\soundjam\SoundJam` from Windows, or a USB stick) -
   drop a sample library, a plugin or NAM captures in and the presets appear by themselves.
 * **Settings → Update** pulls the newest version from GitHub, reinstalls and restarts; or `git push nuc main` from the PC.
-* **Looper** with metronome and a timing score: record 1-8 bars from the pads or keys, loop them, play over them.
+* **Looper and demo recorder** with metronome and a timing score: record 1-64 bars (or a whole song) from the pads,
+  keys, guitar, a USB mic or an interface, layer up to 10 takes one instrument after another, mix them (gain, pan,
+  EQ, compressor, echo/reverb sends, two buses, a master), trim, export 24-bit WAV / FLAC with stems; a library of demos.
+* **System check** page in Settings: what is broken, what still needs doing, what is fine - with the fix next to it.
 * **★ Favourites**: your live set across the three libraries, in your order, picked by the Titan's kit buttons.
 * **Tuner** in the guitar pane (x42 Tuna through jalv, fed from the guitar interface).
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
@@ -217,7 +220,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 * Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, status, RAM, CPU, latency.
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
-* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **Loop** (the looper), **⚙ Settings**,
+* Bottom bar: volume − / slider / +, **FX** (echo + reverb), **Monitor**, **Loop** (looper + recorder), **⚙ Settings**,
   **⏻** (shutdown / reboot with confirmation). **Restart Audio** (panic: restarts PipeWire and
   reloads the preset) and **Calibrate touch** live in Settings.
 * Monitor: last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
@@ -243,25 +246,65 @@ Guitar page → **Tuner** in the side panel: the x42 *Tuna* pitch tracker runs i
 guitar interface (in parallel with the rig, so you can keep the amp on), and the panel shows the note, the cents
 needle (green within 5 cents), the frequency and the nearest string. **Done tuning** gives the panel back to the rig.
 
-## Looper
+## Looper, layers and the demo recorder
 
-**Loop** on the bottom bar. It records MIDI, not audio: whatever the pads or keys send to the engine is captured
-with its timing and replayed through the same preset, so the loop keeps playing when you switch sounds, and
-changing presets never breaks it. Guitar (audio) is not looped.
+**Loop** on the bottom bar. One page, two ways of working:
 
-* **Tempo**: − / + or **TAP** (tap four times). **Time signature** 2/4 … 7/8, **Bars** 1 / 2 / 4 / 8.
-* **Arm**: the first hit you play is bar 1, beat 1, on the hit itself. **● Record**: one bar of count-in clicks, then
-  it records. Recording stops by itself after the chosen bars and the loop starts playing. Hits during playback are
-  added to the loop (**Overdub**, switch it off to just play along). **■ Stop** keeps the loop, **Clear loop** forgets it.
+* **Loop**: a fixed number of bars that repeats. Record a take, it plays; switch to Keys and record on top; switch to
+  Guitar, a mic, the Behringer - every take becomes a **layer** (up to 10), recorded as audio and played back in time.
+* **Song**: a free-length take (with count-in, click and time signature), stopped when you stop, trimmed afterwards
+  by dragging the handles of the trim bar, then overdubbed as often as you like.
+
+![Looper](docs/screenshots/looper.png) ![Song mode](docs/screenshots/song.png)
+
+How the takes are recorded: the instrument you hear (drums, keys or guitar, including the master effects) is
+captured from the audio graph; a mic or interface input is captured raw (**Record from** picks it; **Monitor** routes
+a mic or line input to the speakers while you play). Everything is 48 kHz float WAV on the device, nothing is
+compressed. Layers land sample-exact on each other: at start the recorder measures its own round trip through
+PipeWire (a faint noise burst) and corrects every later take by it. The first take of a piece starts on your first
+hit, the engine keeps two seconds of history so that hit's attack is kept.
+
+* **Tempo**: − / + or **TAP** (whole BPM). **Time signature** 2/4 … 7/8. **Bars**: whole phrases of the signature,
+  4/4 offers 1 2 4 8 16 32 64, 3/4 offers 1 3 6 12 24 48, 5/4 1 5 10 20 40, 7/8 1 7 14 28 56.
+* **Arm**: the first **hi-hat** hit (or pedal chick) is bar 1, beat 1, on the hit itself. On Keys and Guitar the hi-hat is
+  swallowed, so the pedal is your foot switch for those takes too (**Start:** cycles hi-hat / any hit / control pad).
+  **● Record**: one bar of count-in clicks, then it records. A loop take stops itself after the chosen bars and starts
+  playing; a song take runs until **■ Stop**.
+* **Layers**: tap a layer for its mix dialog - gain, pan, 3-band EQ, compressor (gentle / medium / hard / limiter),
+  echo and reverb sends, which bus it goes through, a 5 ms nudge either way, rename (touch keyboard), **re-record**
+  (the next take replaces that layer and keeps its settings), delete. M / S on the row mute and solo.
+  **Undo last** removes the newest layer, **Clear all** starts a fresh piece with the same settings.
+* **Buses**: two group buses (rename them, e.g. "Drums" and "Vocals"), each with gain, compressor and sends; tap the
+  tracks that belong to a bus. **Master**: compressor, echo (tape / digital / slapback / ping-pong) and reverb
+  (spring / room / plate / hall / cathedral / ambience) types with time, repeats, decay and how much of the whole mix
+  goes into them, master gain; **Preview 15 s** plays the mix through them. The same mixer runs live and at export,
+  so what you hear is what you get.
+* **Demos**: every piece is a folder under the Library's `Recordings` (`\\soundjam\SoundJam\Recordings`): star
+  the ones you like, rename, open, delete, **Export** (24-bit WAV mix plus one WAV per track, FLAC with ffmpeg) into
+  the piece's `Export` folder.
 * **Control pad**: *Set pad*, then hit the pad (or key) that should start and stop the looper. Its hits are swallowed,
-  never played: a spare pad becomes your foot switch. Start = count-in and record (or play, when a loop exists), again = stop.
-* **Metronome**: a woodblock click (accent on 1) while recording and, if you like, while the loop plays. It is a small
-  FluidSynth of its own on the main output, so it works with every preset and plugin.
+  never played. Start = count-in and record (or play, when layers exist), again = stop.
+* **Metronome**: a woodblock click (accent on 1) while recording and, if you like, while the loop plays (a small
+  FluidSynth of its own on the main output). Its timing follows the audio engine's clock, so click and layers never drift.
 * **Timing score**: every hit is measured against the nearest eighth note. 100 = within 10 ms, 0 = 70 ms or more off,
-  with the average early/late bias. It runs live while you record and while you play along, and the last take's score
-  stays on screen.
+  with the average early/late bias; live while you record and play along, the last take's score stays on screen.
 
-Tempo, signature and bar count lock while a loop exists: clear it to change them. Settings are kept in `settings.json`.
+![Track mix](docs/screenshots/track.png) ![Buses](docs/screenshots/bus.png) ![Master](docs/screenshots/master.png)
+
+Tempo, signature and bar count lock once a piece has layers: **New** starts another one. Without numpy/scipy or
+`pw-cat` on the device the looper falls back to MIDI-only loops (one instrument, replayed through the current preset);
+the System check says so. RAM stays small on the 4 GB NUC: layers are memory-mapped from disk, the effects are shared
+buses, the recorder streams to disk.
+
+## System check
+
+Settings → **System check**: everything the appliance needs, grouped into *Fix these*, *Still to do*, *Keep an eye on*
+and *Fine* - Python modules and tools, the sfizz build, PipeWire outputs and inputs (Titan, interfaces), MIDI inputs,
+presets per library with the free kits that are still to download (**Download kits** fetches them), the Library
+folders and copies still in progress, disk, RAM, temperature, services, network, clock, touch calibration, the looper's
+audio layers. **Save report** writes `soundjam-system-check.txt` into the Library (readable from the PC share).
+
+![System check](docs/screenshots/system-check.png)
 
 ## Presets: `~/.config/soundjam/kits.json`
 
@@ -388,7 +431,11 @@ go back to 128 or raise `api.alsa.headroom` in `~/.config/wireplumber/main.lua.d
 | `app/theory.py` | note names and chord recognition |
 | `app/config.py` | settings + kits.json loading, chain lookup |
 | `app/library.py` | the SoundJam Library: watches Drums/Keys/Guitar/Plugins, imports / installs / removes, CLI `soundjam library` |
-| `app/looper.py`, `app/click.py` | MIDI looper (state machine + scheduler + timing score, testable with a fake clock) and the metronome click (FluidSynth over its command pipe) |
+| `app/looper.py`, `app/click.py` | looper transport (state machine + scheduler + timing score, injectable clock, hi-hat / any / pad start trigger, free-length song mode, MIDI-only fallback) and the metronome click (FluidSynth over its command pipe) |
+| `app/tracks.py` | songs and tracks on disk (`Recordings/<piece>/song.json` + float32 WAVs), the mixer (gain/pan/EQ, compressors, echo/reverb sends, two buses, master), mixdown and export |
+| `app/tracks_engine.py` | the realtime audio process: pw-cat playback + capture streams, self-measured round trip, sample-exact layer recording, loop/song playback; `FakeIO` for tests and the demo |
+| `app/tracks_client.py`, `app/tracks_session.py` | the app's handle on the engine (JSON lines, audio-locked clock) and the glue that turns takes into tracks, picks the record source, exports, previews |
+| `app/tracks_ui.py`, `app/health.py` | the Loop/Song, Demos and System check pages with their dialogs (touch keyboard included); the system-check probes |
 | `app/updates.py` | over-the-air update check against the git origin; version string |
 | `kiosk/` | `soundjam-kiosk` launcher (Cage or Openbox), `run-app.sh`, X11 files, root helpers `soundjam-touchcal`, `soundjam-update`, `soundjam-usb` (sudo without password for the kiosk user) |
 | `systemd/` | `soundjam-kiosk.service` (system unit with `PAMName=login` on tty1 – a user unit cannot own the seat), CPU governor unit |
@@ -417,3 +464,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | a folder dropped into the Library does nothing | wait a minute after the copy finished (half-copied folders are left alone); `soundjam library --list` shows its state; loose files are ignored, it must be a folder or zip |
 | `\\soundjam\SoundJam` not found from Windows | try `\\soundjam.local\SoundJam` or the IP from Settings; user is `luke`, password `soundjam` (change: `sudo smbpasswd luke`) |
 | SFZ presets say "not installed" | the sfizz build failed during setup (log in `/var/cache/soundjam/sfizz-build.log`); a failed build is not retried automatically: `sudo ./setup.sh --skip-apt --rebuild-sfizz` |
+| Salamander / DRSKit / Crocell / Mellotron still "not downloaded" after the USB import | they are not in the Library, they come from the internet: Settings → System check → **Download kits** (or `soundjam kits --drums --drumgizmo --crocell --mellotron`); Crocell is 5.5 GB |
+| Loop page says "Audio layers off" | numpy/scipy or `pw-cat` missing: `soundjam update` (or `sudo apt install python3-numpy python3-scipy pipewire-bin`); until then loops are MIDI-only |
+| layers sound slightly late against the click | System check shows "alignment estimated": the loopback test failed at start; Settings → Restart Audio, open the Loop page again |
+| USB import sits at "Drums: 8603 files" | it is copying (6 GB takes minutes on USB 2); since build 89f3946 a progress line appears every few seconds |
