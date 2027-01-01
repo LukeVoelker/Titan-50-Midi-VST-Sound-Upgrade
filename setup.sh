@@ -97,6 +97,9 @@ filter_pkgs() {       # drop names this distro does not have, warn about them
 # apt: wait for the unattended-upgrades lock a fresh Ubuntu holds for minutes after boot, make sure the
 # "universe" component (Carla, the plugins, jalv) is enabled, and never hide apt's own error text
 APT="apt-get -o DPkg::Lock::Timeout=900"
+# the Python side of the UI: Qt bindings, MIDI, process stats (apt names; pip names are in requirements.txt)
+PYQT_PKGS="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
+
 if [ "$SKIP_APT" -eq 0 ]; then
     if command -v add-apt-repository >/dev/null 2>&1 && ! apt-cache policy 2>/dev/null | grep -q '/universe'; then
         log "enabling the universe repository"
@@ -116,7 +119,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
     SHARE_PKGS="samba wsdd"
     PIPEWIRE="pipewire pipewire-bin pipewire-audio pipewire-alsa pipewire-pulse pipewire-jack wireplumber"
     ENGINES="drumgizmo fluidsynth fluid-soundfont-gm"
-    PYQT="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil"
+    PYQT="$PYQT_PKGS"
     # JUCE plugins (Omni-84, TONE3000, Decent Sampler) dlopen these even headless; both the Debian 12 and the
     # Ubuntu 24.04 (t64) names are listed, filter_pkgs keeps the ones this release has
     # ... MT Power Drum Kit (VST3) needs the xcb/cairo/pango set on top
@@ -229,18 +232,41 @@ chmod 440 /etc/sudoers.d/soundjam
 rm -f /etc/sudoers.d/soundjam-touchcal
 PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/venv/bin/python3"
 
-# PySide6: apt first, pip venv as fallback
-if ! sudo -u "$SOUNDJAM_USER" python3 -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; then
-    warn "python3-pyside6 / python3-rtmidi not usable from apt - creating a pip venv (needs internet, ~150 MB)"
-    # shellcheck disable=SC2046
-    $APT install -y --no-install-recommends $(filter_pkgs python3-dev build-essential libasound2-dev libjack-jackd2-dev \
-        libxkbcommon0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxcb-render-util0 \
-        libwayland-egl1 libfontconfig1 libdbus-1-3 libglib2.0-0 libglib2.0-0t64) 2>/dev/null || true
-    sudo -u "$SOUNDJAM_USER" python3 -m venv --system-site-packages "$INSTALL_DIR/venv"
-    sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
-    sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+# PySide6 + rtmidi + psutil: apt first, pip venv as fallback. Without them the UI exits before it draws anything
+# (the kiosk then loops), so this step verifies the import and stops the install with a clear message if it fails.
+py_ok() { sudo -u "$SOUNDJAM_USER" "$1" -c "import PySide6.QtWidgets, rtmidi, psutil" >/dev/null 2>&1; }
+if ! py_ok python3 && [ "$SKIP_APT" -eq 0 ]; then
+    # the big install above may have dropped them (its one-by-one fallback): try them on their own, apt's answer visible
+    log "Qt for Python from apt: $PYQT_PKGS"
+    # shellcheck disable=SC2086
+    $APT install -y --no-install-recommends $(filter_pkgs $PYQT_PKGS) || warn "apt could not install them (message above)"
+fi
+if py_ok python3; then
+    # a leftover venv from a failed pip attempt must not shadow the working system Python (run-app.sh prefers the venv)
+    if [ -d "$INSTALL_DIR/venv" ] && ! py_ok "$INSTALL_DIR/venv/bin/python3"; then
+        warn "removing the broken venv at $INSTALL_DIR/venv (the system Python has PySide6)"
+        rm -rf "$INSTALL_DIR/venv"
+    fi
+else
+    warn "python3-pyside6 / python3-rtmidi / python3-psutil not usable from apt - creating a pip venv (needs internet, ~150 MB)"
+    if [ "$SKIP_APT" -eq 0 ]; then
+        # shellcheck disable=SC2046
+        $APT install -y --no-install-recommends $(filter_pkgs python3-venv python3-pip python3-dev build-essential \
+            libasound2-dev libjack-jackd2-dev libxkbcommon0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xkb1 libxcb-render-util0 libwayland-egl1 libfontconfig1 libdbus-1-3 libglib2.0-0 libglib2.0-0t64) \
+            || warn "could not install the build packages for the venv (message above)"
+    fi
+    rm -rf "$INSTALL_DIR/venv"
+    sudo -u "$SOUNDJAM_USER" python3 -m venv --system-site-packages "$INSTALL_DIR/venv" \
+        || die "python3 -m venv failed: install python3-venv (sudo apt install python3-venv) and run setup.sh again"
+    sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip || warn "pip self-update failed (no internet?)"
+    sudo -u "$SOUNDJAM_USER" "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt" \
+        || die "pip could not install PySide6 / python-rtmidi / psutil (message above). On Ubuntu the apt way is:
+       sudo apt install $PYQT_PKGS      then run setup.sh again"
+    py_ok "$INSTALL_DIR/venv/bin/python3" || die "the venv Python still cannot import PySide6 - see pip's output above"
 fi
 PYBIN="python3"; [ -x "$INSTALL_DIR/venv/bin/python3" ] && PYBIN="$INSTALL_DIR/venv/bin/python3"
+log "UI Python: $PYBIN ($(sudo -u "$SOUNDJAM_USER" "$PYBIN" -c 'import PySide6.QtCore as c, sys; print("Python %d.%d, Qt %s" % (sys.version_info[:2] + (c.qVersion(),)))' 2>/dev/null || echo '?'))"
 
 # ----------------------------------------------------------------------------- PipeWire JACK shim
 log "enabling the PipeWire JACK library system-wide"

@@ -5,13 +5,18 @@
 set -u
 APP_DIR="${APP_DIR:-/opt/soundjam}"
 [ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
-PY="python3"; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+# the same choice run-app.sh makes: the venv if it has Qt, else the system Python
+PY="python3"
+for cand in "$APP_DIR/venv/bin/python3" python3; do
+    { [ -x "$cand" ] || command -v "$cand" >/dev/null 2>&1; } && "$cand" -c "import PySide6.QtWidgets" >/dev/null 2>&1 && { PY="$cand"; break; }
+done
 have() { command -v "$1" >/dev/null 2>&1; }
 line() { printf '%s\n' "-----------------------------------------------------------------------------------------"; }
 
 echo "== SoundJam doctor  $(date '+%F %T')   $(cat "$APP_DIR/VERSION" 2>/dev/null || echo 'no VERSION file')"
 echo "   user $(id -un)  host $(hostname)  kernel $(uname -r)  $(grep -oE 'PRETTY_NAME="[^"]*"' /etc/os-release 2>/dev/null | cut -d'"' -f2)"
-echo "   python: $PY ($("$PY" --version 2>&1))   backend: ${BACKEND:-cage}   cage: $(have cage && (cage -h 2>&1 | head -n1 | cut -c1-40) || echo MISSING)"
+echo "   python: $PY ($("$PY" --version 2>&1))   venv: $([ -x "$APP_DIR/venv/bin/python3" ] && echo present || echo none)   backend: ${BACKEND:-cage}   cage: $(have cage && echo ok || echo MISSING)"
+echo "   apt:    $(dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' python3-pyside6.qtwidgets python3-rtmidi python3-psutil qt6-wayland 2>&1 | awk '{printf "%s=%s  ", $1, ($2=="ii" ? "installed" : "MISSING")}')"
 "$PY" - <<'PYEOF' 2>&1 | sed 's/^/   /'
 import importlib, os, sys
 for m in ("PySide6.QtCore", "PySide6.QtWidgets", "rtmidi", "psutil"):
