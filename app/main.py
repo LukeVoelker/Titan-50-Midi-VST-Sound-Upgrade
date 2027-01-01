@@ -70,6 +70,32 @@ MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar", "live": "�
 ALL_MODES = ("drums", "keys", "guitar", "live")      # live = the favourites, across the three libraries
 
 
+def cpu_temperature() -> float | None:
+    """The hottest CPU reading of whatever sensors the machine has (coretemp / x86_pkg_temp on the NUC, k10temp on
+    AMD, acpitz as a last resort), in °C; None when there is none (or no psutil)."""
+    if psutil is None or not hasattr(psutil, "sensors_temperatures"):
+        return None
+    try:
+        sensors = psutil.sensors_temperatures() or {}
+    except Exception:  # noqa: BLE001
+        return None
+    best = None
+    for name in ("coretemp", "x86_pkg_temp", "k10temp", "zenpower", "cpu_thermal", "acpitz", "soc_thermal"):
+        for entry in sensors.get(name, []):
+            cur = getattr(entry, "current", None)
+            if cur is not None and 0 < cur < 150:
+                best = cur if best is None else max(best, cur)
+        if best is not None:
+            return float(best)
+    for entries in sensors.values():                   # anything else that looks like a CPU
+        for entry in entries:
+            label = (getattr(entry, "label", "") or "").lower()
+            cur = getattr(entry, "current", None)
+            if cur is not None and 0 < cur < 150 and ("cpu" in label or "core" in label or "package" in label):
+                best = cur if best is None else max(best, cur)
+    return float(best) if best is not None else None
+
+
 def engine_label(kit: dict) -> str:
     """'sfizz', 'DrumGizmo', ... ; Carla presets show the plugin format (VST3 / LV2 / CLAP)."""
     if kit.get("engine") == "carla":
@@ -2270,9 +2296,12 @@ class MainWindow(QMainWindow):
         self.ram_lbl.setText("RAM —")
         self.cpu_lbl = stat("CPU 100%")
         self.cpu_lbl.setText("CPU —")
+        self.temp_lbl = stat("100°C")              # the hottest CPU sensor, colour-coded (far right)
+        self.temp_lbl.setText("")
+        self._temp_band = ""
         self.lat_lbl = stat("256·5.3ms")
         self.sys_text = ""
-        for lbl in (self.ram_lbl, self.cpu_lbl):       # the readout the user watches while playing, at the right edge
+        for lbl in (self.ram_lbl, self.cpu_lbl, self.temp_lbl):   # the readout the user watches while playing
             h.addWidget(lbl)
         self.lat_lbl.hide()                            # latency lives in Settings (its row) and the System check
         return bar
@@ -2790,7 +2819,18 @@ class MainWindow(QMainWindow):
         cpu = psutil.cpu_percent(None)                 # once per tick: a second call measures microseconds (100 %)
         self.ram_lbl.setText(f"RAM {used_mb:,.0f}MB {vm.percent:.0f}%")
         self.cpu_lbl.setText(f"CPU {cpu:.0f}%")
+        temp = cpu_temperature()
         self.sys_text = f"RAM {used_mb:,.0f} MB ({vm.percent:.0f}%) · CPU {cpu:.0f}%"
+        if temp is None:
+            self.temp_lbl.setText("")
+        else:
+            self.temp_lbl.setText(f"{temp:.0f}°C")
+            self.sys_text += f" · {temp:.0f} °C"
+            band = "hot" if temp >= 85 else ("warm" if temp >= 72 else "cool")
+            if band != self._temp_band:                # restyle only when the colour changes
+                self._temp_band = band
+                colour = {"hot": DANGER, "warm": "#ffd166", "cool": "#7ddc7d"}[band]
+                self.temp_lbl.setStyleSheet(f"color: {colour}; font-weight: {'bold' if band != 'cool' else 'normal'};")
         if self.pages.currentIndex() == self.page_index["settings"]:
             self.settings_page.refresh_stats()
 

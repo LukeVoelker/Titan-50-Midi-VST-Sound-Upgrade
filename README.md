@@ -231,8 +231,9 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
-* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing, RAM, CPU and latency. The MIDI
-  input is under Settings → MIDI input (and the MIDI monitor).
+* Top bar: **Drums / Keys / Guitar** library switch, **★** favourites, what is playing, RAM, CPU and the CPU
+  temperature at the far right (green, yellow from 72 °C, red from 85 °C, from whatever sensor the machine has).
+  The MIDI input is under Settings → MIDI input (and the MIDI monitor).
 * Tap a preset: it loads (spinner), turns green when playing. Errors show in a red banner
   with the engine's actual error line.
 * Bottom bar: volume − / slider / + and the pages as tabs: **Kits** (home), **FX** (echo + reverb), **Loop**,
