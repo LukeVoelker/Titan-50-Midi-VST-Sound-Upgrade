@@ -12,3 +12,6 @@ tests/sim/sim-state.json*
 !app/assets/*.png
 !config/plymouth/soundjam/*.png
 !/vendor/README.md
+
+# parallel worker checkouts made by the coding assistant
+.claude/worktrees/
