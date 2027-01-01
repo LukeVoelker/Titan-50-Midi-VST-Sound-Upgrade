@@ -377,6 +377,108 @@ class Actions(unittest.TestCase):
         win.health_page._clear_crashes()          # second tap clears and re-runs
         self.assertTrue(wait_for(lambda: win.health_page.clear_btn.text() == "Clear crashes", 5))
 
+    # ---- the top bar: Tuner tab instead of ★, the MIDI socket, the Wi-Fi signal ------------------
+    def test_no_star_tab_and_tuner_tab(self):
+        win = self.win
+        self.assertNotIn("live", win.mode_btns)
+        self.assertEqual(list(win.mode_btns), ["drums", "keys", "guitar"])
+        self.assertEqual(win.tuner_btn.text(), "Tuner")
+        win.tuner_btn.click()
+        pump(80)
+        self.assertEqual(win.pages.currentIndex(), win.page_index["tuner"])
+        self.assertTrue(win.tuner_btn.is_on())
+        self.assertTrue(win.tuner.running, "the tuner runs while its page is on screen")
+        self.assertFalse(win.tuner_page.done_btn.isVisible())
+        self.assertFalse(any(b.is_on() for b in win.tab_btns.values()))
+        win.tuner_btn.click()                                  # a second tap goes back to the kits
+        pump(80)
+        self.assertEqual(win.pages.currentIndex(), win.page_index["kits"])
+        self.assertFalse(win.tuner.running, "leaving the page stops what it started")
+        self.assertFalse(win.tuner_btn.is_on())
+        win.show_page("tuner")
+        win.set_mode("keys")                                   # a library tab leaves the tuner page too
+        self.assertEqual(win.pages.currentIndex(), win.page_index["kits"])
+        self.assertFalse(win.tuner.running)
+        # favourites still work without their tab
+        kit = next(k for k in win.kits if k.get("available", True) and not k.get("hidden"))
+        win.settings["favourites"] = [kit["id"]]
+        self.assertEqual([k["id"] for k in win.favourite_kits()], [kit["id"]])
+        win.settings["favourites"] = []
+
+    def test_midi_icon_blinks_until_connected(self):
+        win = self.win
+        icon = win.midi_icon
+        win.router._inputs = {}
+        win.update_top()
+        self.assertFalse(icon.connected)
+        self.assertTrue(icon.blinking)
+        phase = icon._phase
+        self.assertTrue(wait_for(lambda: icon._phase != phase, 2), "the socket blinks")
+        self.assertNotIn("MIDI", win.status_lbl.text(), "the text is gone; the socket says it")
+        win.router._inputs = {"Simmons Titan 50:Titan MIDI 1 24:0": object()}
+        win.update_top()
+        self.assertTrue(icon.connected)
+        self.assertFalse(icon.blinking, "solid once a device is connected")
+        self.assertTrue(icon._phase)
+        icon.on_tap()
+        self.assertIn("Simmons Titan 50", win.toast_lbl.text())
+        win.router._inputs = {}
+        win.update_top()
+        self.assertTrue(icon.blinking)
+        icon.on_tap()
+        self.assertIn("Looking for a MIDI device", win.toast_lbl.text())
+
+    def test_wifi_row_icon_and_chooser(self):
+        import wifi
+        win = self.win
+        win.show_page("settings")
+        win._apply_wifi(wifi.quick_status())
+        row = win.settings_page.r_wifi
+        self.assertEqual(row.lbl.text(), "Wi-Fi")
+        self.assertIn("SoundJam Demo", row._value)
+        self.assertIn("72 %", row._value)
+        self.assertTrue(win.wifi_icon.isVisible())
+        self.assertEqual(win.wifi_icon.bars, 3)
+        win.wifi_icon.set_state({"kind": "wifi", "ssid": "", "signal": None})
+        self.assertEqual(win.wifi_icon.bars, 0)
+        win.wifi_icon.set_state({"kind": "none"})
+        self.assertFalse(win.wifi_icon.isVisible())
+        win.wifi_icon.set_state(wifi.quick_status())
+        d = main.WifiDialog(win)
+        d.show()
+        self.assertTrue(wait_for(lambda: bool(d.networks), 5), "the scan fills the list")
+        names = [r.lbl.text() for r in d.findChildren(main.SettingRow)]
+        self.assertEqual(names[0], "SoundJam Demo")
+        self.assertIn("Cafe Free", names)
+        self.assertTrue(d.forget_btn.isVisible(), "joined: Forget is offered")
+        self.assertIn("3 in range", d.status.text())
+        d.close()
+        # joining an open network runs the join job and the row follows
+        win.join_wifi("Cafe Free", "", show=False)
+        self.assertTrue(wait_for(lambda: win.job is not None and not win.job.running, 20))
+        self.assertEqual(win.job.exit_code, 0, list(win.job.log))
+        self.assertTrue(wait_for(lambda: "Cafe Free" in win.settings_page.r_wifi._value, 5), win.settings_page.r_wifi._value)
+        wifi._demo_joined["ssid"] = wifi.DEMO_SSID
+        win._apply_wifi(wifi.quick_status())
+
+    def test_keyboard_symbols_layer(self):
+        d = tracks_ui.TextDialog(self.win, "Password", "", limit=8)
+        d._key("a")
+        d._toggle_symbols()
+        self.assertEqual(d.sym_btn.text(), "abc")
+        keys = {str(b.property("ch")) for row in d.keys for b in row}
+        for ch in "!@#$%^&*()_+=.,?/:;":
+            self.assertIn(ch, keys, ch)
+        d.keys[1][0].click()                                    # "!" on the second row
+        d._toggle_symbols()
+        self.assertEqual(d.sym_btn.text(), "#+=")
+        d.keys[1][0].click()                                    # back to "q"
+        self.assertEqual(d.text, "A!q")                         # ⇧ is on for the first letter
+        for _ in range(10):
+            d._key("x")
+        self.assertEqual(len(d.text), 8, "the limit holds")
+        d.close()
+
 
 if __name__ == "__main__":
     unittest.main()

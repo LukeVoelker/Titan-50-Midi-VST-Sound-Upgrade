@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 from collections import deque
+import math
 import os
 import signal
 import subprocess
@@ -52,6 +53,7 @@ import tracks_session  # noqa: E402
 import tone3000  # noqa: E402
 import tuner as tunermod  # noqa: E402
 import updates  # noqa: E402
+import wifi  # noqa: E402
 import pipewire as pw  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
@@ -68,8 +70,8 @@ ENGINE_LABELS = {
     "sfizz": "sfizz", "drumgizmo": "DrumGizmo", "fluidsynth": "FluidSynth",
     "carla": "Carla", "carla-rack": "chain", "custom": "custom",
 }
-MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar", "live": "★"}
-ALL_MODES = ("drums", "keys", "guitar", "live")      # live = the favourites, across the three libraries
+MODE_LABELS = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar"}
+ALL_MODES = ("drums", "keys", "guitar")      # favourites have no tab of their own: ★ on a preset, the Titan's kit buttons pick them
 
 
 def cpu_temperature() -> float | None:
@@ -103,8 +105,7 @@ def engine_label(kit: dict) -> str:
     if kit.get("engine") == "carla":
         return str(kit.get("plugin_format") or "plugin").upper()
     return ENGINE_LABELS.get(kit.get("engine"), str(kit.get("engine")))
-MODE_IDLE = {"drums": "Tap a kit to load it", "keys": "Tap a sound to load it", "guitar": "Tap a pedal chain to load it",
-             "live": "Tap a favourite"}
+MODE_IDLE = {"drums": "Tap a kit to load it", "keys": "Tap a sound to load it", "guitar": "Tap a pedal chain to load it"}
 
 BASE_W, BASE_H = 800, 480
 SPLASH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "splash.png")
@@ -475,6 +476,157 @@ class PowerButton(QPushButton):
         p.setPen(pen)
         p.drawArc(QRectF(cx - r, cy - r, 2 * r, 2 * r), 120 * 16, 300 * 16)
         p.drawLine(QPointF(cx, cy - r - D.px(1)), QPointF(cx, cy - r * 0.15))
+        p.end()
+
+
+class StatusLabel(QLabel):
+    """The top bar's one line of text: elided to whatever room the bar leaves it, again whenever that room
+    changes (icons appearing at the right shrink it); below about 110 px a stub says nothing, so it shows blank."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__("", parent)
+        self._full = ""
+
+    def set_full(self, text: str) -> None:
+        self._full = text
+        self._apply()
+
+    def _apply(self) -> None:
+        room = self.width() - 6
+        if room < D.px(110) or not self._full:
+            super().setText("")
+            return
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, room))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._apply()
+
+
+class MidiIcon(QWidget):
+    """The MIDI socket in the top bar: it blinks while no MIDI device is connected (still looking), and is solid
+    once one is. A tap names the connected devices."""
+
+    def __init__(self, on_tap=None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.on_tap = on_tap
+        self.names: list[str] = []
+        self._phase = True
+        self.setFixedSize(D.px(34), D.px(32))
+        self.setToolTip("MIDI devices")
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._blink)
+        self._timer.start()
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.names)
+
+    @property
+    def blinking(self) -> bool:
+        return self._timer.isActive()
+
+    def set_inputs(self, names: list[str]) -> None:
+        names = [n for n in names if n]
+        if names == self.names:
+            return
+        self.names = names
+        if names:
+            self._timer.stop()
+            self._phase = True
+        else:
+            self._timer.start()
+        self.update()
+
+    def _blink(self) -> None:
+        self._phase = not self._phase
+        self.update()
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if self.on_tap is not None:
+            self.on_tap()
+        ev.accept()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        r = min(w, h) / 2 - 3
+        c = QPointF(w / 2, h / 2)
+        col = QColor(ACCENT) if self.names else QColor(ACCENT if self._phase else "#3a3a3a")
+        p.setPen(QPen(col, 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(c, r, r)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        for deg in (180, 135, 90, 45, 0):                # the five pins of the DIN socket across its upper half
+            a = math.radians(deg)
+            p.drawEllipse(QPointF(c.x() + math.cos(a) * r * 0.58, c.y() - math.sin(a) * r * 0.58 + r * 0.12), r * 0.15, r * 0.15)
+        p.drawRect(QRectF(c.x() - r * 0.16, c.y() + r * 0.6, r * 0.32, r * 0.32))   # the key notch at the bottom
+        p.end()
+
+
+class WifiIcon(QWidget):
+    """Far top right: the Wi-Fi signal as four rising bars (filled by strength; all grey when an adapter is there
+    but nothing is joined), a plug when the machine is wired only; hidden without any adapter. A tap opens the
+    Wi-Fi chooser."""
+
+    def __init__(self, on_tap=None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.on_tap = on_tap
+        self.kind = "none"
+        self.signal: int | None = None
+        self.setFixedSize(D.px(34), D.px(32))
+        self.hide()
+
+    @property
+    def bars(self) -> int:
+        """How many of the four bars are lit: 0 when nothing is joined, 1..4 by strength."""
+        if self.kind != "wifi" or self.signal is None:
+            return 0
+        return max(1, min(4, 1 + int(self.signal) // 25))
+
+    def set_state(self, st: dict) -> None:
+        kind = st.get("kind", "none")
+        signal = st.get("signal") if st.get("ssid") else None
+        if kind == "wifi" and st.get("ssid") and signal is None:
+            signal = 50
+        if (kind, signal) != (self.kind, self.signal):
+            self.kind, self.signal = kind, signal
+            self.setToolTip(wifi.describe(st))
+            self.update()
+        self.setVisible(kind != "none")
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if self.on_tap is not None:
+            self.on_tap()
+        ev.accept()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        off = QColor("#3a3a3a")
+        if self.kind == "wired":
+            p.setPen(QPen(QColor(ACCENT), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            body = QRectF(w * 0.28, h * 0.3, w * 0.44, h * 0.4)
+            p.drawRoundedRect(body, 3, 3)
+            p.drawLine(QPointF(w * 0.4, h * 0.3), QPointF(w * 0.4, h * 0.14))
+            p.drawLine(QPointF(w * 0.6, h * 0.3), QPointF(w * 0.6, h * 0.14))
+            p.drawLine(QPointF(w * 0.5, h * 0.7), QPointF(w * 0.5, h * 0.9))
+            p.end()
+            return
+        lit = self.bars
+        p.setPen(Qt.PenStyle.NoPen)
+        bw = w * 0.15
+        gap = w * 0.06
+        x0 = (w - 4 * bw - 3 * gap) / 2
+        for i in range(4):
+            bh = h * (0.25 + 0.17 * i)
+            p.setBrush(QColor(ACCENT) if i < lit else off)
+            p.drawRoundedRect(QRectF(x0 + i * (bw + gap), h * 0.82 - bh, bw, bh), 2, 2)
         p.end()
 
 
@@ -1747,6 +1899,108 @@ def _scroll_column() -> tuple[QScrollArea, QVBoxLayout]:
     return area, lay
 
 
+class WifiDialog(QDialog):
+    """Pick a Wi-Fi network: the ones in range (strongest first, the joined one lit), Rescan, Forget, Cancel.
+    A protected network asks for its password on the screen; the join runs as a Job and says how it went."""
+
+    found = Signal(object, str)
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win)
+        self.win = win
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.setFixedSize(D.px(600), D.px(440))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(D.px(16), D.px(12), D.px(16), D.px(12))
+        lay.setSpacing(D.px(8))
+        head = QHBoxLayout()
+        t = QLabel("Wi-Fi")
+        t.setObjectName("heading")
+        head.addWidget(t)
+        self.status = QLabel("")
+        self.status.setObjectName("stat")
+        self.status.setProperty("fit", "elide")
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.status, 1)
+        lay.addLayout(head)
+        self.area, self.list = _scroll_column()
+        lay.addWidget(self.area, 1)
+        row = QHBoxLayout()
+        row.setSpacing(D.px(8))
+        self.rescan_btn = mk_button("Rescan", "flat", self.rescan, width=120)
+        row.addWidget(self.rescan_btn)
+        self.forget_btn = mk_button("Forget this network", "flat", self._forget, width=200)
+        row.addWidget(self.forget_btn)
+        row.addStretch(1)
+        row.addWidget(mk_button("Cancel", None, self.reject, width=130))
+        lay.addLayout(row)
+        self.networks: list[dict] = []
+        self.found.connect(self._show)
+        self._set_status("looking for networks…")
+        QTimer.singleShot(30, self.rescan)
+
+    def _set_status(self, text: str) -> None:
+        fm = self.status.fontMetrics()
+        self.status.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(self.status.width(), D.px(200))))
+
+    def _clear(self) -> None:
+        while self.list.count() > 1:
+            item = self.list.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def rescan(self) -> None:
+        self.rescan_btn.setEnabled(False)
+        self._set_status("looking for networks…")
+
+        def work() -> None:
+            try:
+                nets, why = wifi.scan()
+            except Exception as exc:  # noqa: BLE001
+                nets, why = [], str(exc)
+            self.found.emit(nets, why)
+        threading.Thread(target=work, name="wifi-scan", daemon=True).start()
+
+    def _show(self, nets, why: str) -> None:
+        self.rescan_btn.setEnabled(True)
+        self.networks = list(nets or [])
+        self._clear()
+        current = (self.win.wifi_status or {}).get("ssid", "")
+        for n in self.networks:
+            value = f"{n['signal']} %" + ("  ·  password" if n["secured"] else "  ·  open")
+            row = SettingRow(n["name"], lambda _=False, net=n: self._pick(net), value=value)
+            if n["name"] == current:
+                row.setProperty("on", "true")
+                refresh_style(row)
+            self.list.insertWidget(self.list.count() - 1, row)
+        self.forget_btn.setVisible(bool(current))
+        if why:
+            self._set_status(why)
+        elif not self.networks:
+            self._set_status("no network found · Rescan")
+        else:
+            self._set_status((f"joined: {current} · " if current else "") + f"{len(self.networks)} in range · tap one to join")
+
+    def _pick(self, net: dict) -> None:
+        password = ""
+        if net.get("secured"):
+            import tracks_ui
+            d = tracks_ui.TextDialog(self.win, f"Password for {net['name']}", "", limit=63)
+            if d.exec() != QDialog.DialogCode.Accepted:
+                return
+            password = d.text
+        self.accept()
+        self.win.join_wifi(net["name"], password)
+
+    def _forget(self) -> None:
+        ok, msg = wifi.forget((self.win.wifi_status or {}).get("ssid", ""))
+        self.win.toast(msg, 4000)
+        self.win.read_wifi()
+        QTimer.singleShot(400, self.rescan)
+
+
 class SettingsPage(QWidget):
     """Two columns of settings rows (sound and instrument on the left, the system on the right). Each row shows
     its value; a tap opens the choice or flips the switch. Diagnostics live on the System check page."""
@@ -1798,6 +2052,7 @@ class SettingsPage(QWidget):
         self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong, what is left to do"))
         self.r_share = add(right, SettingRow("Share reports with the developer", self._share_menu))
         self.r_library = add(right, SettingRow("Library", self._library, value=""))
+        self.r_wifi = add(right, SettingRow("Wi-Fi", win.wifi_setup))
         self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
         self.r_kits = add(right, SettingRow("Download kits and plugins", lambda: win.download_kits()))
         self.r_touch = add(right, SettingRow("Touch screen", self._touch))
@@ -1845,6 +2100,7 @@ class SettingsPage(QWidget):
         self.r_plugin_state.setVisible(is_carla)
         host, ip = library.net_info()
         self.r_library.set_value(library.share_path(host))
+        self.r_wifi.set_value(wifi.describe(self.win.wifi_status))
         self.r_touch.set_value("calibrated" if tuple(s.get("touch_matrix") or calibration.IDENTITY) != tuple(calibration.IDENTITY) else "default")
         self.r_about.set_value(f"{self._version} · {ip or host + '.local'}")
         self.refresh_stats()
@@ -2029,11 +2285,13 @@ class BeatLamps(QWidget):
 
 
 class TunerView(QWidget):
-    """Big note name, a cents needle, the nearest guitar string. Lives in the side panel of the guitar page."""
+    """Big note name, a cents needle, the nearest guitar string. Lives in the side panel of the guitar page, and
+    (page=True, everything larger, no Done button) as the Tuner tab's whole page."""
 
-    def __init__(self, win: "MainWindow", parent: QWidget | None = None):
+    def __init__(self, win: "MainWindow", parent: QWidget | None = None, page: bool = False):
         super().__init__(parent)
         self.win = win
+        self.page = page
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.reading = tunermod.Reading()
         self.shown_cents = 0.0
@@ -2045,6 +2303,7 @@ class TunerView(QWidget):
         self.done_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.done_btn.setFixedHeight(D.px(36))
         self.done_btn.clicked.connect(win.toggle_tuner)
+        self.done_btn.setVisible(not page)
         lay.addWidget(self.done_btn)
         self._timer = QTimer(self)
         self._timer.setInterval(50)
@@ -2072,35 +2331,41 @@ class TunerView(QWidget):
         r = self.reading
         t = self.win.tuner
         fresh = r.valid and (time.monotonic() - r.when) < 1.0 or (config.DEMO and r.valid)
+        s = 1.7 if self.page else 1.0                    # the whole page gets bigger type and a longer needle
         f = QFont(self.font())
-        f.setPixelSize(D.px(15))
+        f.setPixelSize(D.px(int(15 * s)))
         f.setBold(True)
         p.setFont(f)
         p.setPen(QPen(QColor(TEXT)))
-        p.drawText(QRectF(12, 6, w - 24, 26), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Tuner")
+        p.drawText(QRectF(12, 6, w - 24, 26 * s), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Tuner")
         p.setPen(QPen(QColor(DIM)))
-        f.setPixelSize(D.px(12))
+        f.setPixelSize(D.px(int(12 * s)))
         f.setBold(False)
         p.setFont(f)
         status = {"off": "off", "starting": "starting…", "listening": "listening (play a string)", "on": "listening", "demo": "demo"}.get(t.status, t.status)
         if t.error and t.status == "error":
             status = t.error
-        p.drawText(QRectF(12, 30, w - 24, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, status)
+        if self.page:                                    # the whole page: the status sits right of the title, the note below
+            if t.status in ("listening", "on", "demo"):
+                status += "  ·  plug the guitar into the USB interface"
+            p.drawText(QRectF(12, 6, w - 24, 26 * s), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, status)
+        else:
+            p.drawText(QRectF(12, 30, w - 24, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, status)
         # the note
         in_tune = fresh and abs(r.cents) <= 5
-        f.setPixelSize(D.px(64))
+        f.setPixelSize(D.px(int(64 * s)))
         f.setBold(True)
         p.setFont(f)
         p.setPen(QPen(QColor(ACCENT if in_tune else (TEXT if fresh else "#444444"))))
         p.drawText(QRectF(0, h * 0.16, w, h * 0.26), Qt.AlignmentFlag.AlignCenter, r.label() if fresh else "--")
-        f.setPixelSize(D.px(13))
+        f.setPixelSize(D.px(int(13 * s)))
         f.setBold(False)
         p.setFont(f)
         p.setPen(QPen(QColor(DIM)))
         sub = f"{r.freq:.1f} Hz  ·  string {tunermod.nearest_string(r.freq)}" if fresh else "play one string"
-        p.drawText(QRectF(0, h * 0.42, w, 20), Qt.AlignmentFlag.AlignCenter, sub)
+        p.drawText(QRectF(0, h * 0.42, w, 20 * s), Qt.AlignmentFlag.AlignCenter, sub)
         # the needle: -50 .. +50 cents
-        bar = QRectF(16, h * 0.52, w - 32, D.px(26))
+        bar = QRectF(16 * s, h * 0.52, w - 32 * s, D.px(int(26 * s)))
         p.setPen(QPen(QColor(BORDER), 1.5))
         p.setBrush(QColor("#161616"))
         p.drawRoundedRect(bar, 6, 6)
@@ -2121,18 +2386,18 @@ class TunerView(QWidget):
             col = QColor(ACCENT if abs(c) <= 5 else (WARN if abs(c) <= 15 else DANGER))
             p.setBrush(col)
             p.drawRoundedRect(QRectF(x - 4, bar.top() - 4, 8, bar.height() + 8), 4, 4)
-            f.setPixelSize(D.px(14))
+            f.setPixelSize(D.px(int(14 * s)))
             f.setBold(True)
             p.setFont(f)
             p.setPen(QPen(col))
             word = "in tune" if abs(c) <= 5 else (f"{abs(c):.0f} cents {'sharp' if c > 0 else 'flat'}")
-            p.drawText(QRectF(0, bar.bottom() + 8, w, 22), Qt.AlignmentFlag.AlignCenter, word)
-        f.setPixelSize(D.px(11))
+            p.drawText(QRectF(0, bar.bottom() + 8, w, 22 * s), Qt.AlignmentFlag.AlignCenter, word)
+        f.setPixelSize(D.px(int(11 * s)))
         f.setBold(False)
         p.setFont(f)
         p.setPen(QPen(QColor(DIM)))
-        p.drawText(QRectF(bar.left(), bar.bottom() + 30, bar.width(), 16), Qt.AlignmentFlag.AlignLeft, "flat")
-        p.drawText(QRectF(bar.left(), bar.bottom() + 30, bar.width(), 16), Qt.AlignmentFlag.AlignRight, "sharp")
+        p.drawText(QRectF(bar.left(), bar.bottom() + 30 * s, bar.width(), 16 * s), Qt.AlignmentFlag.AlignLeft, "flat")
+        p.drawText(QRectF(bar.left(), bar.bottom() + 30 * s, bar.width(), 16 * s), Qt.AlignmentFlag.AlignRight, "sharp")
         p.end()
 
 
@@ -2152,6 +2417,7 @@ class MainWindow(QMainWindow):
     volume_read = Signal(float, bool)  # wpctl answered (from the volume-read thread)
     program_change = Signal(int)         # MIDI program change from the pads / keyboard (MIDI thread -> UI)
     report_shared = Signal(bool, str)    # a crash report went out (or not): from the sharing thread
+    wifi_read = Signal(dict)             # wifi.quick_status() answered (from its thread)
 
     def __init__(self, settings: dict, windowed: bool = False, splash: bool = True):
         super().__init__()
@@ -2163,6 +2429,9 @@ class MainWindow(QMainWindow):
         self.status = EngineStatus()
         self._slider_busy = False
         self._status_text = ""
+        self.wifi_status: dict = wifi.quick_status() if config.DEMO else {}
+        self._wifi_reading = False
+        self._tuner_page_started = False
         self._preset_sent_for: tuple | None = None
         self._jingle = None
         self._wizard = None
@@ -2266,9 +2535,11 @@ class MainWindow(QMainWindow):
         self.record_page = tracks_ui.TakePage(self, "song")
         self.demos_page = tracks_ui.DemosPage(self)
         self.health_page = tracks_ui.HealthPage(self)
-        self.page_index = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3, "loop": 4, "record": 5, "demos": 6, "health": 7}
+        self.tuner_page = TunerView(self, page=True)
+        self.page_index = {"kits": 0, "fx": 1, "monitor": 2, "settings": 3, "loop": 4, "record": 5, "demos": 6, "health": 7,
+                           "tuner": 8}
         for page in (self.kits_page, self.fx_page, self.monitor_page, self.settings_page, self.loop_page,
-                     self.record_page, self.demos_page, self.health_page):
+                     self.record_page, self.demos_page, self.health_page, self.tuner_page):
             self.pages.addWidget(page)
         self.toast_lbl = QLabel("", self)
         self.toast_lbl.setObjectName("toast")
@@ -2289,6 +2560,13 @@ class MainWindow(QMainWindow):
         self.stats_timer.setInterval(1000)
         self.stats_timer.timeout.connect(self.update_stats)
         self.stats_timer.start()
+        self.wifi_read.connect(self._apply_wifi)
+        self.wifi_timer = QTimer(self)                  # the signal icon: every 10 s, off the UI thread
+        self.wifi_timer.setInterval(10000)
+        self.wifi_timer.timeout.connect(self.read_wifi)
+        self.wifi_timer.start()
+        QTimer.singleShot(1500, self.read_wifi)
+        self.midi_icon.set_inputs(self.router.input_names)
         self.health_timer = QTimer(self)
         self.health_timer.setInterval(2000)
         self.health_timer.timeout.connect(self.engine.health_tick)
@@ -2327,18 +2605,23 @@ class MainWindow(QMainWindow):
         logo.setObjectName("title")
         logo.setMinimumWidth(logo.fontMetrics().horizontalAdvance("SoundJam") + D.px(4))
         h.addWidget(logo)
-        h.addSpacing(D.px(6))
+        h.addSpacing(D.px(4))
         self.mode_btns: dict[str, ToggleButton] = {}
-        for key, label in MODE_LABELS.items():
+        for key, label in MODE_LABELS.items():              # four tabs, a socket and two readouts share 800 px: tight padding
             b = ToggleButton(label, False, kind="mode")
-            b.setFixedWidth(max(D.px(58 if key == "live" else 70), b.fontMetrics().horizontalAdvance(label) + D.px(26)))
-            if key == "live":
-                b.setStyleSheet(f"font-size: {D.px(24)}px; padding-bottom: {D.px(3)}px;")   # the star reads small at 16 px
+            b.setFixedWidth(max(D.px(60), b.fontMetrics().horizontalAdvance(label) + D.px(16)))
             b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
             self.mode_btns[key] = b
             h.addWidget(b)
-        h.addSpacing(D.px(6))
-        self.status_lbl = QLabel("")
+        self.tuner_btn = ToggleButton("Tuner", False, kind="mode")     # the fourth tab: the tuner page (★ had it before)
+        self.tuner_btn.setFixedWidth(max(D.px(60), self.tuner_btn.fontMetrics().horizontalAdvance("Tuner") + D.px(16)))
+        self.tuner_btn.clicked.connect(lambda: self.show_page("kits" if self.tuner_btn.is_on() else "tuner"))
+        h.addWidget(self.tuner_btn)
+        h.addSpacing(D.px(2))
+        self.midi_icon = MidiIcon(on_tap=self._midi_tap)              # blinks until a MIDI device is connected
+        h.addWidget(self.midi_icon)
+        h.addSpacing(D.px(2))
+        self.status_lbl = StatusLabel()
         self.status_lbl.setObjectName("status")
         self.status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         h.addWidget(self.status_lbl, 1)
@@ -2353,7 +2636,7 @@ class MainWindow(QMainWindow):
             lbl.setFixedWidth(fm.horizontalAdvance(longest) + D.px(12))
             lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             return lbl
-        self.ram_lbl = stat("RAM 16,000MB 100%")
+        self.ram_lbl = stat("RAM 3,999MB 100%")          # the NUC has 4 GB; a 16 GB PC shows the same number of characters
         self.ram_lbl.setText("RAM —")
         self.cpu_lbl = stat("CPU 100%")
         self.cpu_lbl.setText("CPU —")
@@ -2365,6 +2648,8 @@ class MainWindow(QMainWindow):
         for lbl in (self.ram_lbl, self.cpu_lbl, self.temp_lbl):   # the readout the user watches while playing
             h.addWidget(lbl)
         self.lat_lbl.hide()                            # latency lives in Settings (its row) and the System check
+        self.wifi_icon = WifiIcon(on_tap=self.wifi_setup)   # far right: the Wi-Fi signal (or the wired plug)
+        h.addWidget(self.wifi_icon)
         return bar
 
     def _build_bottombar(self) -> QFrame:
@@ -2562,10 +2847,35 @@ class MainWindow(QMainWindow):
     # ---- navigation --------------------------------------------------------
     def show_page(self, name: str) -> None:
         name = {"looper": "loop"}.get(name, name)
+        leaving_tuner = self.pages.currentIndex() == self.page_index["tuner"] and name != "tuner"
         self.pages.setCurrentIndex(self.page_index[name])
         lit = {"monitor": "settings", "health": "settings", "demos": "settings"}.get(name, name)
         for key, b in self.tab_btns.items():
             b.set_on(key == lit)
+        self.tuner_btn.set_on(name == "tuner")
+        if name == "tuner":
+            self._start_tuner_page()
+        elif leaving_tuner:
+            self._stop_tuner_page()
+
+    def _start_tuner_page(self) -> None:
+        """The Tuner tab: the tracker runs while the page is on screen (fed from the guitar interface)."""
+        if self.tuner.running:
+            return
+        if not self.tuner.available:
+            self.toast("Tuner needs jalv and x42-plugins (setup.sh installs them)", 4000)
+            return
+        if self.tuner.start():
+            self._tuner_page_started = True
+        else:
+            self.toast(self.tuner.error or "tuner could not start", 4000)
+
+    def _stop_tuner_page(self) -> None:
+        """Leaving the Tuner tab stops what it started (a tuner switched on in the guitar pane keeps running)."""
+        if self._tuner_page_started:
+            self._tuner_page_started = False
+            self.tuner.stop()
+            self.chain_visualizer.tuner_btn.setText("Tuner")
 
     def current_page(self) -> str:
         idx = self.pages.currentIndex()
@@ -2599,8 +2909,6 @@ class MainWindow(QMainWindow):
 
     def recall_last_sound(self, mode: str) -> None:
         """Back on a library tab, the sound you last played there comes back by itself."""
-        if mode == "live":
-            return
         last = (self.settings.get("last_kit_by_type") or {}).get(mode)
         if not last:
             return
@@ -2624,10 +2932,7 @@ class MainWindow(QMainWindow):
             self.toast(f"★ {kit['name']} is favourite {len(favs)}  (Titan kit button {len(favs)})")
         self.settings["favourites"] = favs
         config.save_settings(self.settings)
-        if self.mode == "live":
-            self.apply_mode(save=False)
-        else:
-            self.browser.refresh_stars()
+        self.browser.refresh_stars()
 
     def _midi_program(self, program: int, _channel: int) -> bool:
         """MIDI thread: program change n (the Titan's kit buttons) picks favourite n when that slot exists.
@@ -2658,15 +2963,9 @@ class MainWindow(QMainWindow):
     def apply_mode(self, save: bool = True) -> None:
         for key, b in self.mode_btns.items():
             b.set_on(key == self.mode)
-        if self.mode == "live":
-            self.browser.empty_text = ("No favourites yet.\nTap the ☆ corner of a preset in Drums, Keys or Guitar,\n"
-                                       "or ☆ under the list. The Titan's kit buttons pick them in this order.")
-            self.browser.set_kits(self.favourite_kits())
-            kind = (self.engine.current_kit or {}).get("type", "drums")
-        else:
-            self.browser.empty_text = "No presets in this library.\nDrop a library into the SoundJam Library folder,\nor edit kits.json and tap Reload."
-            self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode and not k.get("hidden")])
-            kind = self.mode
+        self.browser.empty_text = "No presets in this library.\nDrop a library into the SoundJam Library folder,\nor edit kits.json and tap Reload."
+        self.browser.set_kits([k for k in self.kits if k.get("type", "drums") == self.mode and not k.get("hidden")])
+        kind = self.mode
         if self.tuner.running and kind != "guitar":
             self.tuner.stop()
             self.chain_visualizer.tuner_btn.setText("Tuner")
@@ -2679,9 +2978,7 @@ class MainWindow(QMainWindow):
 
     def on_reorder(self, ordered_ids) -> None:
         self.settings["view_mode"] = self.browser.view
-        if ordered_ids and self.mode == "live":
-            self.settings["favourites"] = list(ordered_ids)
-        elif ordered_ids:
+        if ordered_ids:
             rank = {kid: i for i, kid in enumerate(ordered_ids)}
             same = [k for k in self.kits if k.get("type", "drums") == self.mode]
             others = [k for k in self.kits if k.get("type", "drums") != self.mode]
@@ -2717,13 +3014,9 @@ class MainWindow(QMainWindow):
             config.save_settings(self.settings)
         self.visualizer.set_visual_map(kit.get("visual_map"))
         self.browser.show_banner("")
-        if kit.get("type", "drums") != self.mode and self.mode != "live":
+        if kit.get("type", "drums") != self.mode:
             self.mode = kit.get("type", "drums")
             self.apply_mode()
-        elif self.mode == "live":
-            kind = kit.get("type", "drums")
-            self.vis_stack.setCurrentIndex({"drums": 0, "keys": 1, "guitar": 2}.get(kind, 0))
-            self.router.set_demo_mode(kind)
         # a plugin window only for a tap of yours: the automatic loads (start-up, a tab's last sound, MIDI program
         # changes) never open one, so a crash in a plugin window cannot repeat itself at every start
         want_ui = (user_tap and self.wants_plugin_window(kit)) if show_ui is None else (show_ui and kit.get("engine") == "carla")
@@ -2845,6 +3138,51 @@ class MainWindow(QMainWindow):
     def on_midi_status(self, text: str) -> None:
         self.update_top()
 
+    def _midi_tap(self) -> None:
+        names = [n.split(":")[0] for n in self.router.input_names]
+        if names:
+            self.toast("MIDI connected: " + ", ".join(dict.fromkeys(names)), 5000)
+        else:
+            self.toast("Looking for a MIDI device… plug the Titan or the keyboard into USB (Settings → MIDI input picks one)", 6000)
+
+    # ---- Wi-Fi -----------------------------------------------------------
+    def read_wifi(self) -> None:
+        """The signal icon and the Settings row, read off the UI thread (iw can take a moment)."""
+        if self._wifi_reading:
+            return
+        self._wifi_reading = True
+
+        def work() -> None:
+            try:
+                st = wifi.quick_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("wifi status failed: %s", exc)
+                st = {"kind": "none"}
+            self.wifi_read.emit(st)
+        threading.Thread(target=work, name="wifi-status", daemon=True).start()
+
+    def _apply_wifi(self, st: dict) -> None:
+        self._wifi_reading = False
+        self.wifi_status = st
+        self.wifi_icon.set_state(st)
+        if self.pages.currentIndex() == self.page_index["settings"]:
+            self.settings_page.r_wifi.set_value(wifi.describe(st))
+
+    def wifi_setup(self) -> None:
+        """Settings → Wi-Fi: the networks in range, a password typed on the screen, the join with its outcome."""
+        if self.pages.currentIndex() != self.page_index["settings"]:
+            self.show_page("settings")
+        WifiDialog(self).exec()
+        self.read_wifi()
+
+    def join_wifi(self, ssid: str, password: str, show: bool = True) -> None:
+        """Join as a background job (its dialog shows the progress and the outcome; Close keeps it going)."""
+        msgs = dict(wifi.JOIN_MESSAGES)
+        msgs[0] = f"Connected to {ssid}."
+        job = self.start_job("wifi", f"Joining {ssid}", wifi.join_argv(ssid, password), msgs, on_done=lambda _code: self.read_wifi())
+        if job is not None and show:
+            self.show_job()
+
     def update_top(self) -> None:
         st = self.status
         engine = ENGINE_LABELS.get(st.engine, st.engine)
@@ -2857,11 +3195,9 @@ class MainWindow(QMainWindow):
             txt = f"{st.kit_name} · {engine} · failed"
         else:
             txt = f"{st.kit_name} · {engine} · {st.detail}"
-        if not txt and not self.router.input_name:
-            txt = "no MIDI input yet"                  # the one MIDI fact worth the bar: nothing is connected
+        self.midi_icon.set_inputs(self.router.input_names)   # the socket blinks until a device is connected
         self._status_text = txt
-        fm = self.status_lbl.fontMetrics()
-        self.status_lbl.setText(fm.elidedText(txt, Qt.TextElideMode.ElideRight, max(40, self.status_lbl.width() - 6)))
+        self.status_lbl.set_full(txt)                        # elided to the room left, blank when that is only a stub
         frames = self.settings.get("latency_frames", 128)
         ms = frames / self.settings.get("sample_rate", 48000) * 1000
         self.lat_lbl.setText(f"{frames}·{ms:.1f}ms")
@@ -3573,7 +3909,8 @@ def main() -> int:
                 (400, lambda: (shot("monitor")(), win.show_page("loop"), win.looper.set_time_signature(3, 4))),
                 (600, lambda: (shot("loop")(), song_with_tracks())),
                 (500, lambda: (shot("record")(), dialog_shots(), win.show_page("demos"))),
-                (400, lambda: (shot("demos")(), win.show_page("health"))),
+                (400, lambda: (shot("demos")(), win.show_page("tuner"))),
+                (900, lambda: (shot("tuner")(), win.show_page("health"))),
                 (2500, lambda: (shot("health")(), win.show_page("settings"))),
                 (400, lambda: (shot("settings")(), print("minimum size:", win.minimumSizeHint().width(),
                                                          win.minimumSizeHint().height()), app.quit())),

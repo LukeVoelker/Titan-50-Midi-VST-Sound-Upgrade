@@ -635,7 +635,7 @@ def check_network(ctx: dict) -> list[Check]:
         out.append(Check("ok", "Network", f"{host}.local · {ip}", f"share: \\\\{host}\\SoundJam (user soundjam)"))
     else:
         out.append(Check("warn", "Network", "no network", "updates, the network share and kit downloads need one",
-                         "soundjam wifi \"SSID\" \"password\"  (SSH or keyboard)"))
+                         "Settings -> Wi-Fi picks a network on the panel (or: soundjam wifi \"SSID\" \"password\")"))
     txt = ctx.get("updates_text")
     if txt:
         low = str(txt).lower()

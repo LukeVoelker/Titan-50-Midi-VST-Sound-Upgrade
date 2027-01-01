@@ -340,7 +340,8 @@ install -m 755 "$SRC_DIR/kiosk/soundjam-touchcal" /usr/local/bin/soundjam-touchc
 install -m 755 "$SRC_DIR/kiosk/soundjam-update" /usr/local/bin/soundjam-update
 install -m 755 "$SRC_DIR/kiosk/soundjam-usb" /usr/local/bin/soundjam-usb
 install -m 755 "$SRC_DIR/kiosk/soundjam-touchreset" /usr/local/bin/soundjam-touchreset
-printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt\n' \
+install -m 755 "$SRC_DIR/kiosk/soundjam-wifi" /usr/local/bin/soundjam-wifi
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt\n' \
     "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam
 chmod 440 /etc/sudoers.d/soundjam
 rm -f /etc/sudoers.d/soundjam-touchcal
