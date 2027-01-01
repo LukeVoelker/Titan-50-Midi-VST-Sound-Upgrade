@@ -100,8 +100,25 @@ class Tempo(unittest.TestCase):
 
     def test_settings_roundtrip(self):
         s = lp.LoopSettings.from_dict({"bpm": "95", "measures": 4, "beats_per_bar": 3, "beat_unit": 4, "control_note": 49, "bogus": 1})
-        self.assertEqual((s.bpm, s.measures, s.beats_per_bar, s.control_note), (95.0, 4, 3, 49))
-        self.assertEqual(lp.LoopSettings.from_dict({"measures": 3}).measures, 2)
+        self.assertEqual((s.bpm, s.measures, s.beats_per_bar, s.control_note), (95.0, 3, 3, 49))   # 4 bars -> nearest 3/4 phrase
+        self.assertEqual(lp.LoopSettings.from_dict({"measures": 3}).measures, 2)                     # 4/4: tie 2|4 -> smaller
+        self.assertEqual(lp.LoopSettings.from_dict({"measures": 500}).measures, 64)
+
+    def test_measure_choices_follow_the_time_signature(self):
+        self.assertEqual(lp.measure_choices(4, 4), (1, 2, 4, 8, 16, 32, 64))
+        self.assertEqual(lp.measure_choices(2, 4), (1, 2, 4, 8, 16, 32, 64))
+        self.assertEqual(lp.measure_choices(6, 8), (1, 2, 4, 8, 16, 32, 64))   # felt in two
+        self.assertEqual(lp.measure_choices(3, 4), (1, 3, 6, 12, 24, 48))
+        self.assertEqual(lp.measure_choices(5, 4), (1, 5, 10, 20, 40))
+        self.assertEqual(lp.measure_choices(7, 8), (1, 7, 14, 28, 56))
+        self.assertEqual(lp.MEASURE_CHOICES, lp.measure_choices(4, 4))
+        L, *_ = make(Clock())
+        self.assertTrue(L.set_measures(64))
+        self.assertTrue(L.set_time_signature(3, 4))
+        self.assertEqual(L.cfg.measures, 48)                 # snapped to the nearest 3/4 phrase
+        self.assertFalse(L.set_measures(4))                  # not a 3/4 phrase
+        self.assertTrue(L.set_measures(12))
+        self.assertEqual(L.total_beats, 36)
 
 
 class Recording(unittest.TestCase):

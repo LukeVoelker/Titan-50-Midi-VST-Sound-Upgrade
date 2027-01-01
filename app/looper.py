@@ -29,7 +29,37 @@ import config
 log = logging.getLogger("soundjam.looper")
 
 TIME_SIGNATURES = ((2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8))
-MEASURE_CHOICES = (1, 2, 4, 8)
+MAX_MEASURES = 64
+
+
+def pulses_per_bar(beats: int, unit: int) -> int:
+    """Felt beats in a bar: 6/8 is two groups of three (9/8 three, 12/8 four), everything else counts its beats."""
+    if unit == 8 and beats >= 6 and beats % 3 == 0:
+        return beats // 3
+    return beats
+
+
+def measure_choices(beats: int, unit: int) -> tuple[int, ...]:
+    """Bar counts offered for a time signature: 1 bar, then whole phrases that keep doubling, up to 64.
+    4/4 -> 1 2 4 8 16 32 64,  3/4 -> 1 3 6 12 24 48,  5/4 -> 1 5 10 20 40,  7/8 -> 1 7 14 28 56,
+    2/4 and 6/8 (felt in two) -> 1 2 4 8 16 32 64."""
+    p = pulses_per_bar(beats, unit)
+    out = {1}
+    if p % 2 == 0:
+        out.add(p // 2)
+    n = p
+    while n <= MAX_MEASURES:
+        out.add(n)
+        n *= 2
+    return tuple(sorted(out))
+
+
+def nearest_measures(n: int, beats: int, unit: int) -> int:
+    """The offered bar count closest to n (the smaller one on a tie)."""
+    return min(measure_choices(beats, unit), key=lambda c: (abs(c - n), c))
+
+
+MEASURE_CHOICES = measure_choices(4, 4)      # the 4/4 list; use measure_choices() for other signatures
 BPM_MIN, BPM_MAX = 40.0, 240.0
 NOTE_OFF, NOTE_ON = 0x80, 0x90
 
@@ -73,8 +103,7 @@ class LoopSettings:
         base.bpm = max(BPM_MIN, min(BPM_MAX, float(base.bpm)))
         if (base.beats_per_bar, base.beat_unit) not in TIME_SIGNATURES:
             base.beats_per_bar, base.beat_unit = 4, 4
-        if base.measures not in MEASURE_CHOICES:
-            base.measures = 2
+        base.measures = nearest_measures(int(base.measures), base.beats_per_bar, base.beat_unit)
         return base
 
 
@@ -199,11 +228,16 @@ class Looper:
         if (beats, unit) not in TIME_SIGNATURES or self.has_loop:
             return False
         self.cfg.beats_per_bar, self.cfg.beat_unit = beats, unit
+        self.cfg.measures = nearest_measures(self.cfg.measures, beats, unit)
         self._save()
         return True
 
+    @property
+    def measure_choices(self) -> tuple[int, ...]:
+        return measure_choices(self.cfg.beats_per_bar, self.cfg.beat_unit)
+
     def set_measures(self, n: int) -> bool:
-        if n not in MEASURE_CHOICES or self.has_loop:
+        if n not in self.measure_choices or self.has_loop:
             return False
         self.cfg.measures = n
         self._save()
@@ -490,4 +524,5 @@ class Looper:
             self.click.stop()
 
 
-__all__ = ["Looper", "LoopSettings", "LoopState", "TimingScore", "TIME_SIGNATURES", "MEASURE_CHOICES"]
+__all__ = ["Looper", "LoopSettings", "LoopState", "TimingScore", "TIME_SIGNATURES", "MEASURE_CHOICES", "MAX_MEASURES",
+           "measure_choices", "nearest_measures", "pulses_per_bar"]

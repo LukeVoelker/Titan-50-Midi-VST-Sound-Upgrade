@@ -1642,13 +1642,22 @@ class LooperPage(QWidget):
         h.setObjectName("heading")
         rl.addWidget(h)
         trow = QHBoxLayout()
-        trow.setSpacing(D.px(6))
-        trow.addWidget(flat("−", lambda: self._bpm(-1)))
+        trow.setSpacing(D.px(4))
+        minus = flat("−", lambda: self._bpm(-1))
+        minus.setFixedWidth(D.px(44))
+        trow.addWidget(minus)
         self.bpm_lbl = QLabel("120")
         self.bpm_lbl.setObjectName("title")
         self.bpm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        trow.addWidget(self.bpm_lbl, 1)
-        trow.addWidget(flat("+", lambda: self._bpm(+1)))
+        self.bpm_lbl.setFixedWidth(D.px(64))
+        trow.addWidget(self.bpm_lbl)
+        plus = flat("+", lambda: self._bpm(+1))
+        plus.setFixedWidth(D.px(44))
+        trow.addWidget(plus)
+        bpm_unit = QLabel("BPM")
+        bpm_unit.setObjectName("stat")
+        trow.addWidget(bpm_unit)
+        trow.addStretch(1)
         self.tap_btn = flat("TAP", self._tap, "accent")
         self.tap_btn.setFixedWidth(D.px(70))
         trow.addWidget(self.tap_btn)
@@ -1666,19 +1675,14 @@ class LooperPage(QWidget):
             self.ts_btns[(beats, unit)] = b
             tsrow.addWidget(b)
         rl.addLayout(tsrow)
-        h = QLabel("Bars")
-        h.setObjectName("heading")
-        rl.addWidget(h)
-        mrow = QHBoxLayout()
-        mrow.setSpacing(D.px(4))
+        self.bars_head = QLabel("Bars")
+        self.bars_head.setObjectName("heading")
+        rl.addWidget(self.bars_head)
+        self.mrow = QHBoxLayout()
+        self.mrow.setSpacing(D.px(4))
         self.m_btns: dict[int, ToggleButton] = {}
-        for n in loopermod.MEASURE_CHOICES:
-            b = ToggleButton(str(n), False, kind="flat")
-            b.setFixedHeight(D.px(36))
-            b.clicked.connect(lambda _=False, nn=n: self._measures(nn))
-            self.m_btns[n] = b
-            mrow.addWidget(b)
-        rl.addLayout(mrow)
+        self._build_measure_buttons()
+        rl.addLayout(self.mrow)
         h = QLabel("Options")
         h.setObjectName("heading")
         rl.addWidget(h)
@@ -1705,8 +1709,7 @@ class LooperPage(QWidget):
         rl.addLayout(prow)
         rl.addStretch(1)
         foot = QHBoxLayout()
-        foot.addWidget(mk_button("‹ Kits", None, lambda: win.show_page("kits"), width=100))
-        foot.addStretch(1)
+        foot.addStretch(1)                      # the bottom bar's "‹ Kits" button leaves this page
         self.click_lbl = QLabel("")
         self.click_lbl.setObjectName("stat")
         foot.addWidget(self.click_lbl)
@@ -1752,6 +1755,26 @@ class LooperPage(QWidget):
         if not self.lp.set_time_signature(beats, unit):
             self.win.toast("Clear the loop to change the time signature")
         self.refresh()
+
+    def _build_measure_buttons(self) -> None:
+        """One button per bar count the current time signature offers (1 .. 64, whole phrases only)."""
+        choices = self.lp.measure_choices
+        if tuple(self.m_btns) == choices:
+            return
+        while self.mrow.count():
+            item = self.mrow.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.m_btns = {}
+        for n in choices:
+            b = ToggleButton(str(n), n == self.lp.cfg.measures, kind="flat")
+            b.setFixedHeight(D.px(36))
+            b.clicked.connect(lambda _=False, nn=n: self._measures(nn))
+            self.m_btns[n] = b
+            self.mrow.addWidget(b)
+        cfg = self.lp.cfg
+        p = loopermod.pulses_per_bar(cfg.beats_per_bar, cfg.beat_unit)
+        self.bars_head.setText("Bars" if p in (2, 4) else f"Bars  (phrases of {p} in {cfg.beats_per_bar}/{cfg.beat_unit})")
 
     def _measures(self, n: int) -> None:
         if not self.lp.set_measures(n):
@@ -1799,6 +1822,7 @@ class LooperPage(QWidget):
         self.bpm_lbl.setText(f"{cfg.bpm:g}")
         for key, b in self.ts_btns.items():
             b.set_on(key == (cfg.beats_per_bar, cfg.beat_unit))
+        self._build_measure_buttons()
         for n, b in self.m_btns.items():
             b.set_on(n == cfg.measures)
         for key, b in self.opt_btns.items():
@@ -2683,11 +2707,12 @@ def main() -> int:
 
             QTimer.singleShot(300, lambda: (keys_then_plugin(), win.show_page("fx"),
                                             QTimer.singleShot(400, lambda: (win.grab().save(base + "-fx.png"), win.show_page("monitor"),
-                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-monitor.png"), win.show_page("settings"),
-                                                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-settings.png"),
-                                                                                                                                            print("minimum size:", win.minimumSizeHint().width(),
-                                                                                                                                                  win.minimumSizeHint().height()),
-                                                                                                                                            app.quit()))))))))
+                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-monitor.png"), win.show_page("looper"), win.looper_page._ts(3, 4),
+                                                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-looper.png"), win.show_page("settings"),
+                                                                                                                                            QTimer.singleShot(400, lambda: (win.grab().save(base + "-settings.png"),
+                                                                                                                                                                            print("minimum size:", win.minimumSizeHint().width(),
+                                                                                                                                                                                  win.minimumSizeHint().height()),
+                                                                                                                                                                            app.quit()))))))))))
         QTimer.singleShot(5000, shoot_all)
     return app.exec()
 
