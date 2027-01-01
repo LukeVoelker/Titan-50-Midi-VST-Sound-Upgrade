@@ -24,6 +24,14 @@ for _ in $(seq 1 40); do
     pw-dump >/dev/null 2>&1 && break
     sleep 0.5
 done
+# The intro music starts the moment audio is up, a few seconds before the UI: the app adopts this player
+# (SOUNDJAM_JINGLE_PID) instead of starting its own, and stops it when the first preset is ready.
+JINGLE="$XDG_CONFIG_HOME/soundjam/startup.flac"
+if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
+    pw-play "$JINGLE" >/dev/null 2>&1 &
+    export SOUNDJAM_JINGLE_PID=$!
+    log "startup sound playing (pid $SOUNDJAM_JINGLE_PID)"
+fi
 
 case "$BACKEND" in
     cage|wayland)

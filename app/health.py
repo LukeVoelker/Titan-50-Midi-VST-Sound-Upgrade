@@ -112,13 +112,17 @@ def check_software(ctx: dict) -> list[Check]:
         else:
             fix = "soundjam update (runs the installer again)"
             action = "update"
+            detail = f"needed for {why}"
             if tool == "sfizz_jack":
                 failed = Path("/var/cache/soundjam/sfizz-failed")
                 if failed.exists():
-                    fix = ("the sfizz build failed on this Ubuntu: log in /var/cache/soundjam/sfizz-build.log; "
-                           "retry with  sudo ./setup.sh --skip-apt --rebuild-sfizz")
+                    fix = ("the sfizz build failed on this Ubuntu (compiler too new for sfizz 1.2.3): the next "
+                           "soundjam update retries with work-arounds; by hand: sudo ./setup.sh --skip-apt --rebuild-sfizz")
                     sev = "fail"
-            out.append(Check(sev, "Software", f"{tool} not installed", f"needed for {why}", fix, action))
+                    errs = _first_errors(Path("/var/cache/soundjam/sfizz-build.log"))
+                    if errs:
+                        detail += "\n" + "\n".join(errs)
+            out.append(Check(sev, "Software", f"{tool} not installed", detail, fix, action))
     if not (shutil.which("7z") or shutil.which("7zz")):
         out.append(Check("warn", "Software", "7z / 7zz not installed", "zipped kits dropped into the Library stay packed",
                          "sudo apt install 7zip", "update"))
@@ -331,6 +335,56 @@ def check_library(ctx: dict) -> list[Check]:
     return out
 
 
+def _first_errors(log_path: Path, n: int = 3) -> list[str]:
+    """The first compiler error lines of a build log, trimmed for the screen (a photo of the page shows the cause)."""
+    try:
+        lines = log_path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        if "error" in line.lower() and "warning" not in line.lower():
+            line = line.strip()
+            if "/sfizz-src/" in line:
+                line = line.split("/sfizz-src/", 1)[1]
+            out.append(line[:150])
+            if len(out) >= n:
+                break
+    return out
+
+
+def check_startup(ctx: dict) -> list[Check]:
+    """Boot splash, intro music and the console login: the appliance feel."""
+    out = []
+    if sys.platform.startswith("linux"):
+        theme = _run(["plymouth-set-default-theme"]) if shutil.which("plymouth-set-default-theme") else None
+        if theme is None:
+            out.append(Check("info", "Startup", "no Plymouth boot splash (plymouth not installed)", "",
+                             "soundjam update installs it unless setup.sh ran with --no-splash"))
+        elif theme.strip() == "soundjam":
+            out.append(Check("ok", "Startup", "boot splash: SoundJam logo"))
+        else:
+            out.append(Check("todo", "Startup", f"boot splash theme is '{theme.strip() or 'none'}'", "",
+                             "soundjam update (setup.sh sets the soundjam theme and rebuilds the initramfs)", "update"))
+        flac = config.CONFIG_DIR / "startup.flac"
+        m4a = [p for p in (config.APP_DIR / "assets" / "startup.m4a", config.CONFIG_DIR / "startup.m4a") if p.exists()]
+        if flac.exists():
+            out.append(Check("ok", "Startup", "intro music ready (startup.flac)", "starts when PipeWire is up, stops when the first preset is ready"))
+        elif m4a:
+            out.append(Check("todo", "Startup", "intro music not converted yet", "setup converts startup.m4a with ffmpeg",
+                             "soundjam update (installs ffmpeg and converts it)", "update"))
+        try:
+            conf = Path("/etc/soundjam/kiosk.conf").read_text()
+        except OSError:
+            conf = ""
+        if "--keep-passwords" in conf:
+            out.append(Check("info", "Startup", "console login asks for a name and password (installed with --keep-passwords)", "",
+                             "once:  cd ~/Soundjam && sudo ./setup.sh --skip-apt   (logs the console in by itself, sudo without a password)"))
+        else:
+            out.append(Check("ok", "Startup", "console logs in by itself (Ctrl+Alt+F2), sudo asks no password"))
+    return out
+
+
 def check_system(ctx: dict) -> list[Check]:
     out = []
     try:
@@ -441,7 +495,7 @@ def check_tracks(ctx: dict) -> list[Check]:
     return out
 
 
-PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system,
+PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
           check_network, check_tracks]
 
 

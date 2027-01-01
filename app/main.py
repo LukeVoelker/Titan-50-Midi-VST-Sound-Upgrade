@@ -2141,6 +2141,10 @@ class MainWindow(QMainWindow):
         song = config.find_startup_sound(self.settings)
         if not song or config.DEMO:
             return
+        adopted = self._adopt_jingle()
+        if adopted:
+            log.info("startup sound: already playing from the kiosk launcher (pid %d)", adopted)
+            return
 
         def run() -> None:
             target = None
@@ -2164,12 +2168,32 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, self.stop_startup_sound)
         QTimer.singleShot(800, self._maybe_first_calibration)
 
+    def _adopt_jingle(self) -> int:
+        """The kiosk launcher starts the intro music as soon as PipeWire answers (SOUNDJAM_JINGLE_PID); take it
+        over so it is not started twice and can be stopped when the first preset is ready. Returns the pid or 0."""
+        raw = os.environ.get("SOUNDJAM_JINGLE_PID", "")
+        if not raw.isdigit():
+            return 0
+        pid = int(raw)
+        try:
+            os.kill(pid, 0)
+        except (OSError, AttributeError):
+            return 0
+        self._jingle_pid = pid
+        return pid
+
     def stop_startup_sound(self) -> None:
         proc = self._jingle
         self._jingle = None
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
+            except OSError:
+                pass
+        pid, self._jingle_pid = getattr(self, "_jingle_pid", 0), 0
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM if hasattr(signal, "SIGTERM") else 15)
             except OSError:
                 pass
 

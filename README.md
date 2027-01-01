@@ -149,6 +149,11 @@ resolve, use the address shown bottom right on the Settings page.
 
 ## Updating SoundJam
 
+Settings → **Software update** and `soundjam update` in a console are the same program (`soundjam-update`: git pull,
+setup.sh, restart). The console shows every line and works when the screen is stuck; the button shows the same
+log in its dialog. Both end with the installer's summary; yellow lines there are warnings, not failures: the
+System check page lists anything that actually needs doing.
+
 Changes made on the PC are committed to git and pushed to GitHub. Then, on the device, either:
 
 * **Settings → Update now** on the touch screen (or `soundjam update` over SSH): pulls the newest version, re-runs
@@ -333,6 +338,16 @@ Tempo, signature and bar count lock once a piece has layers: **New** starts anot
 the System check says so. RAM stays small on the 4 GB NUC: layers are memory-mapped from disk, the effects are shared
 buses, the recorder streams to disk.
 
+## Startup: splash, intro music, console login
+
+The boot splash (Plymouth, the SoundJam logo with a loading bar) is installed by setup.sh unless it ran with
+`--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
+to FLAC by setup) starts the moment PipeWire answers, a few seconds before the UI appears, and stops when the first
+preset is ready (`"startup_sound_stop_when_ready": false` in settings.json lets it play out; `"startup_sound": "off"`
+silences it). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
+no password, unless the install was done with `--keep-passwords`; to switch that off later run once:
+`cd ~/Soundjam && sudo ./setup.sh --skip-apt`. The System check page reports all three.
+
 ## System check
 
 Settings → **System check**: everything the appliance needs, grouped into *Fix these*, *Still to do*, *Keep an eye on*
@@ -503,5 +518,6 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | SFZ presets say "not installed" | the sfizz build failed during setup (log in `/var/cache/soundjam/sfizz-build.log`); a failed build is not retried automatically: `sudo ./setup.sh --skip-apt --rebuild-sfizz` |
 | Salamander / DRSKit / Crocell / Mellotron still "not downloaded" after the USB import | they are not in the Library, they come from the internet: Settings → **Download free kits and plugins** (or `soundjam kits --drums --drumgizmo --crocell --mellotron`); Crocell is 5.5 GB, it runs in the background and shows the time left |
 | Loop / Record page says "Audio layers off" | numpy/scipy or `pw-cat` missing: `soundjam update` (or `sudo apt install python3-numpy python3-scipy pipewire-bin`); until then loops are MIDI-only |
+| `sfizz_jack not installed` in the System check, SFZ presets grey | sfizz 1.2.3 does not build with the newest compilers out of the box; setup.sh retries with work-arounds on the next update and the System check shows the first compiler errors (photograph them if it still fails) |
 | layers sound slightly late against the click | System check shows "alignment estimated": the loopback test failed at start; Settings → Restart audio, open the Loop page again |
 | USB import sits at "Drums: 8603 files" | it is copying (6 GB takes minutes on USB 2); since build 89f3946 a progress line appears every few seconds |

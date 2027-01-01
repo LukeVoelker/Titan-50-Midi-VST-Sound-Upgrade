@@ -94,10 +94,18 @@ pkg_available() {     # installable here? apt-cache show says yes to virtual nam
     out="$(apt-cache policy -- "$1" 2>/dev/null)" || return 1
     [[ "$out" =~ Candidate:[[:space:]]*[^[:space:]\(] ]]
 }
-filter_pkgs() {       # drop names this distro does not have, warn about them
-    local out=()
+filter_pkgs() {       # drop names this distro does not have; warn only when no twin of the name exists either
+    # The lists name both spellings of a library (libasound2 / libasound2t64, p7zip-full / 7zip) so one of them
+    # resolves on 22.04, 24.04 and 26.04; the missing twin is expected and not worth a yellow line.
+    local out=() p twin
     for p in "$@"; do
-        if pkg_available "$p"; then out+=("$p"); else warn "package not available here, skipping: $p"; fi
+        if pkg_available "$p"; then out+=("$p"); continue; fi
+        case "$p" in
+            *t64) twin="${p%t64}" ;;
+            p7zip-full) twin="7zip" ;;
+            *) twin="${p}t64" ;;
+        esac
+        pkg_available "$twin" || warn "package not available here, skipping: $p"
     done
     echo "${out[@]:-}"
 }
@@ -138,7 +146,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
            libx11-6 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
            libglib2.0-0 libglib2.0-0t64 libcairo2 libpango-1.0-0 libpangoft2-1.0-0 libfontconfig1 libpng16-16 libpng16-16t64 zlib1g"
     PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2 jalv
-             setbfree zynaddsubfx-lv2 amsynth helm synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
+             setbfree zynaddsubfx-lv2 amsynth synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
         KIOSK="cage qt6-wayland libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 xwayland"
     else
@@ -186,10 +194,12 @@ install_sfizz() {
     fi
     mkdir -p "$cache"
     # a build that failed with this very compiler will fail again: do not spend 10 minutes on it at every update
-    attempt="$SFIZZ_VERSION-gcc$(gcc -dumpfullversion 2>/dev/null || echo none)"
+    # "flags2": the compiler flags below changed (GCC 15 work-arounds); a stamp from older flags is retried once
+    attempt="$SFIZZ_VERSION-gcc$(gcc -dumpfullversion 2>/dev/null || echo none)-flags2"
     if [ "$REBUILD_SFIZZ" -eq 0 ] && [ "$(cat "$cache/sfizz-failed" 2>/dev/null)" = "$attempt" ]; then
         warn "sfizz $SFIZZ_VERSION failed to build with this compiler last time - skipped (SFZ presets stay 'not installed')."
-        warn "log: $cache/sfizz-build.log   retry: sudo ./setup.sh --skip-apt --rebuild-sfizz"
+        warn "log: $cache/sfizz-build.log   retry: sudo ./setup.sh --skip-apt --rebuild-sfizz   first errors:"
+        grep -m 3 -E 'error' "$cache/sfizz-build.log" 2>/dev/null | cut -c1-160 | sed 's/^/    /' >&2
         return 1
     fi
     log "building sfizz $SFIZZ_VERSION (SFZ sampler; not in the Debian/Ubuntu archives; 3-10 minutes)"
@@ -202,8 +212,11 @@ install_sfizz() {
     build="$src/build"; mkdir -p "$build"
     jobs="$(nproc)"; mem_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo)"
     [ "${mem_kb:-0}" -lt 6000000 ] && [ "$jobs" -gt 2 ] && jobs=2      # 4 GB box: two compilers at a time
-    # -include cstdint: sfizz 1.2.3 and its bundled abseil predate GCC 13+, which no longer pulls <cstdint> in for them
-    if (cd "$build" && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-include cstdint" -DSFIZZ_JACK=ON -DSFIZZ_RENDER=OFF -DSFIZZ_SHARED=OFF \
+    # sfizz 1.2.3 (2023) and its bundled abseil predate GCC 13-15: -include cstdint (headers no longer pull it in),
+    # -fpermissive (GCC 15 turned template-body mistakes in old code into errors), C in gnu17 (GCC 15 defaults to
+    # C23, which breaks the bundled C audio-file readers). Release without -Werror.
+    if (cd "$build" && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-include cstdint -fpermissive -Wno-error" \
+            -DCMAKE_C_FLAGS="-std=gnu17 -Wno-error" -DSFIZZ_JACK=ON -DSFIZZ_RENDER=OFF -DSFIZZ_SHARED=OFF \
             -DSFIZZ_TESTS=OFF -DSFIZZ_BENCHMARKS=OFF -DSFIZZ_DEMOS=OFF -DSFIZZ_DEVTOOLS=OFF -DSFIZZ_USE_SNDFILE=OFF \
             >"$cache/sfizz-cmake.log" 2>&1 \
         && cmake --build . --target sfizz_jack -j "$jobs" >"$cache/sfizz-build.log" 2>&1); then
@@ -213,8 +226,9 @@ install_sfizz() {
         log "sfizz_jack $SFIZZ_VERSION installed"
     else
         echo "$attempt" > "$cache/sfizz-failed"
-        warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log (last lines:)"
-        tail -n 6 "$cache/sfizz-build.log" 2>/dev/null | cut -c1-160 | sed 's/^/    /' >&2
+        warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log (first errors:)"
+        { grep -m 4 -E 'error' "$cache/sfizz-build.log" 2>/dev/null; tail -n 3 "$cache/sfizz-cmake.log" 2>/dev/null; } \
+            | cut -c1-160 | sed 's/^/    /' >&2
         return 1
     fi
 }
