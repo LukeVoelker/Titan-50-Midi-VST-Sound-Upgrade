@@ -68,6 +68,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "master_fx": "off",                 # global effects chain name (fx-*.carxp) or "off"
     # ---- startup -----------------------------------------------------------
     "startup_sound": "auto",            # "auto" = first of ~/.config/soundjam/startup.* or app/assets/startup.*, "" = none
+    "startup_sound_volume": 0.5,             # 0..1 linear; half is plenty at start-up
     "startup_sound_stop_when_ready": True,   # fade out the song once the first preset is playing
     "startup_sound_stop_on_tap": False,      # ...or only when you tap a preset yourself
     # Capture devices for presets with "audio_in" (guitar chains)

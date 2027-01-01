@@ -455,11 +455,17 @@ def system_power(action: str) -> bool:
         return False
 
 
-def play_file(path: str, target: int | None = None) -> subprocess.Popen | None:
-    """Start playing an audio file (wav/flac/ogg/mp3) with pw-play; returns the process or None."""
+def play_file(path: str, target: int | None = None, volume: float | None = None) -> subprocess.Popen | None:
+    """Start playing an audio file (wav/flac/ogg/mp3) with pw-play; returns the process or None.
+    volume: linear 0..1 (pw-play --volume)."""
     if DEMO:
         return None
-    args = ["--target", str(target), path] if target is not None else [path]
+    args = []
+    if volume is not None:
+        args += ["--volume", f"{max(0.0, min(1.0, float(volume))):.2f}"]
+    if target is not None:
+        args += ["--target", str(target)]
+    args.append(path)
     try:
         return subprocess.Popen(tool_argv("pw-play", args), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

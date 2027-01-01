@@ -2316,7 +2316,7 @@ class MainWindow(QMainWindow):
                         break
             except pw.PipeWireError:
                 pass
-            self._jingle = pw.play_file(song, target)
+            self._jingle = pw.play_file(song, target, float(self.settings.get("startup_sound_volume", 0.5)))
             log.info("startup sound: %s", song)
         threading.Thread(target=run, name="jingle", daemon=True).start()
 

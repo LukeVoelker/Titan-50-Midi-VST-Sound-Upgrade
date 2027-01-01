@@ -381,7 +381,7 @@ nothing is drawn before the UI is up or over a plugin window either. All of that
 it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
 to FLAC by setup) starts the moment PipeWire answers, a few seconds before the UI appears, and stops when the first
 preset is ready (`"startup_sound_stop_when_ready": false` in settings.json lets it play out; `"startup_sound": "off"`
-silences it). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
+silences it; `"startup_sound_volume": 0.5` is its level, half by default). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
 no password, unless the install was done with `--keep-passwords`; to switch that off later run once:
 `cd ~/Soundjam && sudo ./setup.sh --skip-apt`. The System check page reports all three.
 
