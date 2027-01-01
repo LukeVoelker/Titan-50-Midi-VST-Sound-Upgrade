@@ -297,31 +297,39 @@ if __name__ == "__main__":
 
 
 class Dialog(unittest.TestCase):
-    """Settings -> Update / Import USB stick run a command and show its output + a verdict."""
+    """Settings -> Update / Import USB stick run a command as a background Job; the JobDialog shows its output
+    and a verdict and stays usable after the job ends."""
+
+    def _wait(self, app, job, seconds: float) -> None:
+        deadline = time.time() + seconds
+        while job.exit_code is None and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
 
     def test_command_dialog_runs_and_reports(self):
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         import main as ui
-        d = ui.CommandDialog(None, "Test", [sys.executable, "-c", "print('hello from the helper'); raise SystemExit(3)"],
-                             {0: "done", 3: "Already up to date.", -1: "failed"})
-        deadline = time.time() + 20
-        while d.exit_code is None and time.time() < deadline:
-            app.processEvents()
-            time.sleep(0.02)
-        self.assertEqual(d.exit_code, 3)
+        ui.D = ui.Dim(800, 480)
+        job = ui.Job("update", "Test", [sys.executable, "-c", "print('hello from the helper'); raise SystemExit(3)"],
+                     {0: "done", 3: "Already up to date.", -1: "failed"})
+        d = ui.JobDialog(None, job)
+        self._wait(app, job, 20)
+        self.assertEqual(job.exit_code, 3)
         self.assertEqual(d.status.text(), "Already up to date.")
         self.assertIn("hello from the helper", d.out.toPlainText())
         self.assertTrue(d.close_btn.isEnabled())
+        self.assertEqual(d.close_btn.text(), "Done")
 
     def test_command_dialog_missing_program(self):
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         import main as ui
-        d = ui.CommandDialog(None, "Test", ["/no/such/soundjam-helper"], {0: "done", -1: "could not start"})
-        deadline = time.time() + 10
-        while d.exit_code is None and time.time() < deadline:
-            app.processEvents()
-            time.sleep(0.02)
-        self.assertEqual(d.exit_code, -1)
+        ui.D = ui.Dim(800, 480)
+        job = ui.Job("usb", "Test", ["/no/such/soundjam-helper"], {0: "done", -1: "could not start"})
+        d = ui.JobDialog(None, job)
+        self._wait(app, job, 10)
+        self.assertEqual(job.exit_code, -1)
         self.assertEqual(d.status.text(), "could not start")
+        self.assertIn("could not run", d.out.toPlainText())
