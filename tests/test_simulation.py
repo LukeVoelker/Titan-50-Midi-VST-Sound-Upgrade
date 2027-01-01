@@ -41,12 +41,19 @@ try:
 except ImportError:
     psutil = None
 
-# the other test modules may have imported with SOUNDJAM_DEMO=1; force the real paths here
-config.DEMO = False
-pw.DEMO = False
-em.DEMO = False
+# the other test modules may have imported with SOUNDJAM_DEMO=1; force the real paths here,
+# and put the flags back afterwards (test_tuner and friends rely on demo mode under `discover`)
+_DEMO_BEFORE = (config.DEMO, pw.DEMO, em.DEMO)
 pw.SIM_TOOLS = os.environ["SOUNDJAM_SIM_TOOLS"]
 em.SIM_ENGINES = os.environ["SOUNDJAM_SIM_ENGINES"]
+
+
+def setUpModule():
+    config.DEMO = pw.DEMO = em.DEMO = False
+
+
+def tearDownModule():
+    config.DEMO, pw.DEMO, em.DEMO = _DEMO_BEFORE
 
 POSIX = os.name == "posix"
 

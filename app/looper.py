@@ -100,7 +100,7 @@ class LoopSettings:
                     setattr(base, k, type(getattr(base, k))(v) if getattr(base, k) is not None else v)
                 except (TypeError, ValueError):
                     pass
-        base.bpm = max(BPM_MIN, min(BPM_MAX, float(base.bpm)))
+        base.bpm = float(max(BPM_MIN, min(BPM_MAX, round(float(base.bpm)))))
         if (base.beats_per_bar, base.beat_unit) not in TIME_SIGNATURES:
             base.beats_per_bar, base.beat_unit = 4, 4
         base.measures = nearest_measures(int(base.measures), base.beats_per_bar, base.beat_unit)
@@ -221,7 +221,8 @@ class Looper:
 
     # ---- settings ----------------------------------------------------------
     def set_bpm(self, bpm: float) -> None:
-        self.cfg.bpm = max(BPM_MIN, min(BPM_MAX, round(float(bpm) * 2) / 2))
+        """Whole BPM only: a tapped 99.6 becomes 100, and the number never changes width on screen."""
+        self.cfg.bpm = float(max(BPM_MIN, min(BPM_MAX, round(float(bpm)))))
         self._save()
 
     def set_time_signature(self, beats: int, unit: int) -> bool:

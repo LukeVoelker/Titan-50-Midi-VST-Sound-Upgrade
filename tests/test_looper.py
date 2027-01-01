@@ -95,6 +95,9 @@ class Tempo(unittest.TestCase):
             bpm = L.tap()
         self.assertAlmostEqual(bpm, 100.0, places=3)
         self.assertEqual(L.cfg.bpm, 100.0)
+        L.set_bpm(99.6)
+        self.assertEqual(L.cfg.bpm, 100.0)                  # whole numbers only
+        self.assertEqual(lp.LoopSettings.from_dict({"bpm": 120.5}).bpm, 120.0)
         clock.advance(10)                       # a long pause starts a new tap series
         self.assertIsNone(L.tap())
 
