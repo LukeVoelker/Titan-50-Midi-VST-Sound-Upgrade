@@ -381,10 +381,10 @@ class Song:
             n += 1
 
     def add_track(self, name: str | None, file: str, instrument: str = "drums", source: str = "",
-                  offset: int = 0, frames: int = 0) -> Track:
+                  offset: int = 0, frames: int = 0, track_id: str | None = None) -> Track:
         if len(self.tracks) >= MAX_TRACKS:
             raise TracksFull(f"{MAX_TRACKS} tracks is the maximum")
-        t = Track(id=uuid.uuid4().hex[:8], name=name or self.next_track_name(instrument), file=file,
+        t = Track(id=track_id or uuid.uuid4().hex[:8], name=name or self.next_track_name(instrument), file=file,
                   instrument=instrument, source=source, offset=offset, frames=frames, created=now_iso())
         self.tracks.append(t)
         self.touch()

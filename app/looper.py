@@ -1,19 +1,27 @@
 """
-MIDI looper with a metronome and a timing score.
+MIDI looper / transport with a metronome and a timing score.
 
-Record a fixed number of bars from the pads or keys, hear it loop, play over it (overdub), see how
-on-the-beat the playing was. Everything is MIDI: what the router sends to the engine is captured with
-a timestamp and replayed through router.send_raw(), so the loop plays whatever preset is loaded and
-switching presets does not break it. The click is ClickEngine (its own small FluidSynth).
+Record a fixed number of bars from the pads or keys, hear it loop, play over it, see how on-the-beat the
+playing was. Two kinds of loop:
 
-Starting:  Arm (the first hit starts bar 1 on that hit), Count-in (one bar of clicks, then record),
-           or the control pad (a pad you pick; its hits are swallowed and start / stop the looper).
-Recording stops itself after the chosen number of bars and the loop starts playing.
+* MIDI only (no audio engine): what the router sends to the engine is captured with a timestamp and replayed
+  through router.send_raw(), so the loop plays whatever preset is loaded.
+* Audio layers (tracks_session.TracksSession installed as `audio`): every take is recorded as audio by the
+  tracks engine and played back by it, so drums, keys, guitar and line inputs can be layered one after another
+  (up to 10 layers) and re-recorded one at a time. The looper then only keeps the transport, the click, the
+  timing score and the MIDI capture; playback of the layers is the engine's job. In "free" (song) mode the
+  recording runs until stopped and playback has an end instead of a wrap.
 
-Timing score: every hit is compared with the nearest grid line (eighths by default); 100 = within
-10 ms, 0 = 70 ms or more off; the average early / late bias is shown too.
+Starting:  Arm (the first hi-hat hit - or any hit, or the control pad - starts bar 1 on that hit), Count-in
+           (one bar of clicks, then record), or the control pad (a pad you pick; its hits are swallowed and
+           start / stop the looper). The hi-hat trigger is swallowed when the instrument is not the drums,
+           so the pedal works as a foot switch for keys and guitar.
 
-All timing goes through an injectable clock so the behaviour is unit-testable without threads.
+Timing score: every hit is compared with the nearest grid line (eighths by default); 100 = within 10 ms,
+0 = 70 ms or more off; the average early / late bias is shown too.
+
+All timing goes through an injectable clock so the behaviour is unit-testable without threads; with audio
+layers the clock is the engine's (tracks_client.AudioClock), so clicks and layers never drift apart.
 """
 from __future__ import annotations
 
@@ -30,6 +38,11 @@ log = logging.getLogger("soundjam.looper")
 
 TIME_SIGNATURES = ((2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8))
 MAX_MEASURES = 64
+START_TRIGGERS = (("hihat", "Hi-hat"), ("any", "Any hit"), ("pad", "Control pad"))
+DEFAULT_HIHAT_NOTES = frozenset({42, 44, 46, 22, 26, 23, 86})
+PLAY_DELAY = 0.3              # audio playback starts this much after the tap (the pipes need a moment)
+BPM_MIN, BPM_MAX = 40.0, 240.0
+NOTE_OFF, NOTE_ON = 0x80, 0x90
 
 
 def pulses_per_bar(beats: int, unit: int) -> int:
@@ -60,8 +73,6 @@ def nearest_measures(n: int, beats: int, unit: int) -> int:
 
 
 MEASURE_CHOICES = measure_choices(4, 4)      # the 4/4 list; use measure_choices() for other signatures
-BPM_MIN, BPM_MAX = 40.0, 240.0
-NOTE_OFF, NOTE_ON = 0x80, 0x90
 
 
 class LoopState(str, Enum):
@@ -87,9 +98,10 @@ class LoopSettings:
     play_click: bool = True       # click while the loop plays
     click_volume: float = 1.0
     count_in: bool = True         # the Record button counts a bar in first
-    overdub: bool = True          # hits during playback are added to the loop
+    overdub: bool = True          # MIDI-only loops: hits during playback are added to the loop
     control_note: int | None = None
     grid: int = 2                 # grid lines per beat for the timing score (2 = eighths, 4 = sixteenths)
+    start_trigger: str = "hihat"  # what starts an armed take: hihat | any | pad
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "LoopSettings":
@@ -104,6 +116,8 @@ class LoopSettings:
         if (base.beats_per_bar, base.beat_unit) not in TIME_SIGNATURES:
             base.beats_per_bar, base.beat_unit = 4, 4
         base.measures = nearest_measures(int(base.measures), base.beats_per_bar, base.beat_unit)
+        if base.start_trigger not in dict(START_TRIGGERS):
+            base.start_trigger = "hihat"
         return base
 
 
@@ -148,12 +162,16 @@ class TimingScore:
 
 
 class Looper:
-    """State machine + scheduler. tick(now) does the work; a thread calls it while the loop runs."""
+    """State machine + scheduler. tick(now) does the work; a thread calls it while the loop runs.
+
+    `audio` (optional) is an object with: active (bool), has_layers(), start_take(t0, first) -> bool,
+    finish_take(), discard_take(), play(at, frm_seconds), stop(), clear(). All times are clock seconds."""
 
     def __init__(self, router, click, settings: dict | None = None, *, clock=time.monotonic, on_change=None):
         self.router = router
         self.click = click
         self.clock = clock
+        self.mono_to_clock = lambda m: m      # router timestamps (time.monotonic) -> clock seconds
         self.app_settings = settings if settings is not None else {}
         self.cfg = LoopSettings.from_dict(self.app_settings.get("looper"))
         self.state = LoopState.IDLE
@@ -163,11 +181,17 @@ class Looper:
         self.cycle = 0
         self.message = ""
         self.on_change = on_change
-        self._t0 = 0.0                 # start of the current bar-1 (count-in bar, or loop cycle)
+        self.audio = None
+        self.instrument = "drums"      # what the router's MIDI plays right now (hi-hat trigger swallowing)
+        self.free = False              # song mode: record until stopped, play to an end instead of wrapping
+        self.song_end = 0.0            # free mode: seconds where playback stops (0 = the audio says when)
+        self.play_from = 0.0           # free mode: seconds where playback / an overdub starts
+        self.hihat_notes: frozenset[int] = DEFAULT_HIHAT_NOTES
+        self._t0 = 0.0                 # clock time of bar 1 (count-in bar, loop cycle, or song position 0)
         self._play_idx = 0
         self._next_beat = 0            # index of the next click inside the current phase
         self._taps: list[float] = []
-        self._sounding: set[tuple[int, int]] = set()        # (channel, note) started by playback
+        self._sounding: set[tuple[int, int]] = set()        # (channel, note) started by MIDI playback
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._capture_pad = False
@@ -195,8 +219,16 @@ class Looper:
         return self.cfg.beats_per_bar * self.cfg.measures
 
     @property
+    def audio_active(self) -> bool:
+        return self.audio is not None and bool(getattr(self.audio, "active", False))
+
+    @property
+    def has_layers(self) -> bool:
+        return self.audio is not None and bool(self.audio.has_layers())
+
+    @property
     def has_loop(self) -> bool:
-        return bool(self.events)
+        return bool(self.events) or self.has_layers
 
     def accent(self, beat_in_bar: int) -> str:
         """Click flavour for beat n (0-based) of a bar."""
@@ -215,9 +247,18 @@ class Looper:
         if self.state == LoopState.COUNT_IN:
             beat = int(t / self.beat_len)
             return 0, min(self.cfg.beats_per_bar, beat + 1), (t / self.beat_len) % 1.0
-        t %= self.loop_len
+        if not self.free:
+            t %= self.loop_len
         beat_idx = int(t / self.beat_len)
         return beat_idx // self.cfg.beats_per_bar + 1, beat_idx % self.cfg.beats_per_bar + 1, (t / self.beat_len) % 1.0
+
+    def elapsed(self, now: float | None = None) -> float:
+        """Seconds into the piece (free mode) or into the cycle."""
+        if not self.state.running or self.state == LoopState.COUNT_IN:
+            return 0.0
+        now = self.clock() if now is None else now
+        t = max(0.0, now - self._t0)
+        return t if self.free else t % self.loop_len
 
     # ---- settings ----------------------------------------------------------
     def set_bpm(self, bpm: float) -> None:
@@ -249,6 +290,9 @@ class Looper:
             setattr(self.cfg, key, value)
             self._save()
 
+    def set_hihat_notes(self, notes) -> None:
+        self.hihat_notes = frozenset(int(n) for n in notes) or DEFAULT_HIHAT_NOTES
+
     def tap(self, now: float | None = None) -> float | None:
         """Tap tempo: the average of the last taps (within 3 s) becomes the BPM."""
         now = self.clock() if now is None else now
@@ -273,31 +317,53 @@ class Looper:
 
     # ---- transport ---------------------------------------------------------
     def arm(self) -> None:
-        """The next hit starts bar 1, on that hit."""
+        """The next hit (hi-hat, any pad, or the control pad: `start_trigger`) starts bar 1, on that hit."""
         with self._lock:
             if self.state.running:
                 return
-            self.clear()
+            if not self.audio_active:
+                self.clear()
             self.state = LoopState.ARMED
-            self.message = "Hit a pad to start bar 1"
+            trig = dict(START_TRIGGERS).get(self.cfg.start_trigger, "a pad")
+            self.message = {"hihat": "Hi-hat starts bar 1", "any": "Hit a pad to start bar 1",
+                            "pad": "Control pad starts bar 1"}.get(self.cfg.start_trigger, f"{trig} starts bar 1")
         self._changed()
 
     def record(self) -> None:
-        """Record from the screen: a count-in bar first (unless turned off), then the loop."""
+        """Record from the screen: a count-in bar first (unless turned off), then the take."""
         with self._lock:
             if self.state.running:
                 return
-            self.clear()
+            if not self.audio_active:
+                self.clear()
             now = self.clock()
             if self.cfg.count_in:
                 self.state = LoopState.COUNT_IN
                 self.message = "Count-in"
+                self._t0 = now
+                self._next_beat = 0
+                self.score = TimingScore()
+                self._announce_take(now + self.bar_len)
             else:
-                self.state = LoopState.RECORDING
-                self.message = "Recording"
-            self._t0 = now
-            self._next_beat = 0
-            self.score = TimingScore()
+                self._start_recording(now + (PLAY_DELAY if self.audio_active and self.has_layers else 0.0), announce=True)
+        self._changed()
+        self._ensure_thread()
+
+    def _announce_take(self, t0: float) -> None:
+        """Tell the audio side when the take will start (count-in end) so it can line up the recording."""
+        if self.audio_active:
+            if not self.audio.start_take(t0, first=not self.has_layers):
+                self.message = "Recording failed to start"
+
+    def _start_recording(self, t0: float, announce: bool = False, first_beat_hit: bool = False) -> None:
+        """Enter RECORDING with bar 1 at t0 (clock seconds). Caller holds the lock."""
+        self.state = LoopState.RECORDING
+        self.message = "Recording"
+        self._t0 = t0 - (self.play_from if self.free else 0.0)
+        self._next_beat = (int(round(self.play_from / self.beat_len)) if self.free else 0) + (1 if first_beat_hit else 0)
+        self.score = TimingScore()
+        if announce:
+            self._announce_take(t0)
         self._changed()
         self._ensure_thread()
 
@@ -307,17 +373,31 @@ class Looper:
                 return
             self.state = LoopState.PLAYING
             self.message = "Playing"
-            self._t0 = self.clock()
+            now = self.clock()
+            start = now + (PLAY_DELAY if self.audio_active else 0.0)
+            self._t0 = start - (self.play_from if self.free else 0.0)
             self._play_idx = 0
-            self._next_beat = 0
+            self._next_beat = int(round(self.play_from / self.beat_len)) if self.free else 0
+            if self.audio_active:
+                self.audio.play(start, self.play_from if self.free else 0.0)
         self._changed()
         self._ensure_thread()
 
     def stop(self) -> None:
         with self._lock:
             was = self.state
-            if was == LoopState.RECORDING and self.events:
-                self._finish_take()
+            if was == LoopState.RECORDING:
+                if self.events:
+                    self._finish_take()
+                if self.audio_active:
+                    if self.free:
+                        self.audio.finish_take()
+                    else:
+                        self.audio.discard_take()        # a loop layer stopped early is thrown away
+            elif (was == LoopState.PLAYING or was == LoopState.COUNT_IN) and self.audio_active:
+                if was == LoopState.COUNT_IN:
+                    self.audio.discard_take()
+                self.audio.stop()
             self.state = LoopState.STOPPED if self.has_loop else LoopState.IDLE
             self.message = "Stopped" if self.has_loop else ""
             self._silence()
@@ -336,6 +416,7 @@ class Looper:
             self.record()
 
     def clear(self) -> None:
+        """Forget the MIDI loop (and, with audio, every layer: the session starts a fresh piece)."""
         with self._lock:
             self._silence()
             self.events = []
@@ -343,10 +424,21 @@ class Looper:
             self.score = TimingScore()
             self.cycle = 0
             self._play_idx = 0
+            if self.audio is not None and self.has_layers:
+                self.audio.clear()
             if not self.state.running:
                 self.state = LoopState.IDLE
                 self.message = ""
         self._changed()
+
+    def layers_changed(self) -> None:
+        """The audio side added / removed layers: keep the idle state in step."""
+        with self._lock:
+            if not self.state.running:
+                self.state = LoopState.STOPPED if self.has_loop else LoopState.IDLE
+                if not self.has_loop:
+                    self.message = ""
+        self._changed(force=True)
 
     def capture_control_pad(self) -> None:
         """The next pad hit becomes the control pad (swallowed from then on)."""
@@ -378,26 +470,29 @@ class Looper:
             if is_on:
                 self.toggle()
             return True
+        hihat_trigger = self.cfg.start_trigger == "hihat" and note in self.hihat_notes
         if is_on and self.state == LoopState.ARMED:
+            trig = self.cfg.start_trigger
+            if trig == "pad" or (trig == "hihat" and not hihat_trigger):
+                return False
             with self._lock:
-                self.state = LoopState.RECORDING
-                self.message = "Recording"
-                self._t0 = now
-                self._next_beat = 1          # beat 1 is the hit itself: no click on top of it
-                self.score = TimingScore()
-            self._changed()
-            self._ensure_thread()
-        return False
+                self._start_recording(self.mono_to_clock(now), announce=True, first_beat_hit=True)
+        # off the drums, the hi-hat is the looper's foot switch and must not play the piano
+        return hihat_trigger and self.instrument != "drums" and st in (NOTE_ON, NOTE_OFF)
 
     def _on_output(self, msg: list[int], now: float) -> None:
-        """Everything the engine receives, stamped: recorded while recording (and overdubbing)."""
+        """Everything the engine receives, stamped: recorded while recording (and, MIDI-only, overdubbing)."""
         if not msg or (msg[0] & 0xF0) in (0xC0, 0xF0):
             return
+        now = self.mono_to_clock(now)
         with self._lock:
-            if self.state == LoopState.RECORDING or (self.state == LoopState.PLAYING and self.cfg.overdub):
-                t = (now - self._t0) % self.loop_len
+            overdub = self.state == LoopState.PLAYING and self.cfg.overdub and not self.audio_active
+            if self.state == LoopState.RECORDING or overdub:
+                t = now - self._t0
+                if not self.free:
+                    t %= self.loop_len
                 self.events.append((t, list(msg)))
-                if self.state == LoopState.PLAYING:
+                if overdub:
                     self.events.sort(key=lambda e: e[0])
 
     def _on_note(self, note: int, vel: int, _out: int) -> None:
@@ -407,7 +502,9 @@ class Looper:
         if self.cfg.control_note is not None and note == self.cfg.control_note:
             return
         now = self.clock()
-        t = (now - self._t0) % self.loop_len
+        t = now - self._t0
+        if not self.free:
+            t %= self.loop_len
         grid = self.beat_len / max(1, self.cfg.grid)
         off = t - round(t / grid) * grid
         self.score.add(off * 1000.0)
@@ -423,29 +520,42 @@ class Looper:
             if st == LoopState.COUNT_IN:
                 self._fire_clicks(now, self.cfg.beats_per_bar, self.cfg.metronome)
                 if now >= self._t0 + self.bar_len:
-                    self._t0 += self.bar_len
-                    self._next_beat = 0
-                    self.state = LoopState.RECORDING
-                    self.message = "Recording"
-                    self._changed()
+                    self._start_recording(self._t0 + self.bar_len)
                 return self._next_due(now)
             if st == LoopState.RECORDING:
+                if self.free:
+                    self._fire_clicks(now, 1 << 30, self.cfg.metronome)
+                    return self._next_due(now)
                 self._fire_clicks(now, self.total_beats, self.cfg.metronome)
                 if now >= self._t0 + self.loop_len:
                     self._finish_take()
                     self._t0 += self.loop_len
                     self._next_beat = 0
                     self._play_idx = 0
-                    self.state = LoopState.PLAYING if self.events else LoopState.IDLE
-                    self.message = "Playing" if self.events else "Nothing played: loop cleared"
+                    if self.audio_active:
+                        self.state = LoopState.PLAYING        # the engine plays the layer, we keep the grid
+                        self.message = "Playing"
+                    else:
+                        self.state = LoopState.PLAYING if self.events else LoopState.IDLE
+                        self.message = "Playing" if self.events else "Nothing played: loop cleared"
                     self._changed()
                 return self._next_due(now)
             # PLAYING
+            if self.free:
+                self._fire_clicks(now, 1 << 30, self.cfg.play_click)
+                if self.song_end and now >= self._t0 + self.song_end:
+                    self.state = LoopState.STOPPED
+                    self.message = "End of the song"
+                    if self.audio_active:
+                        self.audio.stop()
+                    self._changed(force=True)
+                return self._next_due(now)
             self._fire_clicks(now, self.total_beats, self.cfg.play_click)
             t = now - self._t0
-            while self._play_idx < len(self.events) and self.events[self._play_idx][0] <= t:
-                self._send(self.events[self._play_idx][1])
-                self._play_idx += 1
+            if not self.audio_active:
+                while self._play_idx < len(self.events) and self.events[self._play_idx][0] <= t:
+                    self._send(self.events[self._play_idx][1])
+                    self._play_idx += 1
             if t >= self.loop_len:
                 self._t0 += self.loop_len
                 self._play_idx = 0
@@ -460,17 +570,25 @@ class Looper:
                 self.click.beat(self.accent(self._next_beat % self.cfg.beats_per_bar), self.cfg.click_volume)
             self._next_beat += 1
             self._changed(force=True)
+            if n_beats >= (1 << 30) and self._next_beat * self.beat_len < now - self._t0 - 2 * self.beat_len:
+                self._next_beat = int((now - self._t0) / self.beat_len)     # never loop through a long silence
 
     def _next_due(self, now: float) -> float:
         cands = []
         n_beats = self.cfg.beats_per_bar if self.state == LoopState.COUNT_IN else self.total_beats
+        if self.free and self.state != LoopState.COUNT_IN:
+            n_beats = 1 << 30
         if self._next_beat < n_beats:
             cands.append(self._t0 + self._next_beat * self.beat_len)
-        if self.state == LoopState.PLAYING and self._play_idx < len(self.events):
+        if self.state == LoopState.PLAYING and not self.audio_active and self._play_idx < len(self.events):
             cands.append(self._t0 + self.events[self._play_idx][0])
-        phase_len = self.bar_len if self.state == LoopState.COUNT_IN else self.loop_len
-        cands.append(self._t0 + phase_len)
-        return max(now, min(cands))
+        if self.free and self.state != LoopState.COUNT_IN:
+            if self.song_end and self.state == LoopState.PLAYING:
+                cands.append(self._t0 + self.song_end)
+        else:
+            phase_len = self.bar_len if self.state == LoopState.COUNT_IN else self.loop_len
+            cands.append(self._t0 + phase_len)
+        return max(now, min(cands)) if cands else now + 0.05
 
     def _finish_take(self) -> None:
         self.take_score = TimingScore(list(self.score.offsets_ms))
@@ -526,4 +644,4 @@ class Looper:
 
 
 __all__ = ["Looper", "LoopSettings", "LoopState", "TimingScore", "TIME_SIGNATURES", "MEASURE_CHOICES", "MAX_MEASURES",
-           "measure_choices", "nearest_measures", "pulses_per_bar"]
+           "START_TRIGGERS", "DEFAULT_HIHAT_NOTES", "PLAY_DELAY", "measure_choices", "nearest_measures", "pulses_per_bar"]

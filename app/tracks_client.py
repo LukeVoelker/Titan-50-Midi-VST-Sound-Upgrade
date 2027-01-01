@@ -298,8 +298,13 @@ class TracksClient:
             self._cal_evt.wait(wait)
         return ok
 
-    def links(self, ports: list) -> bool:
-        return self._send(cmd="links", ports=[int(p) for p in ports])
+    def links(self, ports) -> bool:
+        """Capture source: {"left": [port ids], "right": [port ids]} or a flat list (first = left, second = right)."""
+        if isinstance(ports, dict):
+            spec = {"left": [int(p) for p in ports.get("left") or []], "right": [int(p) for p in ports.get("right") or []]}
+        else:
+            spec = [int(p) for p in ports]
+        return self._send(cmd="links", ports=spec)
 
     def load(self, track_id: str, path: str | Path, **mix) -> bool:
         return self._send(cmd="load", id=track_id, path=str(path), **mix)

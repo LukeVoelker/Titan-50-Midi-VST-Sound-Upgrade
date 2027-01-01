@@ -68,6 +68,19 @@ POS_EVERY_S = 0.02
 OUT_NODE, IN_NODE = "SoundJam-Tracks-Out", "SoundJam-Tracks-In"
 
 
+def split_ports(spec) -> tuple[list[int], list[int]]:
+    """Capture source as (left port ids, right port ids): a {"left": [...], "right": [...]} dict, or a flat list
+    whose first port feeds the left input and second the right (a single port feeds both)."""
+    if isinstance(spec, dict):
+        left = [int(p) for p in spec.get("left") or []]
+        right = [int(p) for p in spec.get("right") or []]
+        return left, right or left
+    ports = [int(p) for p in (spec or [])]
+    if not ports:
+        return [], []
+    return [ports[0]], [ports[1] if len(ports) > 1 else ports[0]]
+
+
 # --------------------------------------------------------------------------- #
 # audio back-ends
 # --------------------------------------------------------------------------- #
@@ -160,8 +173,9 @@ class FakeIO(AudioIO):
         self._loop = on
         return True
 
-    def link_capture(self, out_ports: list) -> tuple[int, str]:
-        self.links = list(out_ports)
+    def link_capture(self, out_ports) -> tuple[int, str]:
+        left, right = split_ports(out_ports)
+        self.links = left + right
         return len(self.links), "fake links"
 
 
@@ -275,16 +289,16 @@ class PwCatIO(AudioIO):
             log.warning("loopback link failed: %s", exc)
             return False
 
-    def link_capture(self, out_ports: list) -> tuple[int, str]:
+    def link_capture(self, out_ports) -> tuple[int, str]:
         if not self._in_ids:
             return 0, "capture stream has no ports"
         try:
             g = pw.dump()
             self._unlink_capture(g)
-            ports = [int(p) for p in out_ports]
-            if not ports:
+            left, right = split_ports(out_ports)
+            if not left and not right:
                 return 0, "nothing to record from"
-            pairs = [(ports[0], self._in_ids[0]), (ports[1] if len(ports) > 1 else ports[0], self._in_ids[-1])]
+            pairs = [(o, self._in_ids[0]) for o in left] + [(o, self._in_ids[-1]) for o in right]
             n = 0
             for o, i in pairs:
                 if pw.link(o, i):
@@ -699,7 +713,7 @@ class Engine:
             if kind == "calibrate":
                 self.calibrate()
             elif kind == "links":
-                self.links(cmd.get("ports") or [])
+                self.links(cmd.get("ports") or {})
             elif kind == "load":
                 keys = ("offset", "gain_db", "pan", "mute", "solo", "eq", "name")
                 self.emit(self.load(str(cmd["id"]), str(cmd["path"]), **{k: cmd[k] for k in keys if k in cmd}))

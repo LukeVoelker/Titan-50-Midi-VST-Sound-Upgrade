@@ -943,6 +943,18 @@ class EngineManager(QObject):
             detail = f"+{fx_display_name(active_fx_name(kit, self.settings)) or 'fx'} " + detail
         return detail, "; ".join(w for w in warnings if w)
 
+    def output_ports(self) -> dict:
+        """PipeWire port ids of what the listener hears: the last stage's (engine or master fx) outputs,
+        split into left and right the same way they are linked to the sink. For the tracks recorder."""
+        with self._proc_lock:
+            chain = list(self._procs)
+        if not chain:
+            return {"left": [], "right": []}
+        outs = chain[-1].audio_out()
+        kit = self._kit or {}
+        lefts, rights = classify_stereo(outs, kit.get("audio_out") if len(chain) == 1 else None)
+        return {"left": [p.id for p in lefts], "right": [p.id for p in rights]}
+
     # ---- process helpers ---------------------------------------------------
     def _main(self) -> Managed | None:
         with self._proc_lock:
