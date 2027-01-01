@@ -38,7 +38,14 @@ echo "   display: $(ls /sys/class/drm/ 2>/dev/null | grep -E '^card[0-9]+-' | wh
 
 line; echo "== the app, run off-screen for 12 s (124 = it ran fine, so the problem is the compositor/Wayland side)"
 LOG=/tmp/soundjam-doctor-app.log
-( cd "$APP_DIR/app" && QT_QPA_PLATFORM=offscreen SOUNDJAM_KIOSK=1 timeout 12 "$APP_DIR/kiosk/run-app.sh" --windowed --no-splash >"$LOG" 2>&1 )
+if systemctl is-active --quiet soundjam-kiosk.service 2>/dev/null; then
+    # a second copy would load the last kit again next to the live one (twice the RAM, doubled MIDI):
+    # run it without a config dir, so nothing auto-loads and nothing is written
+    ( cd "$APP_DIR/app" && QT_QPA_PLATFORM=offscreen SOUNDJAM_KIOSK=1 SOUNDJAM_CONFIG_DIR="$(mktemp -d)" \
+      timeout 12 "$APP_DIR/kiosk/run-app.sh" --windowed --no-splash >"$LOG" 2>&1 )
+else
+    ( cd "$APP_DIR/app" && QT_QPA_PLATFORM=offscreen SOUNDJAM_KIOSK=1 timeout 12 "$APP_DIR/kiosk/run-app.sh" --windowed --no-splash >"$LOG" 2>&1 )
+fi
 rc=$?
 case $rc in 124) why="ran fine until the timeout" ;; 139) why="SEGFAULT" ;; 134) why="ABORT" ;; 0) why="exited by itself" ;; *) why="exit code $rc" ;; esac
 echo "   result: $rc ($why)   full log: $LOG"

@@ -1,0 +1,461 @@
+"""
+health.py: the system check behind Settings -> System check.
+
+run_checks(ctx) looks at everything the appliance needs and returns a list of Check objects: what is broken
+(fail), what still needs doing (todo), what to keep an eye on (warn), and what is fine (ok / info). No Qt in
+here; the page runs it in a background thread. Every probe is wrapped so one failing probe never hides the rest.
+
+ctx keys (all optional): settings, kits, engine_status, router, tracks (TracksSession), updates_text, library_root
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import config
+
+try:
+    import pipewire as pw
+except Exception:  # noqa: BLE001  (pragma: no cover)
+    pw = None
+
+ORDER = {"fail": 0, "todo": 1, "warn": 2, "info": 3, "ok": 4}
+LABELS = {"fail": "Fix", "todo": "To do", "warn": "Watch", "info": "Info", "ok": "OK"}
+
+TOOLS = [
+    ("pw-dump", "PipeWire control (the app cannot see audio devices without it)", "fail"),
+    ("pw-link", "connecting instruments to the speakers", "fail"),
+    ("wpctl", "volume control", "warn"),
+    ("pw-cat", "looper audio layers and the demo recorder", "warn"),
+    ("fluidsynth", "SoundFont kits and the looper click", "warn"),
+    ("sfizz_jack", "SFZ instruments: pianos, Rhodes, Salamander drums, Mellotron", "warn"),
+    ("drumgizmo", "DRSKit and Crocell drum kits", "warn"),
+    ("carla-single", "plugins: TONE3000, MT Power Drum Kit, Omni-84, Decent Sampler", "warn"),
+    ("carla-rack", "guitar chains and the live master effects", "warn"),
+    ("jalv", "the guitar tuner", "warn"),
+    ("ffmpeg", "FLAC export and the startup song", "warn"),
+    ("rsync", "USB import", "warn"),
+    ("git", "updates", "warn"),
+    ("lv2ls", "finding effect plugins", "warn"),
+]
+DOWNLOADS = [  # path marker in kits.json -> get-kits flag, label, size
+    ("salamander", "--drums", "Salamander drum kit", "350 MB"),
+    ("drskit", "--drumgizmo", "DRSKit (DrumGizmo)", "2.5 GB"),
+    ("crocell", "--crocell", "Crocell kit (DrumGizmo)", "5.5 GB"),
+    ("sforzatron", "--mellotron", "Mellotron tapes", "140 MB"),
+    ("salamandergrand", "--piano", "Salamander grand piano", "1.3 GB"),
+    ("jrhodes", "--rhodes", "jRhodes electric piano", "200 MB"),
+]
+
+
+@dataclass
+class Check:
+    status: str
+    area: str
+    title: str
+    detail: str = ""
+    fix: str = ""
+    action: str = ""          # UI action key: download-kits, rescan, update, import-usb, calibrate, chains
+
+    @property
+    def rank(self) -> int:
+        return ORDER.get(self.status, 9)
+
+
+def _run(argv: list[str], timeout: float = 4.0) -> str:
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _mb(n: float) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+# --------------------------------------------------------------------------- #
+# probes
+# --------------------------------------------------------------------------- #
+def check_software(ctx: dict) -> list[Check]:
+    out = []
+    mods = [("PySide6", "the screen", "fail"), ("rtmidi", "MIDI from the Titan", "fail"), ("psutil", "RAM/CPU display", "warn"),
+            ("numpy", "looper audio layers and the demo recorder", "warn"), ("scipy", "track EQ and echo/reverb damping", "warn")]
+    missing = []
+    for mod, why, sev in mods:
+        try:
+            m = __import__(mod)
+            ver = getattr(m, "__version__", "")
+            out.append(Check("ok", "Software", f"{mod} {ver}".strip()))
+        except Exception:  # noqa: BLE001
+            missing.append((mod, why, sev))
+    for mod, why, sev in missing:
+        apt = {"PySide6": "python3-pyside6.qtwidgets", "rtmidi": "python3-rtmidi", "psutil": "python3-psutil",
+               "numpy": "python3-numpy", "scipy": "python3-scipy"}[mod]
+        out.append(Check(sev, "Software", f"Python module {mod} missing", f"needed for {why}",
+                         f"sudo apt install {apt}   (or: soundjam update)", "update"))
+    out.append(Check("info", "Software", f"Python {sys.version.split()[0]} · {sys.executable}"))
+    for tool, why, sev in TOOLS:
+        path = shutil.which(tool)
+        if path:
+            out.append(Check("ok", "Software", tool))
+        else:
+            fix = "soundjam update (runs the installer again)"
+            action = "update"
+            if tool == "sfizz_jack":
+                failed = Path("/var/cache/soundjam/sfizz-failed")
+                if failed.exists():
+                    fix = ("the sfizz build failed on this Ubuntu: log in /var/cache/soundjam/sfizz-build.log; "
+                           "retry with  sudo ./setup.sh --skip-apt --rebuild-sfizz")
+                    sev = "fail"
+            out.append(Check(sev, "Software", f"{tool} not installed", f"needed for {why}", fix, action))
+    if not (shutil.which("7z") or shutil.which("7zz")):
+        out.append(Check("warn", "Software", "7z / 7zz not installed", "zipped kits dropped into the Library stay packed",
+                         "sudo apt install 7zip", "update"))
+    else:
+        out.append(Check("ok", "Software", "7-Zip"))
+    return out
+
+
+def check_effects(ctx: dict) -> list[Check]:
+    try:
+        import fxchain
+        uris = fxchain.installed_uris()
+    except Exception as exc:  # noqa: BLE001
+        return [Check("warn", "Software", "effect plugins unknown", str(exc)[:120])]
+    fam = {"Calf": any("calf.sourceforge.net" in u for u in uris), "Dragonfly": any("dragonfly" in u for u in uris),
+           "Guitarix": any("guitarix" in u for u in uris), "x42": any("x42" in u for u in uris)}
+    have = [k for k, v in fam.items() if v]
+    if not uris:
+        return [Check("warn", "Software", "no LV2 effect plugins found", "master echo/reverb and guitar chains have nothing to use",
+                      "sudo apt install calf-plugins dragonfly-reverb guitarix-lv2   (or: soundjam update)", "update")]
+    return [Check("ok", "Software", f"{len(uris)} LV2 plugins ({', '.join(have) or 'other'})")]
+
+
+def check_audio(ctx: dict) -> list[Check]:
+    out = []
+    if pw is None:
+        return [Check("fail", "Audio", "PipeWire helper missing")]
+    try:
+        g = pw.dump()
+    except Exception as exc:  # noqa: BLE001
+        return [Check("fail", "Audio", "PipeWire is not answering", str(exc)[:140],
+                      "Settings -> Restart Audio; if it stays dead:  systemctl --user restart pipewire wireplumber")]
+    sinks = g.sinks()
+    if not sinks:
+        out.append(Check("fail", "Audio", "no audio output found", "", "plug in the Titan 50 USB cable or the HDMI/3.5 mm output, then Restart Audio"))
+    else:
+        d = g.default_sink()
+        out.append(Check("ok", "Audio", f"output: {d.display_name if d else sinks[0].display_name}",
+                         f"{len(sinks)} outputs: " + ", ".join(s.display_name for s in sinks[:4])))
+    titan = [n for n in g.nodes.values() if "titan" in n.name.lower() or "simmons" in n.name.lower()]
+    if titan:
+        out.append(Check("ok", "Audio", "Titan 50 USB audio connected"))
+    else:
+        out.append(Check("todo", "Audio", "Titan 50 USB audio not seen", "the module's speakers are not available as an output",
+                         "connect the Titan 50 USB cable and switch it on (3.5 mm / HDMI output still works)"))
+    sources = [n for n in g.sources() if n.audio_outputs()]
+    usb_in = [n for n in sources if "usb" in n.name.lower()]
+    if usb_in:
+        out.append(Check("ok", "Audio", "audio inputs: " + ", ".join(f"{n.display_name} ({len(n.audio_outputs())} ch)" for n in usb_in[:3])))
+    else:
+        out.append(Check("info", "Audio", "no USB audio interface connected", "guitar and line recording need one (Behringer, mixer)"))
+    st = ctx.get("engine_status")
+    if st is not None:
+        state = getattr(st.state, "value", str(st.state))
+        if state == "failed":
+            out.append(Check("fail", "Audio", f"preset failed: {st.kit_name}", st.detail or "", "tap another preset; Settings -> System check after a Restart Audio"))
+        elif state == "running":
+            out.append(Check("ok", "Audio", f"playing {st.kit_name} {st.detail}".strip()))
+            if st.warning:
+                out.append(Check("warn", "Audio", st.warning, "", "Settings -> Restart Audio usually clears it"))
+        else:
+            out.append(Check("info", "Audio", f"engine {state}"))
+    return out
+
+
+def check_midi(ctx: dict) -> list[Check]:
+    router = ctx.get("router")
+    if router is None:
+        return []
+    try:
+        names = router.input_names()
+    except Exception:  # noqa: BLE001
+        names = []
+    if not names:
+        return [Check("todo", "MIDI", "no MIDI input", "nothing plays until a MIDI device is connected",
+                      "plug the Titan 50's USB cable into the NUC (a powered hub is fine)")]
+    out = [Check("ok", "MIDI", "inputs: " + ", ".join(names[:4]))]
+    if not any("titan" in n.lower() or "simmons" in n.lower() for n in names):
+        out.append(Check("info", "MIDI", "Titan 50 is not among the MIDI inputs"))
+    return out
+
+
+def missing_downloads(kits: list) -> list[tuple[str, str, str]]:
+    """(flag, label, size) of the free kits that kits.json expects in ~/drumkits or ~/instruments but are not there."""
+    out = []
+    for k in kits or []:
+        if k.get("available", True):
+            continue
+        p = str(k.get("path") or "").lower()
+        for marker, flag, label, size in DOWNLOADS:
+            if marker in p and (flag, label, size) not in out:
+                out.append((flag, label, size))
+    return out
+
+
+def check_presets(ctx: dict) -> list[Check]:
+    kits = ctx.get("kits") or []
+    if not kits:
+        return [Check("warn", "Presets", "no presets loaded", "", "Settings -> Reload")]
+    out = []
+    by_type: dict[str, list] = {}
+    for k in kits:
+        by_type.setdefault(k.get("type", "drums"), []).append(k)
+    for kind in ("drums", "keys", "guitar"):
+        ks = by_type.get(kind, [])
+        ok = [k for k in ks if k.get("available", True)]
+        out.append(Check("ok" if ok else "todo", "Presets", f"{kind.title()}: {len(ok)} of {len(ks)} presets ready",
+                         "" if ok else "nothing in this library yet",
+                         "" if ok else "import the Library (USB stick) or download the free kits", "" if ok else "import-usb"))
+    dl = missing_downloads(kits)
+    if dl:
+        out.append(Check("todo", "Presets", "free kits not downloaded yet: " + ", ".join(f"{l} ({s})" for _f, l, s in dl),
+                         "these are downloaded from the internet, they are not in the USB Library",
+                         "tap Download kits below (needs internet; the Crocell kit alone is 5.5 GB)", "download-kits"))
+    other = [k for k in kits if not k.get("available", True)
+             and not any(m in str(k.get("path") or "").lower() for m, *_ in DOWNLOADS)]
+    plugin_like = [k for k in other if k.get("engine") == "carla"]
+    chains = [k for k in other if "chain not generated" in str(k.get("missing_hint") or "")]
+    rest = [k for k in other if k not in plugin_like and k not in chains]
+    if plugin_like:
+        out.append(Check("todo", "Presets", "plugins not installed: " + ", ".join(k["name"] for k in plugin_like[:6]),
+                         "the plugin folders come with the Library (Plugins) or from their vendors",
+                         "Settings -> Rescan library installs any plugin found in the Library's Plugins folder; "
+                         "otherwise: " + (plugin_like[0].get("missing_hint") or ""), "rescan"))
+    if chains:
+        out.append(Check("todo", "Presets", f"{len(chains)} guitar chains not generated", "", "soundjam chains", "chains"))
+    for k in rest[:8]:
+        out.append(Check("todo", "Presets", f"{k['name']}: not ready", str(k.get("missing_hint") or ""), "", ""))
+    return out
+
+
+def check_library(ctx: dict) -> list[Check]:
+    out = []
+    try:
+        import library
+        root = Path(ctx.get("library_root") or library.library_dir(ctx.get("settings")))
+    except Exception as exc:  # noqa: BLE001
+        return [Check("warn", "Library", "library unknown", str(exc)[:120])]
+    if not root.exists():
+        return [Check("todo", "Library", f"Library folder missing: {root}", "", "Settings -> Rescan library creates it", "rescan")]
+    total = 0
+    busy = []
+    for kind in ("Drums", "Keys", "Guitar", "Plugins"):
+        d = root / kind
+        if not d.exists():
+            out.append(Check("todo", "Library", f"{kind}: folder missing", "", "Settings -> Rescan library", "rescan"))
+            continue
+        n_files = 0
+        size = 0
+        newest = 0.0
+        for dirpath, dirnames, filenames in os.walk(d):
+            dirnames[:] = [x for x in dirnames if not x.startswith(".")]
+            for fn in filenames:
+                try:
+                    st = (Path(dirpath) / fn).stat()
+                except OSError:
+                    continue
+                n_files += 1
+                size += st.st_size
+                newest = max(newest, st.st_mtime)
+        total += size
+        entries = [p.name for p in d.iterdir() if not p.name.startswith(".")]
+        if n_files == 0:
+            out.append(Check("todo", "Library", f"{kind}: empty", "", "copy the Library's %s folder onto a USB stick, then Settings -> Import USB stick" % kind, "import-usb"))
+        else:
+            if time.time() - newest < 120:
+                busy.append(kind)
+            out.append(Check("ok", "Library", f"{kind}: {len(entries)} items, {n_files} files, {_mb(size)}"))
+    if busy:
+        out.append(Check("warn", "Library", "files still arriving in " + ", ".join(busy), "a copy or unpack is in progress", "wait a minute, then Rescan library"))
+    try:
+        import tracks
+        rec = tracks.recordings_dir(ctx.get("settings"))
+        songs = [p for p in rec.iterdir() if (p / tracks.SONG_FILE).exists()]
+        rsize = sum(f.stat().st_size for p in songs for f in p.rglob("*") if f.is_file())
+        out.append(Check("info", "Library", f"Recordings: {len(songs)} pieces, {_mb(rsize)}"))
+    except Exception:  # noqa: BLE001
+        pass
+    out.append(Check("info", "Library", f"{root} · {_mb(total)}"))
+    return out
+
+
+def check_system(ctx: dict) -> list[Check]:
+    out = []
+    try:
+        import library
+        root = library.library_dir(ctx.get("settings"))
+        du = shutil.disk_usage(root if root.exists() else Path.home())
+        free = du.free
+        sev = "fail" if free < 1e9 else ("warn" if free < 5e9 else "ok")
+        out.append(Check(sev, "System", f"disk: {_mb(free)} free of {_mb(du.total)}",
+                         "" if sev == "ok" else "recordings and kit downloads need room", "" if sev == "ok" else "delete old recordings or kits"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        sev = "warn" if vm.percent > 85 else "ok"
+        out.append(Check(sev, "System", f"RAM: {vm.percent:.0f}% used of {_mb(vm.total)}",
+                         "" if sev == "ok" else "a smaller kit or a restart frees memory"))
+    except Exception:  # noqa: BLE001
+        pass
+    temps = []
+    for z in Path("/sys/class/thermal").glob("thermal_zone*/temp") if Path("/sys/class/thermal").exists() else []:
+        try:
+            temps.append(int(z.read_text().strip()) / 1000.0)
+        except (OSError, ValueError):
+            pass
+    if temps:
+        t = max(temps)
+        out.append(Check("warn" if t >= 80 else "ok", "System", f"CPU temperature {t:.0f} °C", "" if t < 80 else "the NUC is hot", "" if t < 80 else "give it air; dust the fan"))
+    try:
+        load = os.getloadavg()[0]
+        cpus = os.cpu_count() or 1
+        out.append(Check("warn" if load > cpus * 1.5 else "ok", "System", f"load {load:.1f} on {cpus} cores"))
+    except (OSError, AttributeError):
+        pass
+    if shutil.which("systemctl"):
+        act = _run(["systemctl", "is-active", "soundjam-kiosk.service"])
+        if act:
+            out.append(Check("ok" if act == "active" else "info", "System", f"kiosk service: {act}"))
+        smb = _run(["systemctl", "is-active", "smbd"])
+        if smb:
+            out.append(Check("ok" if smb == "active" else "warn", "System", f"network share: {smb}",
+                             "" if smb == "active" else "\\\\soundjam\\SoundJam is not reachable", "" if smb == "active" else "soundjam update"))
+        crashes = _run(["journalctl", "-b", "-q", "-u", "soundjam-kiosk.service", "-o", "cat"])
+        if crashes:
+            n = crashes.count("Main process exited")
+            if n:
+                out.append(Check("warn", "System", f"the screen app restarted {n}x since boot", "", "soundjam errors (SSH) shows why"))
+    if shutil.which("timedatectl"):
+        sync = _run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"])
+        if sync == "no":
+            out.append(Check("warn", "System", "clock not synchronised", "recordings get odd dates; updates may refuse", "connect to the internet once"))
+    try:
+        up = float(Path("/proc/uptime").read_text().split()[0])
+        out.append(Check("info", "System", f"up {int(up // 3600)} h {int(up % 3600 // 60)} min"))
+    except (OSError, ValueError):
+        pass
+    s = ctx.get("settings") or {}
+    try:
+        import calibration
+        identity = list(calibration.IDENTITY)
+    except Exception:  # noqa: BLE001
+        identity = [1, 0, 0, 0, 1, 0]
+    matrix = s.get("touch_matrix")
+    if matrix and list(matrix) != identity:
+        out.append(Check("ok", "System", "touch calibrated"))
+    elif os.name == "posix":
+        out.append(Check("todo", "System", "touch not calibrated", "taps may land beside the buttons", "Settings -> Calibrate touch", "calibrate"))
+    return out
+
+
+def check_network(ctx: dict) -> list[Check]:
+    out = []
+    try:
+        import library
+        host, ip = library.net_info()
+    except Exception:  # noqa: BLE001
+        host, ip = "soundjam", None
+    if ip:
+        out.append(Check("ok", "Network", f"{host}.local · {ip}", f"share: \\\\{host}\\SoundJam (user soundjam)"))
+    else:
+        out.append(Check("warn", "Network", "no network", "updates, the network share and kit downloads need one",
+                         "soundjam wifi \"SSID\" \"password\"  (SSH or keyboard)"))
+    txt = ctx.get("updates_text")
+    if txt:
+        low = str(txt).lower()
+        sev = "todo" if ("available" in low or "behind" in low or "new" in low) and "up to date" not in low else "info"
+        out.append(Check(sev, "Network", f"updates: {txt}", "", "Settings -> Check for updates" if sev == "todo" else "", "update" if sev == "todo" else ""))
+    return out
+
+
+def check_tracks(ctx: dict) -> list[Check]:
+    sess = ctx.get("tracks")
+    if sess is None:
+        return []
+    if not sess.available:
+        return [Check("warn", "Looper", "audio layers off", sess.why, "soundjam update installs numpy/scipy and pipewire-bin", "update")]
+    if not sess.started:
+        return [Check("info", "Looper", "audio layers start with the Loop page")]
+    if not sess.active:
+        return [Check("warn", "Looper", "audio layer engine not running", sess.error, "open the Loop page again; soundjam errors shows the reason")]
+    c = sess.client
+    out = [Check("ok", "Looper", sess.status_text)]
+    if c is not None and c.rt is not None and not c.rt_measured:
+        out.append(Check("warn", "Looper", "layer alignment is estimated, not measured", "the loopback test did not run",
+                         "Settings -> Restart Audio, then open the Loop page again"))
+    out.append(Check("info", "Looper", f"recording from: {sess.source_label()}"))
+    return out
+
+
+PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system,
+          check_network, check_tracks]
+
+
+def run_checks(ctx: dict | None = None) -> list[Check]:
+    ctx = ctx or {}
+    out: list[Check] = []
+    for probe in PROBES:
+        try:
+            out.extend(probe(ctx))
+        except Exception as exc:  # noqa: BLE001
+            out.append(Check("warn", "System", f"check {probe.__name__[6:]} crashed", f"{type(exc).__name__}: {exc}"[:160]))
+    out.sort(key=lambda c: (c.rank, c.area, c.title))
+    return out
+
+
+def summarize(checks: list[Check]) -> str:
+    n = {k: sum(1 for c in checks if c.status == k) for k in ORDER}
+    parts = []
+    if n["fail"]:
+        parts.append(f"{n['fail']} to fix")
+    if n["todo"]:
+        parts.append(f"{n['todo']} to do")
+    if n["warn"]:
+        parts.append(f"{n['warn']} to watch")
+    parts.append(f"{n['ok']} ok")
+    return " · ".join(parts)
+
+
+def report_text(checks: list[Check]) -> str:
+    lines = [f"SoundJam system check  {time.strftime('%Y-%m-%d %H:%M')}", summarize(checks), ""]
+    for c in checks:
+        lines.append(f"[{LABELS.get(c.status, c.status):5}] {c.area}: {c.title}")
+        if c.detail:
+            lines.append(f"        {c.detail}")
+        if c.fix:
+            lines.append(f"        -> {c.fix}")
+    return "\n".join(lines) + "\n"
+
+
+def save_report(checks: list[Check], settings: dict | None = None) -> Path | None:
+    try:
+        import library
+        root = library.library_dir(settings)
+        root.mkdir(parents=True, exist_ok=True)
+        p = root / "soundjam-system-check.txt"
+        p.write_text(report_text(checks), encoding="utf-8")
+        return p
+    except Exception:  # noqa: BLE001
+        return None
+
+
+__all__ = ["Check", "run_checks", "summarize", "report_text", "save_report", "missing_downloads", "LABELS"]

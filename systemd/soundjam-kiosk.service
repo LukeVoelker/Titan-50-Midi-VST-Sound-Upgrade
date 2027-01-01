@@ -10,9 +10,10 @@ After=systemd-user-sessions.service plymouth-quit-wait.service systemd-logind.se
 Wants=systemd-user-sessions.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service
-# 6 crashes within 2 minutes: stop looping (the restart loop pulls the screen back to tty1 every few
+# 6 crashes within 10 minutes: stop looping (the restart loop pulls the screen back to tty1 every few
 # seconds, which makes a text login impossible) and let soundjam-kiosk-failed show the log + a login.
-StartLimitIntervalSec=120
+# (10 minutes, not 2: a crash that comes 20 s into every start would otherwise never trip the limit.)
+StartLimitIntervalSec=600
 StartLimitBurst=6
 OnFailure=soundjam-kiosk-failed.service
 

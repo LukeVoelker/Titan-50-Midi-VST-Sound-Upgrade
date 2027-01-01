@@ -258,6 +258,8 @@ class MidiRouter(QObject):
         self._midi_out = None
         self._inputs: dict[str, object] = {}        # port name -> rtmidi.MidiIn
         self._events: deque[MonitorEvent] = deque(maxlen=200)
+        self._send_lock = threading.Lock()
+        self._last_ports: list[str] = []
         self._note_listeners: list[Callable[[int, int, int], None]] = []
         self._event_listeners: list[Callable[[str, int, int], None]] = []
         self._output_listeners: list[Callable[[list[int], float], None]] = []   # every message sent to the engine
@@ -357,13 +359,21 @@ class MidiRouter(QObject):
         """fn(message, monotonic_time) for everything routed to the engine (not for send_raw), MIDI thread."""
         self._output_listeners.append(fn)
 
-    def send_raw(self, msg: list[int]) -> None:
-        """Send straight to the engine, bypassing the route table and the listeners (the looper's playback)."""
-        if self._midi_out is not None:
+    def _raw_send(self, msg: list[int]) -> None:
+        """The one place that talks to rtmidi's output: its ALSA encoder is not thread-safe and the router thread,
+        the looper thread and the GUI all send."""
+        out = self._midi_out
+        if out is None:
+            return
+        with self._send_lock:
             try:
-                self._midi_out.send_message(msg)
+                out.send_message(msg)
             except Exception as exc:
                 log.error("send failed: %s", exc)
+
+    def send_raw(self, msg: list[int]) -> None:
+        """Send straight to the engine, bypassing the route table and the listeners (the looper's playback)."""
+        self._raw_send(msg)
 
     def add_event_listener(self, fn: Callable[[str, int, int], None]) -> None:
         """fn(kind, a, b): ('on', note, vel) ('off', note, 0) ('cc', cc, val) ('pb', bend14, 0)."""
@@ -433,10 +443,14 @@ class MidiRouter(QObject):
             return
         candidates = [p for p in ports if not any(x in p for x in IGNORED_INPUTS)]
         changed = False
-        # devices that vanished (USB unplug): rtmidi does not tell us, so compare names
+        # devices that vanished (USB unplug): rtmidi does not tell us, so compare names. A device that dropped and
+        # came back between two polls keeps its name but lost its subscription: any churn in the list re-opens all.
+        churn = ports != self._last_ports
+        self._last_ports = list(ports)
         for name in list(self._inputs):
-            if name not in ports:
-                log.warning("MIDI input '%s' disappeared", name)
+            if name not in ports or churn:
+                if name not in ports:
+                    log.warning("MIDI input '%s' disappeared", name)
                 self._close_input(name, emit=False)
                 changed = True
         for idx, name in enumerate(ports):
@@ -488,11 +502,7 @@ class MidiRouter(QObject):
             log.error("route error for %s: %s", msg, exc)
 
     def _send(self, msg: list[int]) -> None:
-        if self._midi_out is not None:
-            try:
-                self._midi_out.send_message(msg)
-            except Exception as exc:
-                log.error("send failed: %s", exc)
+        self._raw_send(msg)
         if self._output_listeners:
             now = time.monotonic()
             for fn in self._output_listeners:

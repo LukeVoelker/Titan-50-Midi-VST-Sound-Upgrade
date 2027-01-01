@@ -139,8 +139,8 @@ def snapshot(kind: str, path: Path, now: float | None = None) -> Entry:
         except OSError:
             busy = True
             return
-        if fp.name.lower().endswith(PARTIAL_SUFFIXES) or now - st.st_mtime < SETTLE_SECONDS:
-            busy = True
+        if fp.name.lower().endswith(PARTIAL_SUFFIXES) or 0 <= now - st.st_mtime < SETTLE_SECONDS:
+            busy = True            # (a file dated in the future - PC clock ahead of the NUC - is not "still copying")
         h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
         size += st.st_size
         nfiles += 1
@@ -197,10 +197,7 @@ def load_state(path: Path = STATE_FILE) -> dict:
 
 
 def save_state(state: dict, path: Path = STATE_FILE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    config._atomic_write_json(path, state)
 
 
 def pending(entries: dict[str, Entry], state: dict, previous: dict[str, Entry] | None, previous_age: float,
@@ -393,9 +390,7 @@ def remove_presets_under(kits_file: Path, folder: Path) -> list[str]:
                 keep.append(k)
         doc[key] = keep
     if removed:
-        tmp = kits_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, kits_file)
+        config._atomic_write_json(kits_file, doc)
     return removed
 
 

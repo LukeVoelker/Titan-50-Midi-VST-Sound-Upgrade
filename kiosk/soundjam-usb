@@ -15,14 +15,15 @@ HOME_DIR="$(getent passwd "$KUSER" | cut -d: -f6)"
 LIB="${SOUNDJAM_LIBRARY_DIR:-${LIBRARY_DIR:-$HOME_DIR/soundjam-library}}"
 MNT=/mnt/soundjam-usb
 QUIET=0; [ "${1:-}" = "--quiet" ] && QUIET=1
-copied=0; found=0; mounted_by_us=""
+copied=0; found=0; failed=0; mounted_by_us=""
 cleanup() { [ -n "$mounted_by_us" ] && umount "$MNT" 2>/dev/null; return 0; }
 trap cleanup EXIT
 
 sync_dir() {  # <src> <dst> <label> <total files>: rsync in the background, a progress line every few seconds
     local src="$1" dst="$2" label="$3" total="$4" log="/run/soundjam-usb-rsync.log" pid rc n mb
-    rsync -rlt --no-perms --chown="$KUSER:$KUSER" --exclude 'System Volume Information' --exclude '.*' \
-          --exclude '__MACOSX' --exclude 'Thumbs.db' "$src/" "$dst/" >"$log" 2>&1 &
+    # -u + modify-window: a file already in the library is replaced only by a newer one (FAT keeps 2 s mtimes)
+    rsync -rltu --modify-window=2 --no-perms --chown="$KUSER:$KUSER" --exclude 'System Volume Information' \
+          --exclude '.*' --exclude '__MACOSX' --exclude 'Thumbs.db' "$src/" "$dst/" >"$log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         sleep 4
@@ -49,18 +50,23 @@ try_root() {  # <candidate folder>: copy its Drums/Keys/Guitar/Plugins, return 1
         echo "-- $k: $n files, ${mb:-?} MB - copying (a USB 2 stick manages about 20 MB a second)"
         mkdir -p "$LIB/$k"
         chown "$KUSER:$KUSER" "$LIB" "$LIB/$k"
-        sync_dir "$c/$k" "$LIB/$k" "$k" "$n" && copied=$((copied + n))
-        echo "-- $k: done"
+        if sync_dir "$c/$k" "$LIB/$k" "$k" "$n"; then
+            copied=$((copied + n)); echo "-- $k: done"
+        else
+            failed=1; echo "-- $k: NOT complete (rsync reported an error, see above)"
+        fi
     done
     return 0
 }
 
 for disk in $(lsblk -dnpo NAME,TRAN 2>/dev/null | awk '$2=="usb"{print $1}'); do
-    for part in $(lsblk -nrpo NAME,TYPE "$disk" 2>/dev/null | awk '$2=="part"{print $1}'); do
-        mp="$(lsblk -nrpo MOUNTPOINT "$part" 2>/dev/null | head -n1)"
+    parts="$(lsblk -nrpo NAME,TYPE "$disk" 2>/dev/null | awk '$2=="part"{print $1}')"
+    [ -n "$parts" ] || parts="$disk"            # a stick formatted without a partition table
+    for part in $parts; do
+        mp="$(findmnt -nro TARGET "$part" 2>/dev/null | head -n1)"     # real path, even with spaces in it
         if [ -z "$mp" ]; then
             mkdir -p "$MNT"
-            if mount -o ro "$part" "$MNT" 2>/dev/null || mount -t ntfs3 -o ro "$part" "$MNT" 2>/dev/null; then
+            if mount -o ro "$part" "$MNT" 2>/dev/null || mount -t ntfs3 -o ro,force "$part" "$MNT" 2>/dev/null; then
                 mp="$MNT"; mounted_by_us=1
             else
                 echo "-- cannot mount $part"; continue
@@ -80,6 +86,10 @@ done
 if [ $found -eq 0 ]; then
     [ $QUIET -eq 1 ] || echo "No USB stick with Drums / Keys / Guitar / Plugins folders found."
     exit 4
+fi
+if [ "$failed" -ne 0 ]; then
+    echo "== some folders did not copy completely ($copied files arrived). Run the import again."
+    exit 1
 fi
 echo "== copied into $LIB ($copied files). SoundJam picks new items up within a minute."
 exit 0

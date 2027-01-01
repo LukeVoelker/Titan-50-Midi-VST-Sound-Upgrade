@@ -352,7 +352,7 @@ def classify_stereo(ports: list[pw.Port], override: dict | None = None) -> tuple
     rest = [p for p in ports if p.id not in used]
     if not left and len(rest) == 2:
         return [rest[0]], [rest[1]]
-    for p in rest:          # mono channels -> centre
+    for p in rest:          # mono channels (kick, snare, hi-hat mics) -> centre
         left.append(p)
         right.append(p)
     return left, right
@@ -731,17 +731,44 @@ class EngineManager(QObject):
                 return
             self._set(detail="Loading effects...", fx=fx_display_name(active_fx_name(kit, self.settings)))
             try:
-                self._spawn("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2], needs_midi_in=False, needs_audio_in=True)
+                fx = self._spawn("fx", fx_cmd[0], fx_cmd[1], fx_cmd[2], needs_midi_in=False, needs_audio_in=True)
             except OSError as exc:
                 self._set(warning=f"could not start effects: {exc}", fx="")
                 self._relink_safe()
                 return
-            graph = self._wait_ready(gen, 30.0, "Loading effects...")
+            graph = self._wait_fx_ready(fx, gen, 30.0)
             if graph is None:
                 return
             detail, warning = self._ensure_links(graph)
             if gen == self._gen:
                 self._set(EngineState.RUNNING, detail, warning=warning)
+
+    def _wait_fx_ready(self, fx: Managed, gen: int, timeout: float) -> pw.Graph | None:
+        """Wait for the effects stage's ports. If it dies or never shows up, drop the effects stage only:
+        the instrument keeps playing straight into the output (with a warning), instead of going silent."""
+        started = time.monotonic()
+        while time.monotonic() - started < timeout:
+            if gen != self._gen:
+                return None
+            if fx.proc.poll() is not None:
+                break
+            try:
+                graph = pw.dump()
+            except pw.PipeWireError:
+                time.sleep(0.5)
+                continue
+            self._attach_nodes(graph)
+            if fx.ready():
+                return graph
+            time.sleep(0.2)
+        with self._proc_lock:
+            self._procs = [m for m in self._procs if m is not fx]
+        self._kill_process(fx.proc)
+        why = self._error_summary() or "no ports after %ds" % int(timeout)
+        log.warning("effects chain failed, playing without it: %s", why)
+        self._set(EngineState.RUNNING, warning=f"effects off: {why}"[:160], fx="")
+        self._relink_safe()
+        return None
 
     def _run_restart_audio(self, kit: dict | None, gen: int) -> None:
         with self._start_lock:

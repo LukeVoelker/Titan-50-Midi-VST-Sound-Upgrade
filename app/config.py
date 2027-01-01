@@ -17,6 +17,8 @@ import logging
 import os
 import re
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -137,13 +139,28 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+_WRITE_LOCK = threading.Lock()
+
+
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-    os.replace(tmp, path)
+    """Serialise first (a snapshot: the GUI may mutate the dict meanwhile), write a private temp file next to the
+    target, fsync, then rename. Several threads save settings; the lock keeps their files apart."""
+    text = json.dumps(copy.deepcopy(data), indent=2, ensure_ascii=False) + "\n"
+    with _WRITE_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 # --------------------------------------------------------------------------- #
@@ -171,7 +188,7 @@ def load_settings() -> dict[str, Any]:
 def save_settings(settings: dict[str, Any]) -> None:
     try:
         _atomic_write_json(SETTINGS_FILE, settings)
-    except OSError as exc:
+    except (OSError, TypeError, ValueError, RuntimeError) as exc:
         log.error("could not save settings: %s", exc)
 
 

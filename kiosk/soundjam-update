@@ -11,6 +11,10 @@ set -uo pipefail
 # shellcheck disable=SC1091
 [ -r /etc/soundjam/kiosk.conf ] && . /etc/soundjam/kiosk.conf
 APP_DIR="${APP_DIR:-/opt/soundjam}"
+# setup.sh reads these from the environment: keep the first install's choices (X11 backend, library folder)
+export BACKEND="${BACKEND:-cage}" LIBRARY_DIR="${LIBRARY_DIR:-}"
+SETUP_OPTS="${SETUP_OPTS:-}"
+exec </dev/null            # nothing here may wait for a keyboard (dpkg prompts, git credential helpers)
 SRC="${SRC_DIR:-$APP_DIR}"
 KUSER="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null || true)"
 KUSER="${KUSER:-${SUDO_USER:-soundjam}}"
@@ -57,12 +61,21 @@ if [ "$base" = none ] || ! g cat-file -e "$base" 2>/dev/null \
    || g diff --name-only "$base" "$after" 2>/dev/null | grep -qE '^(setup\.sh|requirements\.txt)$'; then
     SKIP=""          # the package list may have changed: let setup.sh run apt
 fi
-echo "-- reinstalling  (setup.sh ${SKIP:-with apt})"
+echo "-- reinstalling  (setup.sh ${SKIP:-with apt}${SETUP_OPTS:+ $SETUP_OPTS})"
+# setup.sh replaces $APP_DIR early; keep a copy so a failure later on really leaves the old version running
+rm -rf "$APP_DIR.prev"
+cp -a "$APP_DIR" "$APP_DIR.prev" 2>/dev/null || true
 # shellcheck disable=SC2086
-if ! bash "$SRC/setup.sh" --user "$KUSER" $SKIP; then
-    echo "setup.sh failed - the previous version keeps running"
+if ! bash "$SRC/setup.sh" --user "$KUSER" $SKIP $SETUP_OPTS; then
+    if [ -d "$APP_DIR.prev/app" ]; then
+        rsync -a --delete "$APP_DIR.prev/" "$APP_DIR/" && echo "setup.sh failed - the previous version was put back"
+    else
+        echo "setup.sh failed"
+    fi
+    rm -rf "$APP_DIR.prev"
     exit 1
 fi
+rm -rf "$APP_DIR.prev"
 echo "$after" > "$DEPLOYED_FILE"
 if [ $RESTART -eq 1 ]; then
     echo "-- restarting SoundJam"

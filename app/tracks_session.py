@@ -328,7 +328,8 @@ class TracksSession:
         self.on_change()
 
     # ---- tracks ------------------------------------------------------------
-    def set_track(self, tid: str, **kw) -> None:
+    def set_track(self, tid: str, save: bool = True, **kw) -> None:
+        """Change a track's mix settings (live in the engine); save=False while a slider is being dragged."""
         with self.lock:
             song = self.song
             t = song.get(tid) if song else None
@@ -346,9 +347,17 @@ class TracksSession:
                 elif k == "name":
                     t.name = str(v).strip()[:40] or t.name
             song.touch()
-            song.save()
+            if save:
+                song.save()
             if self.client is not None:
                 self.client.mix(tid, **_mix_kwargs(t))
+        if save:
+            self.on_change()
+
+    def save_song(self) -> None:
+        with self.lock:
+            if self.song is not None:
+                self.song.save()
         self.on_change()
 
     def remove_track(self, tid: str) -> None:

@@ -42,64 +42,93 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# Downloads go to NAME.part and are renamed when complete, so a dropped connection or a reboot never leaves a
+# truncated archive that would be mistaken for the real thing. A kit that fails is reported and the next one is
+# still tried; the exit code says whether everything arrived.
+FAILED=""
 fetch() { # url dest
     echo "==> $1"
-    curl -L --fail --retry 3 -C - -o "$2" "$1"
+    if curl -L --fail --retry 3 -C - -o "$2.part" "$1"; then
+        mv -f "$2.part" "$2"
+    else
+        echo "   download failed ($1)"; return 1
+    fi
 }
+need_unzip() { command -v unzip >/dev/null 2>&1 || { echo "   unzip missing: sudo apt install unzip"; return 1; }; }
 
-if [ $want_drums -eq 1 ]; then
-    f="$KITS/salamander_drumkit_v1.tar.7z"
-    [ -f "$f" ] || fetch "https://download.linuxaudio.org/musical-instrument-libraries/sfz/salamander_drumkit_v1.tar.7z" "$f"
+kit_drums() {
+    local f="$KITS/salamander_drumkit_v1.tar.7z" SEVENZ d
+    [ -f "$f" ] || fetch "https://download.linuxaudio.org/musical-instrument-libraries/sfz/salamander_drumkit_v1.tar.7z" "$f" || return 1
     if [ ! -d "$KITS/salamander_drumkit_v1" ]; then
         SEVENZ="$(command -v 7z || command -v 7zz || true)"
-        (cd "$KITS" && "$SEVENZ" x -y "$f" >/dev/null && tar -xf salamander_drumkit_v1.tar 2>/dev/null && rm -f salamander_drumkit_v1.tar) || true
+        [ -n "$SEVENZ" ] || { echo "   7-Zip missing: sudo apt install 7zip"; return 1; }
+        (cd "$KITS" && "$SEVENZ" x -y "$f" >/dev/null && tar -xf salamander_drumkit_v1.tar && rm -f salamander_drumkit_v1.tar) \
+            || { echo "   could not unpack $f (delete it and run again)"; return 1; }
         d="$(find "$KITS" -maxdepth 2 -iname 'salamander*' -type d | head -n1)"
-        [ -n "$d" ] && [ "$d" != "$KITS/salamander_drumkit_v1" ] && mv "$d" "$KITS/salamander_drumkit_v1" || true
+        [ -n "$d" ] && [ "$d" != "$KITS/salamander_drumkit_v1" ] && mv "$d" "$KITS/salamander_drumkit_v1"
     fi
     echo "   SFZ files:"; find "$KITS" -maxdepth 3 -iname '*.sfz' -path '*alamander*' | sed 's/^/     /'
-fi
+}
 
-if [ $want_dg -eq 1 ]; then
-    f="$KITS/DRSKit2_1.zip"
-    [ -f "$f" ] || fetch "https://drumgizmo.org/kits/DRSKit/DRSKit2_1.zip" "$f"
-    [ -d "$KITS/DRSKit" ] || (cd "$KITS" && unzip -q -o "$f")
-    echo "   kit xml:"; find "$KITS" -maxdepth 3 -iname 'DRSKit*.xml' | sed 's/^/     /'
-fi
+kit_zip() {  # name url folder xml-pattern
+    local f="$KITS/$1"
+    [ -f "$f" ] || fetch "$2" "$f" || return 1
+    if [ ! -d "$KITS/$3" ]; then
+        need_unzip || return 1
+        (cd "$KITS" && unzip -q -o "$f") || { echo "   could not unpack $f (delete it and run again)"; rm -f "$f"; return 1; }
+    fi
+    echo "   kit xml:"; find "$KITS" -maxdepth 3 -iname "$4" | sed 's/^/     /'
+}
 
-if [ $want_crocell -eq 1 ]; then
-    f="$KITS/CrocellKit1_1.zip"
-    [ -f "$f" ] || fetch "https://drumgizmo.org/kits/CrocellKit/CrocellKit1_1.zip" "$f"
-    [ -d "$KITS/CrocellKit" ] || (cd "$KITS" && unzip -q -o "$f")
-    echo "   kit xml:"; find "$KITS" -maxdepth 3 -iname 'CrocellKit*.xml' | sed 's/^/     /'
-fi
+kit_git() {  # folder url
+    [ -d "$INST/$1" ] || git clone --depth 1 "$2" "$INST/$1" || return 1
+    echo "   SFZ files:"; find "$INST/$1" -maxdepth 2 -iname '*.sfz' | sed 's/^/     /'
+}
 
-if [ $want_piano -eq 1 ]; then
-    [ -d "$INST/SalamanderGrandPiano" ] || git clone --depth 1 https://github.com/sfzinstruments/SalamanderGrandPiano "$INST/SalamanderGrandPiano"
-    echo "   SFZ files:"; find "$INST/SalamanderGrandPiano" -maxdepth 2 -iname '*.sfz' | sed 's/^/     /'
-fi
-
-if [ $want_rhodes -eq 1 ]; then
-    [ -d "$INST/jRhodes3c" ] || git clone --depth 1 https://github.com/sfzinstruments/jlearman.jRhodes3c "$INST/jRhodes3c"
-    echo "   SFZ files:"; find "$INST/jRhodes3c" -maxdepth 2 -iname '*.sfz' | sed 's/^/     /'
-    echo "   add to kits.json keys: {\"name\": \"Rhodes\", \"engine\": \"sfizz\", \"path\": \"~/instruments/jRhodes3c/*.sfz\", \"midi_map\": {\"force_channel\": 1}}"
-fi
-if [ $want_tron -eq 1 ]; then
-    f="$INST/sforzatron.zip"
-    [ -f "$f" ] || fetch "https://s3.amazonaws.com/sforzando/FreeSounds/Plogue_sforzatron_v11.zip" "$f"
-    if [ ! -d "$INST/sforzatron/Samples" ]; then
-        mkdir -p "$INST/sforzatron" && (cd "$INST/sforzatron" && unzip -q -o "$f")
+kit_tron() {
+    local f="$INST/sforzatron.zip" mapdir m name
+    [ -f "$f" ] || fetch "https://s3.amazonaws.com/sforzando/FreeSounds/Plogue_sforzatron_v11.zip" "$f" || return 1
+    if [ ! -d "$INST/sforzatron/Samples" ] && [ -z "$(find "$INST/sforzatron" -maxdepth 3 -type d -name Samples 2>/dev/null)" ]; then
+        need_unzip || return 1
+        mkdir -p "$INST/sforzatron" && (cd "$INST/sforzatron" && unzip -q -o "$f") \
+            || { echo "   could not unpack $f (delete it and run again)"; rm -f "$f"; return 1; }
     fi
     # The tape mappings use a $sample_dir variable defined by Plogue's main program file;
-    # write tiny wrapper SFZs that define it and include each mapping.
+    # write tiny wrapper SFZs that define it and include each mapping (wherever the zip put them).
+    mapdir="$(find "$INST/sforzatron" -type d -path '*Programs/mappings' | head -n1)"
+    [ -n "$mapdir" ] || { echo "   no Programs/mappings folder inside $INST/sforzatron"; return 1; }
     mkdir -p "$INST/sforzatron/SoundJam"
-    for m in "$INST/sforzatron/Programs/mappings/"*.sfz; do
+    local rel_map rel_samples
+    rel_map="$(realpath --relative-to="$INST/sforzatron/SoundJam" "$mapdir")"
+    rel_samples="$(realpath --relative-to="$INST/sforzatron/SoundJam" "$(dirname "$(dirname "$mapdir")")/Samples")"
+    shopt -s nullglob
+    for m in "$mapdir"/*.sfz; do
         name="$(basename "$m")"
-        printf '// SoundJam wrapper for the Plogue sforzatron Mellotron tape "%s" (samples: Taijiguy, M400S #500)\n#define $sample_dir ../Samples\n#include "../Programs/mappings/%s"\n' "${name%.sfz}" "$name" \
-            > "$INST/sforzatron/SoundJam/$name"
+        printf '// SoundJam wrapper for the Plogue sforzatron Mellotron tape "%s" (samples: Taijiguy, M400S #500)\n#define $sample_dir %s\n#include "%s/%s"\n' \
+            "${name%.sfz}" "$rel_samples" "$rel_map" "$name" > "$INST/sforzatron/SoundJam/$name"
     done
+    shopt -u nullglob
     echo "   Mellotron tapes:"; ls "$INST/sforzatron/SoundJam/" | sed 's/^/     /'
+}
+
+run_kit() {  # label function args...
+    local label="$1"; shift
+    echo "-- $label"
+    if ! "$@"; then FAILED="$FAILED $label"; fi
+}
+[ $want_drums -eq 1 ] && run_kit "Salamander drums" kit_drums
+[ $want_dg -eq 1 ] && run_kit "DRSKit" kit_zip DRSKit2_1.zip "https://drumgizmo.org/kits/DRSKit/DRSKit2_1.zip" DRSKit 'DRSKit*.xml'
+[ $want_crocell -eq 1 ] && run_kit "Crocell kit" kit_zip CrocellKit1_1.zip "https://drumgizmo.org/kits/CrocellKit/CrocellKit1_1.zip" CrocellKit 'CrocellKit*.xml'
+[ $want_piano -eq 1 ] && run_kit "Salamander piano" kit_git SalamanderGrandPiano https://github.com/sfzinstruments/SalamanderGrandPiano
+[ $want_rhodes -eq 1 ] && run_kit "jRhodes" kit_git jRhodes3c https://github.com/sfzinstruments/jlearman.jRhodes3c
+[ $want_tron -eq 1 ] && run_kit "Mellotron" kit_tron
+if [ -n "$FAILED" ]; then
+    echo "NOT complete:$FAILED  - check the network (soundjam net) and run again; partial downloads resume."
+    KITS_RC=1
+else
+    KITS_RC=0
 fi
-echo "done - tap Settings -> Reload kits.json in SoundJam (or restart) and the presets will find the files."
+echo "done - tap Settings -> Reload in SoundJam (or wait a minute) and the presets find the files."
 
 # ----------------------------------------------------------------------------- vendor plugins
 # A vendor folder (or its zip / tar.gz) carries the vendor's own per-user install.sh, which
@@ -192,3 +221,4 @@ if [ $want_ds -eq 1 ]; then
     vendor_plugin "Decent Sampler" 'Decent_Sampler*' "$DS_SRC" decentsampler "$HOME/.vst3/DecentSampler.vst3" "https://www.decentsamples.com/product/decent-sampler-plugin/, free (email form), Linux static x86-64" \
         "Keys preset 'Decent Sampler': Settings -> Show plugin UI to open a library once, then Save plugin state." || exit 1
 fi
+exit "${KITS_RC:-0}"

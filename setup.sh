@@ -104,7 +104,9 @@ filter_pkgs() {       # drop names this distro does not have, warn about them
 
 # apt: wait for the unattended-upgrades lock a fresh Ubuntu holds for minutes after boot, make sure the
 # "universe" component (Carla, the plugins, jalv) is enabled, and never hide apt's own error text
-APT="apt-get -o DPkg::Lock::Timeout=900"
+# --force-confdef/confold: never stop at a "keep or replace this config file?" question (nobody is at the keyboard
+# when `soundjam update` runs setup.sh from the touch screen)
+APT="apt-get -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 # the Python side of the UI: Qt bindings, MIDI, process stats, and numpy/scipy for the looper's audio layers and
 # the demo recorder (apt names; pip names are in requirements.txt)
 PYQT_PKGS="python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-rtmidi python3-psutil python3-numpy python3-scipy"
@@ -222,7 +224,7 @@ install_sfizz || true
 log "installing SoundJam to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 if [ "$(readlink -f "$SRC_DIR")" != "$(readlink -f "$INSTALL_DIR")" ]; then
-    rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude '*.png' --exclude vendor \
+    rsync -a --delete --exclude .git --exclude venv --exclude '__pycache__' --exclude 'docs/' --exclude vendor \
           "$SRC_DIR/" "$INSTALL_DIR/"
 fi
 chmod +x "$INSTALL_DIR"/kiosk/soundjam-kiosk "$INSTALL_DIR"/kiosk/run-app.sh "$INSTALL_DIR"/kiosk/xinitrc \
@@ -294,8 +296,8 @@ JACK_CONF_SRC="$(ls /usr/share/doc/pipewire/examples/ld.so.conf.d/pipewire-jack-
 if [ -n "$JACK_CONF_SRC" ]; then
     cp "$JACK_CONF_SRC" /etc/ld.so.conf.d/
 else
-    JACK_DIR="$(dirname "$(dpkg -L pipewire-jack 2>/dev/null | grep '/jack/libjack.so.0$' | head -n1)" 2>/dev/null || true)"
-    [ -n "$JACK_DIR" ] && echo "$JACK_DIR" > /etc/ld.so.conf.d/pipewire-jack.conf
+    JACK_LIB="$(dpkg -L pipewire-jack 2>/dev/null | grep '/jack/libjack.so.0$' | head -n1 || true)"
+    [ -n "$JACK_LIB" ] && dirname "$JACK_LIB" > /etc/ld.so.conf.d/pipewire-jack.conf    # (dirname "" would be ".")
 fi
 ldconfig
 
@@ -396,7 +398,16 @@ as_user env SRC_DIR="$SRC_DIR" APP_DIR="$INSTALL_DIR" SOUNDJAM_LIBRARY_DIR="$LIB
 loginctl enable-linger "$SOUNDJAM_USER" >/dev/null 2>&1 || true
 if [ -d "/run/user/$USER_UID" ]; then
     as_user env XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user enable --now pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
-    as_user env XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user restart pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+    if ! systemctl is-active --quiet soundjam-kiosk.service; then
+        # (not while the instrument is playing: the kiosk restart at the end of an update is enough)
+        as_user env XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user restart pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+    fi
+fi
+
+# keep the update log from growing forever
+if [ -d /etc/logrotate.d ]; then
+    printf '/var/log/soundjam-update.log {\n    weekly\n    rotate 4\n    size 2M\n    compress\n    missingok\n    notifempty\n}\n' \
+        > /etc/logrotate.d/soundjam
 fi
 
 # ----------------------------------------------------------------------------- startup song
@@ -422,11 +433,23 @@ mkdir -p /etc/soundjam
 if [ ! -f /etc/soundjam/kiosk.conf ]; then
     install -m 644 "$SRC_DIR/config/kiosk.conf" /etc/soundjam/kiosk.conf
 fi
-sed -i -E "s/^BACKEND=.*/BACKEND=$BACKEND/; s|^APP_DIR=.*|APP_DIR=$INSTALL_DIR|" /etc/soundjam/kiosk.conf
-grep -q '^SRC_DIR=' /etc/soundjam/kiosk.conf && sed -i -E "s|^SRC_DIR=.*|SRC_DIR=$SRC_DIR|" /etc/soundjam/kiosk.conf \
-    || printf '\n# source checkout used by `soundjam update`\nSRC_DIR=%s\n' "$SRC_DIR" >> /etc/soundjam/kiosk.conf
-grep -q '^LIBRARY_DIR=' /etc/soundjam/kiosk.conf && sed -i -E "s|^LIBRARY_DIR=.*|LIBRARY_DIR=$LIBRARY_DIR|" /etc/soundjam/kiosk.conf \
-    || printf '\n# the SoundJam Library (Drums/Keys/Guitar/Plugins), shared as \\\\<host>\\SoundJam\nLIBRARY_DIR=%s\n' "$LIBRARY_DIR" >> /etc/soundjam/kiosk.conf
+set_conf() {  # KEY VALUE [comment]: KEY=VALUE (shell-quoted, so paths with spaces survive being sourced)
+    local key="$1" val; val="$(printf '%q' "$2")"
+    if grep -q "^$key=" /etc/soundjam/kiosk.conf; then
+        sed -i -E "s|^$key=.*|$key=$val|" /etc/soundjam/kiosk.conf
+    else
+        printf '\n%s%s=%s\n' "${3:+# $3
+}" "$key" "$val" >> /etc/soundjam/kiosk.conf
+    fi
+}
+set_conf BACKEND "$BACKEND"
+set_conf APP_DIR "$INSTALL_DIR"
+set_conf SRC_DIR "$SRC_DIR" 'source checkout used by `soundjam update`'
+set_conf LIBRARY_DIR "$LIBRARY_DIR" 'the SoundJam Library (Drums/Keys/Guitar/Plugins), shared as \\<host>\SoundJam'
+SETUP_OPTS=""
+[ "$KEEP_PASSWORDS" -eq 1 ] && SETUP_OPTS="$SETUP_OPTS --keep-passwords"
+[ "$WITH_SHARE" -eq 0 ] && SETUP_OPTS="$SETUP_OPTS --no-share"
+set_conf SETUP_OPTS "${SETUP_OPTS# }" 'flags `soundjam update` passes to setup.sh again'
 SESSION_TYPE=wayland; [ "$BACKEND" = "openbox" ] && SESSION_TYPE=x11
 sed "s/@SOUNDJAM_USER@/$SOUNDJAM_USER/g; s/@SESSION_TYPE@/$SESSION_TYPE/g" \
     "$SRC_DIR/systemd/soundjam-kiosk.service" > /etc/systemd/system/soundjam-kiosk.service
