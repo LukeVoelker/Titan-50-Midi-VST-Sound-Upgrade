@@ -47,10 +47,10 @@ grep -v -E ' (INFO|DEBUG) ' "$LOG" | grep -v '^$' | tail -n 12 | cut -c1-110 | s
 if have journalctl; then
     line; echo "== kernel: crashes (segfault/trap lines) this boot"
     journalctl -k -b --no-pager -o cat 2>/dev/null | grep -i -E 'segfault|general protection|trap |oom-kill|Out of memory' | tail -n 5 | cut -c1-110 | sed 's/^/   /'
-    line; echo "== kiosk service: what the app/compositor printed this boot (systemd noise removed)"
-    journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
-        | grep -v -E '^(Starting|Started|Stopped|Stopping) |Scheduled restart|Main process exited|Failed with result|Consumed|session (opened|closed)|Start request repeated|start-limit' \
-        | tail -n 12 | cut -c1-110 | sed 's/^/   /'
+    line; echo "== kiosk: what the compositor/app printed this boot (journalctl -t soundjam-kiosk; the unit itself only has systemd lines)"
+    journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
+        | grep -v -E 'seatd.sock|Backend .seatd. failed|^$' | tail -n 14 | cut -c1-110 | sed 's/^/   /'
+    echo "   service: $(systemctl is-active soundjam-kiosk.service 2>/dev/null), $(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep -c 'Main process exited') exits this boot"
     line; echo "== other errors this boot (cage, wayland, drm, pipewire, python)"
     journalctl -b -p warning --no-pager -o short 2>/dev/null | grep -i -E 'cage|wayland|wlr|drm|i915|pipewire|wireplumber|python|Qt' \
         | grep -v -E 'soundjam-kiosk.service: (Main process|Failed|Scheduled)' | tail -n 8 | cut -c1-110 | sed 's/^/   /'

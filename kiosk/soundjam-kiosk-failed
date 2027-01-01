@@ -7,10 +7,14 @@ set -u
 mkdir -p /run/soundjam
 REPORT=/run/soundjam/issue
 USER_NAME="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null)"
-RESTARTS="$(systemctl show -p NRestarts --value soundjam-kiosk.service 2>/dev/null)"
-LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
-      | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|soundjam-kiosk: starting|^$' \
-      | tail -n 18)"
+RESTARTS="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep -c 'Main process exited' || echo '?')"
+# what the compositor / app printed: filed under the login session, found by the stream's identifier (-t),
+# not under the unit (-u), which only has systemd's own lines
+LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
+      | grep -v -E 'seatd.sock|Backend .seatd. failed|soundjam-kiosk: starting|^$' | tail -n 18)"
+[ -n "$LOG" ] || LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
+      | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|session (opened|closed)|Triggering OnFailure|^$' \
+      | tail -n 12)"
 {
     printf '\n  SoundJam could not start: the app crashed %s times in a row. Last log lines:\n\n' "${RESTARTS:-several}"
     # agetty treats backslash as an escape in the issue file: double them; keep lines inside 800x480 (100 cols)

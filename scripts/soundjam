@@ -38,7 +38,7 @@ case "${1:-status}" in
         echo "  network:  $(hostname).local  $(hostname -I 2>/dev/null)  share: \\\\$(hostname)\\SoundJam -> ${LIBRARY_DIR:-$KHOME/soundjam-library}"
         pgrep -a -f 'sfizz_jack|drumgizmo|fluidsynth|carla-bridge|carla-rack' | sed 's/^/  engine: /' || echo "  engine: none running"
         ;;
-    logs)   journalctl -u soundjam-kiosk.service -f -n 100 ;;
+    logs)   journalctl -f -n 100 -t soundjam-kiosk -u soundjam-kiosk.service ;;   # -t: the app's own output (filed under the login session)
     doctor) bash "$APP_DIR/scripts/doctor.sh" ;;
     net)    # is the instrument on the network? (addresses, gateway, name resolution)
             ip -br addr 2>/dev/null | grep -v '^lo '
@@ -62,9 +62,9 @@ case "${1:-status}" in
             ip -4 -br addr show "$WIFI_IF" 2>/dev/null | grep -qE '[0-9]+\.' && echo "connected: $(ip -4 -br addr show "$WIFI_IF" | awk '{print $3}')  ($(hostname).local)" \
                 || echo "no address yet: wrong password, or the adapter needs firmware (check: soundjam net, journalctl -u wpa_supplicant@$WIFI_IF -n 20)" ;;
     errors) # what went wrong since boot, short enough for a photo
-            journalctl -u soundjam-kiosk.service -b --no-pager -o cat \
-              | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit' \
-              | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated' | tail -n 40 ;;
+            journalctl -b --no-pager -o cat -t soundjam-kiosk -u soundjam-kiosk.service \
+              | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit|^  File |^[A-Za-z]*Error' \
+              | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated|seatd.sock|Backend .seatd.' | tail -n 40 ;;
     restart) sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting" ;;
     stop)   sudo systemctl stop soundjam-kiosk.service ;;
     start)  sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl start soundjam-kiosk.service ;;
