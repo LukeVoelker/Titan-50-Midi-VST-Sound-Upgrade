@@ -2579,6 +2579,14 @@ def main() -> int:
     if windowed:
         win.resize(w, h)
         win.show()
+    elif app.platformName().startswith("wayland"):
+        # Cage 0.2.x (Ubuntu 26.04, wlroots 0.19) aborts with "Assertion `surface->initialized' failed" when a
+        # client asks for fullscreen before its first commit, which is exactly what showFullScreen() does under
+        # Qt Wayland. Cage maximises every window to the output anyway, so a frameless window at screen size is
+        # the same thing without the crash (the kiosk also sets QT_WAYLAND_DISABLE_WINDOWDECORATION=1).
+        win.setWindowFlags(win.windowFlags() | Qt.WindowType.FramelessWindowHint)
+        win.resize(w, h)
+        win.show()
     else:
         win.showFullScreen()
     win.apply_cursor()
