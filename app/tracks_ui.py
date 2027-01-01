@@ -1696,9 +1696,12 @@ class DemosPage(QWidget):
 class CrashReportDialog(QDialog):
     """The whole crash report on the panel, big enough to photograph: monospace, wrapped, scrolls by finger."""
 
+    ready = Signal(str)          # the report text, from the worker thread to the screen
+
     def __init__(self, win):
         super().__init__(win)
         self.win = win
+        self.ready.connect(self._show)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setFixedSize(win.width() or px(800), win.height() or px(480))
@@ -1738,7 +1741,7 @@ class CrashReportDialog(QDialog):
                 text = health.crash_report(self.win.settings)
             except Exception as exc:  # noqa: BLE001
                 text = f"could not build the report: {exc}"
-            QTimer.singleShot(0, lambda: self._show(text))
+            self.ready.emit(text)                      # a signal: a timer made in this thread would never fire
         threading.Thread(target=work, name="crash-report", daemon=True).start()
 
     def _show(self, text: str) -> None:

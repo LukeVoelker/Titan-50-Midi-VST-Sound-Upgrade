@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
@@ -184,6 +185,18 @@ class PluginWindowFlow(unittest.TestCase):
         self.assertEqual(handle.left(), groove.left())
         self.assertEqual(sl._value_at(sl.width() - 1), sl.maximum())
         self.assertEqual(sl._value_at(0), sl.minimum())
+
+    def test_crash_report_dialog_fills_in(self):
+        import tracks_ui
+        d = tracks_ui.CrashReportDialog(self.win)
+        d.show()
+        deadline = time.time() + 15
+        while d.status_lbl.text().startswith("reading") and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        self.assertTrue(d.text.toPlainText().startswith("SoundJam crash report"), d.status_lbl.text())
+        self.assertIn("sections", d.status_lbl.text())
+        d.close()
 
     def test_raise_window_never_recreates_the_surface(self):
         """Re-creating the kiosk window (hide + show) has crashed the compositor: raise_window must only raise."""
