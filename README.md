@@ -274,8 +274,9 @@ of yours on such a preset opens it (automatic loads never do: start-up, a tab's 
 The window covers the whole touch screen. On the default Wayland kiosk (Cage) it closes by itself after the time you
 pick (2, 5 or 15 minutes) and whatever you changed in it is saved; on the X11 kiosk SoundJam also keeps a bar above
 it: **−** and **+** at the top switch to the neighbouring preset of the same library, **Back** at the bottom left
-returns to SoundJam. The bar is off under Cage on purpose: Cage 0.2.1 crashes (an assertion in its XWayland code)
-when such a window is destroyed, which took the whole screen down six times in a row on the NUC. For that reason
+returns to SoundJam. Under Cage there are no plugin windows at all: the kiosk starts the app without an X display there, because
+Cage 0.2.1 crashes (an assertion in its XWayland code) as soon as any X window is destroyed, which took the whole
+screen down on the NUC more than once, even without a plugin window being asked for. For that reason
 the X11 kiosk (openbox) is the default now: an install that never chose a screen system is moved to X11 by the next
 update, once. Two safety nets: if the X11 programs are missing the launcher runs Cage anyway, and if the X11 kiosk
 crashes six times in a row the crash handler switches back to Cage, restarts, and writes a record of what happened

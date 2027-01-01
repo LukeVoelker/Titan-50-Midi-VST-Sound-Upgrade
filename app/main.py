@@ -3160,6 +3160,9 @@ class MainWindow(QMainWindow):
         if kit is None or kit.get("engine") != "carla":
             self.toast("Load a plugin preset first (TONE3000, Decent Sampler, AVL drums…)")
             return
+        if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and not config.DEMO:
+            self.toast("Plugin windows need the X11 screen system: Settings → System check explains the switch", 6000)
+            return
         if minutes is None and not plugin_window.bar_possible():
             choice = ConfirmDialog.ask(
                 self, "Open the plugin's own window?",

@@ -511,7 +511,9 @@ def check_startup(ctx: dict) -> list[Check]:
         elif be == "openbox":
             out.append(Check("ok", "Startup", "screen system: X11 (openbox) - plugin windows with the − / + / Back bar"))
         else:
-            out.append(Check("info", "Startup", f"screen system: {be}", "", "the next soundjam update moves to X11 (openbox) unless --cage was chosen"))
+            out.append(Check("info", "Startup", f"screen system: {be} (Wayland): no plugin windows here, X11 is kept away from Cage on purpose",
+                             "Cage 0.2.1 crashes when an X window goes away",
+                             "for plugin windows: sudo ./setup.sh --skip-apt --x11   (and back: --cage)"))
         # touch: what the kernel / libinput has, and what Qt (the app) was given by the compositor
         li = _run(["libinput", "list-devices"], timeout=6) if shutil.which("libinput") else ""
         li_touch = []
@@ -977,7 +979,13 @@ def crash_report(settings: dict | None = None) -> str:
     restarts = _grep(ul, r"Main process exited|Failed with result|Start request repeated|start limit|OnFailure|Triggering", last=10)
     hard = _grep(al, r"Assertion|Segmentation fault|core dumped|Aborted|wlr_|cage:|\[ERROR\]|failed to|XWayland|xwayland",
                  exclude=r"seatd|WLR_LIBINPUT|starting cage", last=12)
-    section("2. Screen restarts and the compositor (cage)", [_fmt(x) for x in restarts] + [_fmt(x) for x in hard],
+    # who is talking to X right now (under Cage that should be nobody: an X window going away kills Cage 0.2.1)
+    xclients = []
+    if os.path.exists("/tmp/.X11-unix"):
+        ssx = _run(["ss", "-xp"], timeout=6)
+        names = sorted({m.group(1) for ln in ssx.splitlines() if "X11-unix" in ln for m in re.finditer(r'"([^"]+)",pid=(\d+)', ln)})
+        xclients = [f"X11 clients now: {', '.join(names)}" if names else "X11 clients now: none"]
+    section("2. Screen restarts and the compositor (cage)", xclients + [_fmt(x) for x in restarts] + [_fmt(x) for x in hard],
             "no restart, nothing from the compositor")
 
     # 3. instruments and plugins
