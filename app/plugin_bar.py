@@ -17,7 +17,7 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 BG, BAR, BORDER, ACCENT, ACCENT_LIGHT, TEXT, DIM = "#0b0b0b", "#141414", "#2e2e2e", "#e0a100", "#ffd166", "#f2f2f2", "#9a9a9a"
@@ -138,6 +138,12 @@ def main() -> int:
     stdin.start()
     bar.show()
     back.show()
+    # X11 stacking: a plugin window mapped after us lands above us; unmanaged windows may raise themselves,
+    # so we do, twice a second (cheap, and the window manager does not interfere with override-redirect windows)
+    keep_up = QTimer()
+    keep_up.setInterval(500)
+    keep_up.timeout.connect(lambda: (bar.raise_(), back.raise_()))
+    keep_up.start()
     bar.set_title(" ".join(sys.argv[1:]) or "Plugin window", "")
     emit("ready", w=geo.width(), h=geo.height())
     return app.exec()

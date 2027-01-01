@@ -151,8 +151,10 @@ if [ "$SKIP_APT" -eq 0 ]; then
     if [ "$BACKEND" = "cage" ]; then
         KIOSK="cage qt6-wayland libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 xwayland"
     else
-        KIOSK="xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-intel xinit openbox unclutter
-               x11-xserver-utils libgl1-mesa-dri"
+        # modesetting (in -core) drives the NUC's Intel graphics; the legacy wrapper lets the session user start
+        # Xorg from the kiosk service (Xwrapper.config below)
+        KIOSK="xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xinit openbox unclutter
+               x11-xserver-utils x11-utils libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0"
     fi
     POLKIT="polkitd"; pkg_available polkitd || POLKIT="policykit-1"
     [ "$SPLASH" -eq 1 ] && BASE="$BASE plymouth plymouth-themes"
