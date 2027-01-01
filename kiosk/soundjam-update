@@ -30,6 +30,15 @@ for a in "$@"; do
 done
 LOG=/var/log/soundjam-update.log
 touch "$LOG" 2>/dev/null || LOG=/dev/null
+# one update at a time: a second `soundjam update` started while the first still builds would pull and copy
+# under its feet (and build sfizz twice). It waits for nothing: it says so and leaves.
+mkdir -p /run/lock
+exec 9>/run/lock/soundjam-update.lock
+if ! flock -n 9; then
+    echo "an update is already running (started $(stat -c %y /run/lock/soundjam-update.lock 2>/dev/null | cut -c1-19))."
+    echo "Let it finish - 'soundjam logs' shows it; the screen restarts by itself when it is done."
+    exit 1
+fi
 exec > >(tee -a "$LOG") 2>&1
 echo "== $(date '+%F %T') soundjam-update  (source $SRC, user $KUSER)"
 [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC - set SRC_DIR in /etc/soundjam/kiosk.conf"; exit 1; }
@@ -59,8 +68,9 @@ SKIP="--skip-apt"
 base="${deployed:-$before}"
 if [ "$base" = none ] || ! g cat-file -e "$base" 2>/dev/null \
    || g diff --name-only "$base" "$after" 2>/dev/null | grep -qE '^(setup\.sh|requirements\.txt)$'; then
-    SKIP=""          # the package list may have changed: let setup.sh run apt
+    SKIP=""          # the package list may have changed: setup.sh runs apt (and skips it itself when the list is the same)
 fi
+[ $FORCE -eq 1 ] && SKIP="--force-apt"
 echo "-- reinstalling  (setup.sh ${SKIP:-with apt}${SETUP_OPTS:+ $SETUP_OPTS})"
 # setup.sh replaces $APP_DIR early; keep a copy so a failure later on really leaves the old version running
 rm -rf "$APP_DIR.prev"

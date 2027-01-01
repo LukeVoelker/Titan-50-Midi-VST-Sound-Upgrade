@@ -152,7 +152,10 @@ resolve, use the address shown bottom right on the Settings page.
 Settings → **Software update** and `soundjam update` in a console are the same program (`soundjam-update`: git pull,
 setup.sh, restart). The console shows every line and works when the screen is stuck; the button shows the same
 log in its dialog. Both end with the installer's summary; yellow lines there are warnings, not failures: the
-System check page lists anything that actually needs doing.
+System check page lists anything that actually needs doing. One update runs at a time: a second `soundjam update`
+started meanwhile says so and leaves (a build in progress would otherwise start over). When the package list has
+not changed and everything is still installed, the apt step is skipped, so an update that only changed scripts
+takes seconds; `soundjam update --force` runs it all the same.
 
 Changes made on the PC are committed to git and pushed to GitHub. Then, on the device, either:
 

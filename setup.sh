@@ -17,6 +17,7 @@
 #    --no-kernel-tune   leave GRUB alone (no threadirqs / USB autosuspend off / quiet boot)
 #    --no-splash        skip the Plymouth boot splash (SoundJam logo + loading bar)
 #    --skip-apt         do not run apt (re-run config steps only)
+#    --force-apt        run apt even when the package list has not changed since the last run
 #    --rebuild-sfizz    build sfizz again even though the last attempt with this compiler failed
 #    --keep-passwords   keep Ubuntu's defaults: console login asks for user + password, sudo asks for a password
 #                       (default: the text consoles log the SoundJam user in by themselves and sudo needs no password;
@@ -36,6 +37,7 @@ DOWNLOAD_KITS=0
 VIDEO_MODE=""
 KERNEL_TUNE=1
 SKIP_APT=0
+FORCE_APT=0
 REBUILD_SFIZZ=0
 KEEP_PASSWORDS=0
 SPLASH=1
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
         --no-kernel-tune) KERNEL_TUNE=0; shift ;;
         --no-splash) SPLASH=0; shift ;;
         --skip-apt) SKIP_APT=1; shift ;;
+        --force-apt) FORCE_APT=1; shift ;;
         --rebuild-sfizz) REBUILD_SFIZZ=1; shift ;;
         --keep-passwords) KEEP_PASSWORDS=1; shift ;;
         --smb-password) SMB_PASSWORD="$2"; shift 2 ;;
@@ -127,8 +130,6 @@ if [ "$SKIP_APT" -eq 0 ]; then
     if fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
         log "another package manager is running (first-boot updates?) - waiting for it"
     fi
-    log "apt update"
-    $APT update -qq || { warn "apt update failed - no network, or a mirror problem"; $APT update; }
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
@@ -157,6 +158,25 @@ if [ "$SKIP_APT" -eq 0 ]; then
     [ "$SPLASH" -eq 1 ] && BASE="$BASE plymouth plymouth-themes"
     BASE="$BASE ffmpeg"     # converts a startup song in m4a/aac to flac for pw-play
 
+    # The same list as last time, and everything it installed still installed: apt has nothing to do. That
+    # turns an update that only changed scripts from minutes into seconds (--force-apt runs apt anyway).
+    APT_STATE=/var/lib/soundjam/apt-pkgs
+    WANT_SIG="$(printf '%s' "$BASE|$PIPEWIRE|$ENGINES|$PYQT|$KIOSK|$POLKIT|$BUILD|$SHARE_PKGS:$WITH_SHARE|$CARLA|$PLUGINS:$WITH_CARLA" | sha256sum | cut -c1-16)"
+    apt_unchanged() {
+        [ "$FORCE_APT" -eq 0 ] || return 1
+        [ -f "$APT_STATE" ] || return 1
+        [ "$(head -n1 "$APT_STATE")" = "$1" ] || return 1
+        local p
+        for p in $(tail -n +2 "$APT_STATE"); do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || return 1
+        done
+        return 0
+    }
+    if apt_unchanged "$WANT_SIG"; then
+        log "packages unchanged since the last run - apt skipped"
+    else
+    log "apt update"
+    $APT update -qq || { warn "apt update failed - no network, or a mirror problem"; $APT update; }
     # shellcheck disable=SC2086
     PKGS="$(filter_pkgs $BASE $PIPEWIRE $ENGINES $PYQT $KIOSK $POLKIT $BUILD)"
     # shellcheck disable=SC2086
@@ -184,6 +204,14 @@ if [ "$SKIP_APT" -eq 0 ]; then
     fi
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
     $APT install -y pipewire-jack >/dev/null 2>&1 || true
+    mkdir -p /var/lib/soundjam
+    {
+        echo "$WANT_SIG"
+        for p in $PKGS; do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && echo "$p"
+        done
+    } > "$APT_STATE" 2>/dev/null || true
+    fi
 fi
 
 # ----------------------------------------------------------------------------- sfizz (built from source)
