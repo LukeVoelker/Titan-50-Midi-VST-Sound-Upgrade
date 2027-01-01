@@ -17,7 +17,10 @@ A report = the crash report + the System check + settings + the raw log of this 
 boot) + the kernel log, with IP and MAC addresses and any password-looking value blanked. A report captured while
 offline waits in the outbox and goes when the network is back (the app retries every 10 minutes).
 
-The developer reads them with:  git clone https://github.com/<you>/soundjam-reports
+Without GitHub (not connected yet, or the gh tool missing): "Share by link" uploads the same scrubbed report to a
+public paste service and shows the address on the screen; the developer reads it from that address.
+
+The developer reads the repository with:  git clone https://github.com/<you>/soundjam-reports
 """
 from __future__ import annotations
 
@@ -42,6 +45,14 @@ REPORTS_DIR = config.CONFIG_DIR / "reports"
 OUTBOX = REPORTS_DIR / "outbox"
 SENT = REPORTS_DIR / "sent"
 STATE_FILE = REPORTS_DIR / "state.json"
+CONNECT_LOG = REPORTS_DIR / "connect.log"     # every line of the last connection attempt (what gh said)
+# public paste services for "Share by link", tried in this order: curl command + how the address comes back
+LINK_SERVICES = (
+    ("litterbox (72 h)", ["curl", "-fsS", "--max-time", "90", "-F", "reqtype=fileupload", "-F", "time=72h", "-F", "fileToUpload=@{path}",
+                          "https://litterbox.catbox.moe/resources/internals/api.php"]),
+    ("0x0.st (30 days)", ["curl", "-fsS", "--max-time", "90", "-A", "SoundJam-reports/1.0", "-F", "file=@{path}", "https://0x0.st"]),
+    ("paste.c-net.org", ["curl", "-fsS", "--max-time", "90", "--data-binary", "@{path}", "https://paste.c-net.org/"]),
+)
 AUTO_MARK = REPORTS_DIR / "auto-captured"      # when the last automatic capture was made (and what it saw)
 AUTO_GAP_S = 600                              # at most one automatic capture per 10 minutes
 KEEP_SENT = 30
@@ -49,6 +60,7 @@ MAX_REPORT_BYTES = 800_000                    # GitHub's contents API takes 1 MB
 CRASH_RECORD = "/var/lib/soundjam/last-crash.txt"
 FAKE_REMOTE = os.environ.get("SOUNDJAM_REPORTS_FAKE_REMOTE")   # tests / demo: 'upload' = copy into this folder
 
+LINUX_LIKE = sys.platform.startswith('linux')
 GH_ENV = {"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "CLICOLOR": "0",
           "TERM": "dumb", "BROWSER": "true", "GIT_TERMINAL_PROMPT": "0"}
 
@@ -94,14 +106,18 @@ def status() -> dict:
     return {"connected": connected, "login": st.get("login", ""), "repo": st.get("repo", ""),
             "url": f"https://github.com/{st['repo']}" if st.get("repo") else "",
             "last_shared": st.get("last_shared", ""), "last_path": st.get("last_path", ""),
-            "last_error": st.get("last_error", ""), "outbox": outbox, "gh": bool(gh_path() or FAKE_REMOTE or config.DEMO)}
+            "last_error": st.get("last_error", ""), "outbox": outbox, "gh": bool(gh_path() or FAKE_REMOTE or config.DEMO),
+            "last_link": st.get("last_link", ""), "last_link_at": st.get("last_link_at", ""),
+            "connect_error": st.get("connect_error", "")}
 
 
 def describe(st: dict | None = None, auto: bool = True) -> str:
     """One short line for the Settings row."""
     s = st or status()
     if not s["connected"]:
-        return "not connected · tap to set up" if s["gh"] else "needs a software update first"
+        if s.get("last_link") and s.get("last_link_at", "")[:10] == time.strftime("%Y-%m-%d"):
+            return "link: " + s["last_link"].replace("https://", "")
+        return "not connected · tap to set up" if s["gh"] else "by link · GitHub tool not installed yet"
     bits = [s["login"]]
     if s["outbox"]:
         bits.append(f"{len(s['outbox'])} waiting")
@@ -368,6 +384,54 @@ def flush(limit: int = 6) -> tuple[list[str], str]:
     return sent, error
 
 
+def upload_link(path: Path) -> tuple[bool, str]:
+    """The report to a public paste service (the first of LINK_SERVICES that answers). Returns (ok, address or why)."""
+    if FAKE_REMOTE:
+        dest = Path(FAKE_REMOTE)
+        if not dest.is_dir():
+            return False, "offline (fake remote missing)"
+        shutil.copy2(path, dest / ("link-" + path.name))
+        return True, f"https://fake.link/{path.name}"
+    if not shutil.which("curl"):
+        return False, "curl is not installed"
+    last = ""
+    for name, argv in LINK_SERVICES:
+        cmd = [a.replace("{path}", str(path)) for a in argv]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, errors="replace")
+        except (OSError, subprocess.SubprocessError) as exc:
+            last = f"{name}: {exc}"
+            continue
+        url = next((w for w in (r.stdout or "").split() if w.startswith("https://") or w.startswith("http://")), "")
+        if r.returncode == 0 and url:
+            return True, url.strip()
+        last = f"{name}: {(r.stderr or r.stdout).strip()[:120] or 'no address came back'}"
+        log.info("share by link: %s", last)
+    return False, last or "no paste service answered"
+
+
+def share_link(settings: dict | None = None, kind: str = "manual", note: str = "") -> tuple[bool, str]:
+    """Capture now and put the report on a public paste service: for the first report, before GitHub is connected,
+    or when the gh tool is missing. The address goes on the screen and into the state for the Settings row."""
+    try:
+        p = capture(settings, kind, note, "shared by link")
+    except Exception as exc:  # noqa: BLE001
+        log.exception("could not capture a report")
+        return False, f"Could not write the report: {exc}"
+    ok, info = upload_link(p)
+    st = load_state()
+    if ok:
+        _dirs()
+        shutil.move(str(p), str(SENT / p.name))
+        st.update(last_link=info, last_link_at=time.strftime("%Y-%m-%d %H:%M:%S"), last_error="")
+        save_state(st)
+        log.info("report shared by link: %s", info)
+        return True, f"Shared by link: {info}  - tell the developer this address"
+    st["last_error"] = "link: " + info
+    save_state(st)
+    return False, f"Saved in the outbox, no link: {info} (" + ("offline?" if classify_error(info) == "offline" else "try again later") + ")"
+
+
 def send(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> tuple[bool, str]:
     """Capture now and send (plus anything older in the outbox). Returns (ok, one line for the screen)."""
     st = status()
@@ -428,6 +492,9 @@ def crash_evidence(since: float, unclean_start: bool = False, record: str | None
             hits.append("a Python traceback in the log " + (ln[:16] if ln[:4].isdigit() else ""))
             break
     for ln in reversed((journal or "").splitlines()):
+        if "Watchdog timeout" in ln:
+            hits.append("the screen froze: systemd's watchdog restarted it " + (ln[:16] if ln[:4].isdigit() else ""))
+            break
         if "Main process exited" in ln and not re.search(r"status=0/SUCCESS|status=15/TERM|status=143|code=killed, status=15", ln):
             hits.append("the screen exited badly: " + re.sub(r"^.*?\]: ", "", ln)[:110])
             break
@@ -506,10 +573,41 @@ def ensure_repo(st: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def online(host: str = "github.com") -> bool:
+    if not LINUX_LIKE:
+        return True
+    try:
+        r = subprocess.run(["getent", "hosts", host], capture_output=True, timeout=6)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
 def connect(progress=print) -> tuple[bool, str]:
     """Run the device login when needed, then make sure the repository exists; `progress` gets every line for the
-    screen (PROGRESS lines carry the code). Blocks until done (the code is good for about 15 minutes)."""
+    screen (PROGRESS lines carry the code). Blocks until done (the code is good for about 15 minutes).
+    Returns (ok, reason): reason is 'connected', 'gh-missing', 'offline', 'login-failed' or 'repo-failed'; every line
+    is also kept in connect.log and the failure in the state, for the System check and the crash report."""
     st = load_state()
+    lines: list[str] = []
+    emit = progress
+
+    def say(text: str) -> None:
+        lines.append(text)
+        emit(text)
+
+    def finish(ok: bool, reason: str) -> tuple[bool, str]:
+        try:
+            _dirs()
+            CONNECT_LOG.write_text(time.strftime("%Y-%m-%d %H:%M:%S") + f"  {reason}\n" + "\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        st2 = load_state()
+        st2["connect_error"] = "" if ok else (reason + ": " + next((ln for ln in reversed(lines) if not ln.startswith("PROGRESS")), "")[:160])
+        save_state(st2)
+        return ok, reason
+
+    progress = say                                     # every line goes to the transcript too
     if config.DEMO and not gh_path():
         progress("PROGRESS -1 Code DEMO-1234 · type it at github.com/login/device")
         progress("On your phone or PC open:   github.com/login/device")
@@ -518,11 +616,18 @@ def connect(progress=print) -> tuple[bool, str]:
         st.update(login="demo", repo=f"demo/{REPO_NAME}", connected=True, connected_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         save_state(st)
         progress("Connected (demo). Reports go to https://github.com/demo/soundjam-reports")
-        return True, "connected"
+        return finish(True, "connected")
     gh = gh_path()
     if not gh:
-        progress("The GitHub tool (gh) is not installed yet: run Software update once, it installs it.")
-        return False, "gh missing"
+        progress("The GitHub tool (gh) is not installed on this instrument yet.")
+        progress("Software update installs it (the newest setup adds GitHub's own package source when Ubuntu has none).")
+        progress("Until then: Share by link puts the report on a public paste service and shows the address.")
+        return finish(False, "gh-missing")
+    if not online():
+        progress("No internet connection right now (github.com does not resolve): Settings → Wi-Fi, or a cable.")
+        return finish(False, "offline")
+    rc, out, _err = _gh(["--version"], timeout=15)
+    progress(f"gh: {(out.splitlines() or ['?'])[0]}")
     if not logged_in():
         progress("PROGRESS -1 Asking GitHub for a code…")
         env = dict(os.environ, **GH_ENV)
@@ -533,7 +638,7 @@ def connect(progress=print) -> tuple[bool, str]:
                                     text=True, errors="replace", env=env, bufsize=1)
         except OSError as exc:
             progress(f"could not start gh: {exc}")
-            return False, str(exc)
+            return finish(False, "login-failed")
         code = None
         assert proc.stdout is not None
         for raw in proc.stdout:
@@ -553,26 +658,31 @@ def connect(progress=print) -> tuple[bool, str]:
             progress(line)
         proc.wait()
         if proc.returncode != 0:
-            progress("GitHub did not complete the login (the code ran out, or the page was not confirmed). Try again.")
-            return False, "login failed"
+            if code:
+                progress("GitHub did not complete the login: the code ran out (15 minutes) or the page was not confirmed. "
+                         "Try again, or use Share by link.")
+            else:
+                progress("gh could not even get a code from GitHub (its lines are above: network? an old gh?). "
+                         "Share by link works without it.")
+            return finish(False, "login-failed")
         if not logged_in():
             progress("gh says the login did not stick. Try again.")
-            return False, "login did not stick"
+            return finish(False, "login-failed")
     progress("PROGRESS -1 Logged in · making the private reports repository…")
     rc, out, err = _gh(["api", "user", "--jq", ".login"], timeout=30)
     if rc != 0:
         progress("Logged in, but GitHub did not answer who you are: " + (err or out).strip()[:160])
-        return False, "no login name"
+        return finish(False, "repo-failed")
     st["login"] = out.strip()
     ok, why = ensure_repo(st)
     if not ok:
         progress("Could not make the repository: " + why)
-        return False, why
+        return finish(False, "repo-failed")
     st.update(connected=True, connected_at=time.strftime("%Y-%m-%d %H:%M:%S"), last_error="")
     save_state(st)
     progress(f"Connected as {st['login']}. Reports go to https://github.com/{st['repo']} (private).")
     progress("Tell the developer that address once; from now on crashes arrive there by themselves.")
-    return True, "connected"
+    return finish(True, "connected")
 
 
 def disconnect() -> str:
@@ -595,13 +705,15 @@ def _main(argv: list[str]) -> int:
         s = status()
         print(f"connected: {'yes, as ' + s['login'] if s['connected'] else 'no'}"
               + (f"\nrepository: {s['url']}" if s["url"] else "")
+              + (f"\nlast link: {s['last_link']} ({s['last_link_at']})" if s["last_link"] else "")
+              + (f"\nlast connection attempt: {s['connect_error']}" if s["connect_error"] else "")
               + (f"\nlast shared: {s['last_shared']}  {s['last_path']}" if s["last_shared"] else "")
               + (f"\nwaiting in the outbox: {', '.join(s['outbox'])}" if s["outbox"] else "")
               + (f"\nlast error: {s['last_error']}" if s["last_error"] else ""))
         return 0
     if cmd == "connect":
-        ok, _why = connect(lambda line: print(line, flush=True))
-        return 0 if ok else 1
+        ok, why = connect(lambda line: print(line, flush=True))
+        return 0 if ok else {"gh-missing": 5, "offline": 6}.get(why, 1)
     if cmd == "disconnect":
         print(disconnect())
         return 0
@@ -610,7 +722,7 @@ def _main(argv: list[str]) -> int:
         print(crash_evidence(last) or "no crash in evidence")
         return 0
     if cmd in ("send", "share", "flush"):
-        kind, note, auto, force = "manual", "", False, False
+        kind, note, auto, force, link = "manual", "", False, False, False
         rest = list(argv[1:])
         while rest:
             a = rest.pop(0)
@@ -620,16 +732,21 @@ def _main(argv: list[str]) -> int:
                 note = rest.pop(0)
             elif a == "--auto":
                 auto, force = True, True
+            elif a == "--link":
+                link = True
             else:
                 note = (note + " " + a).strip()
         if cmd == "flush":
             sent, error = flush()
             print(f"sent: {', '.join(sent) or 'nothing'}" + (f"\n{error}" if error else ""))
             return 0 if not error else 1
-        ok, msg = auto_send(None, False, kind, force=force) if auto else send(None, kind, note)
+        if link or (not status()["connected"] and not FAKE_REMOTE and not auto):
+            ok, msg = share_link(None, kind, note)
+        else:
+            ok, msg = auto_send(None, False, kind, force=force) if auto else send(None, kind, note)
         print(msg)
         return 0 if ok else 1
-    print("usage: reports.py status | connect | disconnect | send [--kind K] [--note TEXT] [--auto] | flush | evidence")
+    print("usage: reports.py status | connect | disconnect | send [--kind K] [--note TEXT] [--auto] [--link] | flush | evidence")
     return 2
 
 

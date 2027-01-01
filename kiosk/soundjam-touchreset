@@ -4,6 +4,18 @@
 # the same through sysfs (deauthorize, pause, authorize). Run by the kiosk launcher before the compositor starts,
 # and from Settings -> Touch screen. Exit 0 when at least one touch controller was reset, 4 when none was found.
 set -u
+# --display: first ask the kernel to look at every display connector again (a panel that dropped its signal
+# comes back without a cable pull; the compositor picks the hotplug event up by itself)
+if [ "${1:-}" = "--display" ]; then
+    for st in /sys/class/drm/card*-*/status; do
+        [ -f "$st" ] || continue
+        before="$(cat "$st" 2>/dev/null)"
+        echo detect > "$st" 2>/dev/null || { echo "display $(basename "$(dirname "$st")"): could not re-detect (not root?)"; continue; }
+        sleep 0.3
+        echo "display $(basename "$(dirname "$st")"): $before -> $(cat "$st" 2>/dev/null)"
+    done
+    shift
+fi
 found=0
 for ev in /dev/input/event*; do
     [ -e "$ev" ] || continue

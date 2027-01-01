@@ -48,6 +48,7 @@ from PySide6.QtCore import QObject, Signal
 import carla_state
 import fxchain
 import pipewire as pw
+import recovery
 from config import (CARLA_STATE_DIR, DEMO, ENGINE_CLIENT_NAME, MIDI_PORT_NAME, carla_state_dir,
                     expand_path, find_chain, save_settings)
 
@@ -274,6 +275,9 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
     raise KitError(f"unknown engine {engine!r}")
 
 
+SAFE_MODE = False          # set by main.py after repeated crashes (recovery.py): no master effects this run
+
+
 def active_fx_name(kit: dict | None, settings: dict) -> str:
     """
     The preset's own chain wins; otherwise the master FX: either the generated
@@ -281,6 +285,8 @@ def active_fx_name(kit: dict | None, settings: dict) -> str:
     """
     fx = (kit or {}).get("fx")
     if not fx:
+        if SAFE_MODE:
+            return ""
         fx = settings.get("master_fx") or ""
         if str(fx).lower() in ("", "off", "none"):
             m = settings.get("master") or {}
@@ -494,6 +500,11 @@ class EngineManager(QObject):
         self._health_lock = threading.Lock()
         self._tick = 0
         self._restart_times: deque[float] = deque(maxlen=5)
+        self._crashes = 0                 # deaths in a row of the current preset's engine (forgotten after 2 good minutes)
+        self._run_since: float | None = None
+        self._retry: tuple[dict, float] | None = None   # (kit, monotonic time) of a restart that waits its turn
+        self._pw_fail = 0                 # pw-dump failures in a row seen by the health tick
+        self._last_pw_restart = 0.0
         self._last_sink_id: int | None = None
         self._known_sinks: list[tuple[int, str, str]] = []
 
@@ -912,7 +923,10 @@ class EngineManager(QObject):
     def _health_worker(self) -> None:
         try:
             st = self.status.state
+            now = time.monotonic()
             if st in (EngineState.RUNNING, EngineState.PATCHING):
+                if self._run_since is None:
+                    self._run_since = now
                 dead = self._any_dead()
                 if dead is not None:
                     m, rc = dead
@@ -920,11 +934,22 @@ class EngineManager(QObject):
                     log.error("%s died (code %s): %s", m.role, rc, tail)
                     self._stop_all_sync()
                     kit = self._kit
+                    if self._run_since is not None and now - self._run_since > 120:
+                        self._crashes = 0                  # it played for a good while: a fresh problem, not a loop
+                    self._run_since = None
                     if kit is not None and self.settings.get("engine_auto_restart", True):
-                        n = self._restart_budget()
-                        if n:
-                            self._set(EngineState.FAILED, f"{m.role} crashed (code {rc}) - restarting ({n}/3)", pid=None)
-                            time.sleep(1.5)
+                        # Restart with growing pauses (1.5 s three times, then 30 s, 2 min, 5 min, 10 min) instead of
+                        # giving up after three: a kit that dies on load stops eating CPU, one that needed a moment
+                        # (USB audio still settling) comes back by itself.
+                        self._crashes += 1
+                        n = self._crashes
+                        delay = recovery.engine_retry_delay(n)
+                        recovery.note("engine", f"{m.role} of '{kit.get('name', '?')}' died (code {rc}, time {n}): "
+                                      + ("restarting" if delay <= 2 else f"trying again in {int(delay)} s")
+                                      + (f" - {tail}" if tail else ""))
+                        if delay <= 2:
+                            self._set(EngineState.FAILED, f"{m.role} crashed (code {rc}) - restarting ({n})", pid=None)
+                            time.sleep(delay)
                             if self._kit is kit:
                                 # Without the plugin window: under the kiosk compositor it covers the whole screen
                                 # and has no close button, and a plugin quitting when its window was closed would
@@ -932,27 +957,47 @@ class EngineManager(QObject):
                                 self._show_ui = False
                                 self.start_kit(kit, force=True)
                             return
+                        self._retry = (kit, now + delay)
+                        self._set(EngineState.FAILED, f"{m.role} crashed {n} times (code {rc}) - trying again in {int(delay)} s", pid=None)
+                        return
                     self._set(EngineState.FAILED, f"{m.role} exited (code {rc}): {tail}", pid=None)
                     return
+            elif st == EngineState.FAILED and self._retry is not None:
+                kit, due = self._retry
+                if self._kit is not kit:
+                    self._retry = None                         # another preset was chosen meanwhile
+                elif now >= due:
+                    self._retry = None
+                    recovery.note("engine", f"trying '{kit.get('name', '?')}' again (time {self._crashes})")
+                    self._show_ui = False
+                    self.start_kit(kit, force=True)
+                    return
+                else:
+                    detail = re.sub(r"trying again in \d+ s", f"trying again in {int(due - now)} s", self.status.detail or "")
+                    if detail != self.status.detail:
+                        self._set(detail=detail)
             # every third tick (~6 s): verify links and refresh the sink list
             if self._tick % 3 == 0:
                 self._relink_safe(refresh_sinks=True)
         finally:
             self._health_lock.release()
 
-    def _restart_budget(self) -> int:
-        """Number of this restart within the last minute, or 0 when the budget (3) is used up."""
-        now = time.monotonic()
-        self._restart_times.append(now)
-        recent = [t for t in self._restart_times if now - t < 60]
-        return len(recent) if len(recent) <= 3 else 0
-
     def _relink_safe(self, refresh_sinks: bool = False) -> None:
         try:
             graph = pw.dump()
         except pw.PipeWireError as exc:
             log.debug("relink skipped: %s", exc)
+            # PipeWire not answering three looks in a row (about 20 s): restart the audio stack and the preset,
+            # at most once per 10 minutes - the same as the Restart audio row, without a finger
+            self._pw_fail += 1
+            if (self._pw_fail >= 3 and time.monotonic() - self._last_pw_restart > 600
+                    and self.status.state not in (EngineState.RESTARTING_AUDIO, EngineState.STARTING)):
+                self._pw_fail = 0
+                self._last_pw_restart = time.monotonic()
+                recovery.note("audio", f"PipeWire has not answered for a while ({str(exc)[:80]}): restarting the audio stack and the preset")
+                self.restart_audio()
             return
+        self._pw_fail = 0
         if refresh_sinks:
             sinks = [(n.id, n.name, n.display_name) for n in graph.sinks()]
             if sinks != self._known_sinks:

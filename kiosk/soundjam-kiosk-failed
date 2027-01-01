@@ -1,73 +1,160 @@
 #!/usr/bin/env bash
-# Runs as root via soundjam-kiosk-failed.service (OnFailure= of soundjam-kiosk.service) after the
-# kiosk hit its start limit: the compositor + app crashed 6 times in a row. Writes the last log
-# lines to /run/soundjam/issue and starts getty@tty1, whose drop-in (setup.sh) prints that file
-# above the login prompt. `soundjam start` / `soundjam update` reset the limit and bring the UI back.
+# Runs as root via soundjam-kiosk-failed.service (OnFailure= of soundjam-kiosk.service) after the kiosk hit its
+# start limit: the compositor + app crashed several times in a row. It writes a permanent record, sends it to the
+# developer when reports are connected, and then heals in rounds instead of leaving a dead screen:
+#   round 1  safe mode (the app starts without the last preset, plugin windows, master effects and the startup
+#            song) and an immediate restart - most crash loops are one preset or one plugin
+#   round 2  an update younger than a day is undone (soundjam-update --rollback), safe mode stays, restart
+#   round 3+ the login prompt with the log on tty1 (as before), and a retry by itself after 5 minutes (30 minutes
+#            from round 6 on): a USB device that settles, a network that comes back, a power glitch
+# Ten quiet minutes of the app end the rounds (app/recovery.py); a finished update resets them too.
+# Dry run (tests): SJ_DRY_RUN=1 with SJ_STATE_DIR, SJ_RECORD_FILE, SJ_ISSUE_FILE, SJ_PREV_DIR, SJ_LAST_UPDATE_FILE,
+# SJ_LOG_TEXT, SJ_USER set; nothing is started, decisions are printed.
 set -u
-mkdir -p /run/soundjam
-REPORT=/run/soundjam/issue
-USER_NAME="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null)"
+DRY="${SJ_DRY_RUN:-0}"
+STATE="${SJ_STATE_DIR:-/var/lib/soundjam/recovery}"
+RECORD="${SJ_RECORD_FILE:-/var/lib/soundjam/last-crash.txt}"
+CONF="${SJ_CONF:-/etc/soundjam/kiosk.conf}"
+APP_DIR_S="$(sed -n 's/^APP_DIR=//p' "$CONF" 2>/dev/null | tr -d "'\"" | tail -n1)"; APP_DIR_S="${APP_DIR_S:-/opt/soundjam}"
+PREV_DIR="${SJ_PREV_DIR:-$APP_DIR_S.prev}"
+LAST_UPDATE="${SJ_LAST_UPDATE_FILE:-/var/lib/soundjam/last-update}"
+USER_NAME="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null || true)"
+USER_NAME="${USER_NAME:-${SJ_USER:-soundjam}}"
+run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
 # starts that ended badly (a crash, a kill) versus clean exits (an update's restart is a clean exit): the guard
 # counts both, the report should not call an update a crash
-RESTARTS="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep -c 'Main process exited' || echo '?')"
-CRASHES="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep 'Main process exited' | grep -vc 'status=0/SUCCESS\|status=15/TERM\|status=143\|code=killed, status=15' || true)"
-# what the compositor / app printed: filed under the login session, found by the stream's identifier (-t),
-# not under the unit (-u), which only has systemd's own lines
-LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
-      | grep -v -E 'seatd.sock|Backend .seatd. failed|soundjam-kiosk: starting|^$' | tail -n 18)"
-[ -n "$LOG" ] || LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
-      | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|session (opened|closed)|Triggering OnFailure|^$' \
-      | tail -n 12)"
-# A permanent record of what happened, for the crash report on the screen (the journal of this boot is gone after
-# a reboot; this file is not): when, how often, which screen system, what was done, and the reason lines.
-CONF=/etc/soundjam/kiosk.conf
+if have journalctl && [ "$DRY" != 1 ]; then
+    RESTARTS="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep -c 'Main process exited' || echo '?')"
+    CRASHES="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null | grep 'Main process exited' | grep -vc 'status=0/SUCCESS\|status=15/TERM\|status=143\|code=killed, status=15' || true)"
+    # what the compositor / app printed: filed under the login session, found by the stream's identifier (-t),
+    # not under the unit (-u), which only has systemd's own lines
+    LOG="$(journalctl -b --no-pager -o cat -t soundjam-kiosk 2>/dev/null \
+          | grep -v -E 'seatd.sock|Backend .seatd. failed|soundjam-kiosk: starting|^$' | tail -n 18)"
+    [ -n "$LOG" ] || LOG="$(journalctl -u soundjam-kiosk.service -b --no-pager -o cat 2>/dev/null \
+          | grep -v -E 'Scheduled restart job|Stopped SoundJam|Started SoundJam|Deactivated successfully|Consumed .* CPU|Start request repeated|Failed with result|session (opened|closed)|Triggering OnFailure|^$' \
+          | tail -n 12)"
+else
+    RESTARTS="?"; CRASHES="?"; LOG="${SJ_LOG_TEXT:-}"
+fi
+# the one line that names the cause: a hard death first (assertion, traceback, watchdog), a plain error otherwise
+KEY="$(printf '%s\n' "$LOG" | grep -E 'Assertion|Traceback|Watchdog|Segmentation|core dumped|Aborted' | tail -n1 | cut -c1-140)"
+[ -n "$KEY" ] || KEY="$(printf '%s\n' "$LOG" | grep -E 'Error|failed|fatal' | tail -n1 | cut -c1-140)"
 BACKEND_NOW="$(sed -n 's/^BACKEND=//p' "$CONF" 2>/dev/null | tr -d "'\"" | tail -n1)"
-ACTION="login screen shown on tty1"
+
+# ---- which round of the episode is this (the app deletes the count after ten quiet minutes) ----
+mkdir -p "$STATE" 2>/dev/null || true
+ROUND="$(cat "$STATE/rounds" 2>/dev/null || echo 0)"
+case "$ROUND" in ''|*[!0-9]*) ROUND=0 ;; esac
+ROUND=$((ROUND + 1))
+echo "$ROUND" > "$STATE/rounds" 2>/dev/null || true
+
+# the X11 kiosk that did not come up at all goes back to Cage first (a different remedy, not a round of safe mode)
 FALLBACK=0
 if [ -r "$CONF" ] && grep -q '^BACKEND=.*openbox' "$CONF" && ! grep -q '^BACKEND_CHOSEN=.*user' "$CONF"; then
     FALLBACK=1
-    ACTION="X11 kiosk (openbox) did not come up: switched back to Cage (Wayland) and restarted"
 fi
-mkdir -p /var/lib/soundjam
-{
-    printf 'when: %s\nwhat: the screen stopped after %s starts in 10 minutes (%s of them crashes, the rest clean restarts such as updates; screen system: %s)\naction: %s\nreason (last log lines):\n' \
-        "$(date '+%F %T')" "${RESTARTS:-several}" "${CRASHES:-?}" "${BACKEND_NOW:-?}" "$ACTION"
+fresh_update() {       # an update finished less than a day ago and its predecessor is still here
+    [ -d "$PREV_DIR/app" ] || return 1
+    local t; t="$(cat "$LAST_UPDATE" 2>/dev/null || echo 0)"
+    case "$t" in ''|*[!0-9]*) return 1 ;; esac
+    [ $(( $(date +%s) - t )) -lt 86400 ]
+}
+WAIT=0
+if [ "$FALLBACK" -eq 1 ]; then
+    ACTION="X11 kiosk (openbox) did not come up: switched back to Cage (Wayland) and restarted"
+    PLAN=fallback
+elif [ "$ROUND" -le 1 ]; then
+    ACTION="round 1: safe mode (no last preset, plugin windows, master effects, startup song) and a restart"
+    PLAN=safe
+elif [ "$ROUND" -eq 2 ] && fresh_update; then
+    ACTION="round 2: the update of $(date -d "@$(cat "$LAST_UPDATE" 2>/dev/null || echo 0)" '+%F %H:%M' 2>/dev/null) undone (previous version back), safe mode, restart"
+    PLAN=rollback
+else
+    WAIT=300; [ "$ROUND" -ge 6 ] && WAIT=1800
+    ACTION="round $ROUND: login screen on tty1; trying again by itself in $((WAIT / 60)) min"
+    PLAN=retry
+fi
+
+# ---- the permanent record (the journal of this boot is gone after a reboot; this file is not) ----
+write_record() {
+    printf 'when: %s\nwhat: the screen stopped after %s starts in 10 minutes (%s of them crashes, the rest clean restarts such as updates; screen system: %s)\naction: %s\nrecovery: round %s\nreason (last log lines):\n' \
+        "$(date '+%F %T')" "${RESTARTS:-several}" "${CRASHES:-?}" "${BACKEND_NOW:-?}" "$ACTION" "$ROUND"
     printf '%s\n' "$LOG" | sed 's/^/  /'
     # the state that matters for MIDI trouble: who holds the ALSA sequencer's client slots right now
     if [ -r /proc/asound/seq/clients ]; then
         printf 'alsa midi clients at this moment: %s\n' "$(grep -E 'cur +clients' /proc/asound/seq/clients | tr -s ' ')"
         grep -E '^Client' /proc/asound/seq/clients | sed -E 's/^Client +[0-9]+ *: *"([^"]*)".*/\1/' | sort | uniq -c | sort -rn | head -n 8 | sed 's/^/  /'
     fi
-    printf 'processes alive: %s\n' "$(ps -eo comm= | sort | uniq -c | sort -rn | awk '$1>1{printf "%s x%d, ", $2, $1}' | cut -c1-200)"
-} > /var/lib/soundjam/last-crash.txt 2>/dev/null
-chmod 644 /var/lib/soundjam/last-crash.txt 2>/dev/null || true
-# The record and the logs go to the developer by themselves (Settings -> Share reports, once connected): detached and
-# as the kiosk user, so neither the login prompt nor the restart below waits for the network.
-APP_DIR_S="$(sed -n 's/^APP_DIR=//p' "$CONF" 2>/dev/null | tr -d "'\"" | tail -n1)"; APP_DIR_S="${APP_DIR_S:-/opt/soundjam}"
-UHOME="$(getent passwd "${USER_NAME:-nobody}" 2>/dev/null | cut -d: -f6)"
-if [ -n "$USER_NAME" ] && [ -n "$UHOME" ] && [ -f "$APP_DIR_S/app/reports.py" ] && [ -f "$UHOME/.config/soundjam/reports/state.json" ]; then
+    if [ "$DRY" != 1 ] && have ps; then
+        printf 'processes alive: %s\n' "$(ps -eo comm= 2>/dev/null | sort | uniq -c | sort -rn | awk '$1>1{printf "%s x%d, ", $2, $1}' | cut -c1-200)"
+    fi
+}
+mkdir -p "$(dirname "$RECORD")" 2>/dev/null || true
+write_record > "$RECORD" 2>/dev/null
+chmod 644 "$RECORD" 2>/dev/null || true
+printf '%s  handler: %s%s\n' "$(date '+%F %T')" "$ACTION" "${KEY:+ - $KEY}" >> "$STATE/recovery.log" 2>/dev/null || true
+if [ "$PLAN" = safe ] || [ "$PLAN" = rollback ]; then
+    printf 'since=%s\nround=%s\nreason=%s\n' "$(date '+%F %T')" "$ROUND" "${KEY:-repeated crashes}" > "$STATE/safe-mode" 2>/dev/null || true
+fi
+# the app (kiosk user) must be able to end safe mode and write the same log
+[ "$DRY" = 1 ] || chown -R "$USER_NAME" "$STATE" 2>/dev/null || true
+echo "decision: $PLAN (round $ROUND): $ACTION"
+
+# ---- the record and the logs go to the developer by themselves (Settings -> Share reports, once connected) ----
+UHOME="$(getent passwd "$USER_NAME" 2>/dev/null | cut -d: -f6)"
+if [ "$DRY" != 1 ] && [ -n "$UHOME" ] && [ -f "$APP_DIR_S/app/reports.py" ] && [ -f "$UHOME/.config/soundjam/reports/state.json" ]; then
     PY=python3; [ -x "$APP_DIR_S/venv/bin/python3" ] && PY="$APP_DIR_S/venv/bin/python3"
     systemd-run --quiet --collect --unit "soundjam-share-$(date +%s)" --uid="$USER_NAME" --gid="$(id -gn "$USER_NAME")" \
         --setenv=HOME="$UHOME" --setenv=SOUNDJAM_APP_DIR="$APP_DIR_S" \
         timeout 180 "$PY" "$APP_DIR_S/app/reports.py" send --kind crash-loop --auto >/dev/null 2>&1 \
         && logger -t soundjam-kiosk "crash report: sending the record and the logs to the developer in the background" || true
 fi
-if [ "$FALLBACK" -eq 1 ]; then
-    sed -i -E "s|^BACKEND=.*|BACKEND=cage|; s|^BACKEND_CHOSEN=.*|BACKEND_CHOSEN=auto-x11-failed|" "$CONF"
-    grep -q '^BACKEND_CHOSEN=' "$CONF" || echo "BACKEND_CHOSEN=auto-x11-failed" >> "$CONF"
-    logger -t soundjam-kiosk "the X11 kiosk crashed repeatedly - switched back to Cage (kiosk.conf) and restarting"
-    plymouth quit 2>/dev/null || true
-    systemctl reset-failed soundjam-kiosk.service 2>/dev/null || true
-    systemctl start soundjam-kiosk.service && exit 0
-fi
+
+restart_kiosk() {
+    run plymouth quit || true
+    run systemctl reset-failed soundjam-kiosk.service || true
+    run systemctl start soundjam-kiosk.service
+}
+case "$PLAN" in
+    fallback)
+        if [ "$DRY" != 1 ]; then
+            sed -i -E "s|^BACKEND=.*|BACKEND=cage|; s|^BACKEND_CHOSEN=.*|BACKEND_CHOSEN=auto-x11-failed|" "$CONF"
+            grep -q '^BACKEND_CHOSEN=' "$CONF" || echo "BACKEND_CHOSEN=auto-x11-failed" >> "$CONF"
+        fi
+        have logger && logger -t soundjam-kiosk "the X11 kiosk crashed repeatedly - switched back to Cage (kiosk.conf) and restarting"
+        restart_kiosk; exit 0 ;;
+    safe)
+        have logger && logger -t soundjam-kiosk "UI crashed ${RESTARTS:-?} times in a row - safe mode and restarting (round 1)"
+        restart_kiosk; exit 0 ;;
+    rollback)
+        if [ "$DRY" = 1 ]; then
+            echo "would run: soundjam-update --rollback --no-restart"
+        elif ! /usr/local/bin/soundjam-update --rollback --no-restart; then
+            have logger && logger -t soundjam-kiosk "rollback failed - restarting in safe mode anyway"
+        fi
+        have logger && logger -t soundjam-kiosk "UI kept crashing after the update - previous version back, safe mode, restarting (round 2)"
+        restart_kiosk; exit 0 ;;
+esac
+
+# ---- round 3 and later: the login prompt with the log, and a retry on a timer ----
+ISSUE="${SJ_ISSUE_FILE:-/run/soundjam/issue}"
+mkdir -p "$(dirname "$ISSUE")" 2>/dev/null || true
 {
     printf '\n  SoundJam stopped: %s starts in 10 minutes (%s crashes, the rest clean restarts). Last log lines:\n\n' "${RESTARTS:-several}" "${CRASHES:-?}"
     # agetty treats backslash as an escape in the issue file: double them; keep lines inside 800x480 (100 cols)
     printf '%s\n' "$LOG" | cut -c1-96 | sed 's/\\/\\\\/g; s/^/  /'
-    printf '\n  Log in below (the user and password from the install), then:\n'
+    printf '\n  It tries again by itself in %s minutes (round %s). Or log in below (the user and password from the install), then:\n' "$((WAIT / 60))" "$ROUND"
     printf '     soundjam errors   - the full crash log        soundjam update  - fetch and install a fix\n'
-    printf '     soundjam start    - try the UI again           from the PC: ssh %s@%s.local\n\n' "${USER_NAME:-luke}" "$(hostname)"
-} > "$REPORT"
-logger -t soundjam-kiosk "UI crashed ${RESTARTS:-?} times in a row - crash report on tty1 (/run/soundjam/issue)"
-plymouth quit 2>/dev/null || true          # the boot splash would otherwise hide the login below
-systemctl start getty@tty1.service
+    printf '     soundjam start    - try the UI again           from the PC: ssh %s@%s.local\n\n' "${USER_NAME:-luke}" "$(hostname 2>/dev/null || echo soundjam)"
+} > "$ISSUE" 2>/dev/null
+have logger && logger -t soundjam-kiosk "UI crashed ${RESTARTS:-?} times in a row - crash report on tty1 ($ISSUE); retry in $((WAIT / 60)) min (round $ROUND)"
+run plymouth quit || true          # the boot splash would otherwise hide the login below
+run systemctl start getty@tty1.service
+if have systemd-run || [ "$DRY" = 1 ]; then
+    run systemd-run --quiet --collect --on-active="$WAIT" --unit "soundjam-kiosk-retry-$ROUND" \
+        --description="SoundJam: try the screen again by itself (round $ROUND)" \
+        /bin/sh -c 'systemctl reset-failed soundjam-kiosk.service 2>/dev/null; systemctl start soundjam-kiosk.service'
+fi
+exit 0

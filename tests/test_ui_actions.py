@@ -95,6 +95,9 @@ class Actions(unittest.TestCase):
         def let_it_run():
             dlg = win.findChild(main.JobDialog)
             if dlg is None:
+                ask = win.findChild(main.ListDialog)         # "GitHub or a public link?": take GitHub
+                if ask is not None and ask.isVisible():
+                    ask._pick("gh")
                 QTimer.singleShot(100, let_it_run)
                 return
             seen["title"] = dlg.job.title

@@ -123,6 +123,23 @@ class CaptureAndSend(unittest.TestCase):
         sent, _err = reports.flush()
         self.assertEqual(len(sent), 1)
 
+    def test_share_by_link_and_connect_transcript(self):
+        reports.save_state({})
+        ok, msg = reports.share_link({}, "manual", "by link please")
+        self.assertTrue(ok, msg)
+        self.assertIn("Shared by link: https://fake.link/", msg)
+        self.assertTrue(list(Path(FAKE).glob("link-*-manual.txt")))
+        st = reports.status()
+        self.assertTrue(st["last_link"].startswith("https://fake.link/"))
+        self.assertIn("link: fake.link/", reports.describe(st))
+        lines: list[str] = []
+        ok, why = reports.connect(lines.append)
+        self.assertTrue(ok)
+        self.assertEqual(why, "connected")
+        self.assertTrue(reports.CONNECT_LOG.exists())
+        self.assertIn("DEMO-1234", reports.CONNECT_LOG.read_text(encoding="utf-8"))
+        self.assertEqual(reports.status()["connect_error"], "")
+
     def test_not_connected_send_says_so(self):
         reports.save_state({})
         os.environ.pop("SOUNDJAM_REPORTS_FAKE_REMOTE", None)

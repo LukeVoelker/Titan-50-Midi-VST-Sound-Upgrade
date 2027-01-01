@@ -5,6 +5,8 @@
 #   soundjam-update --no-pull     skip the pull (the git post-receive hook uses this after `git push nuc main`)
 #   soundjam-update --no-restart  leave the UI running
 #   soundjam-update --force       reinstall even when nothing changed
+#   soundjam-update --rollback    put the previous version back (kept in /opt/soundjam.prev after every update);
+#                                 the crash handler does this by itself when the screen keeps crashing after an update
 # Exit codes: 0 updated, 3 already up to date (nothing done), 1 failed.  Log: /var/log/soundjam-update.log
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root:  sudo soundjam-update"; exit 1; }
@@ -18,12 +20,13 @@ exec </dev/null            # nothing here may wait for a keyboard (dpkg prompts,
 SRC="${SRC_DIR:-$APP_DIR}"
 KUSER="$(systemctl show -p User --value soundjam-kiosk.service 2>/dev/null || true)"
 KUSER="${KUSER:-${SUDO_USER:-soundjam}}"
-PULL=1; RESTART=1; FORCE=0
+PULL=1; RESTART=1; FORCE=0; ROLLBACK=0
 for a in "$@"; do
     case "$a" in
         --no-pull) PULL=0 ;;
         --no-restart) RESTART=0 ;;
         --force) FORCE=1 ;;
+        --rollback) ROLLBACK=1 ;;
         -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
         *) echo "unknown option $a"; exit 2 ;;
     esac
@@ -41,6 +44,37 @@ if ! flock -n 9; then
 fi
 exec > >(tee -a "$LOG") 2>&1
 echo "== $(date '+%F %T') soundjam-update  (source $SRC, user $KUSER)"
+STATE_DIR=/var/lib/soundjam/recovery
+restart_kiosk() {
+    echo "-- restarting SoundJam in 2 s (the screen goes away and comes back by itself)"
+    systemctl reset-failed soundjam-kiosk.service >/dev/null 2>&1 || true
+    # From outside this process tree: when the update was started from the screen itself, this script lives in
+    # the kiosk's own cgroup and dies with it, so the restart is handed to systemd as a small timed job.
+    # reset-failed right before the restart: it also clears the start-rate counter, so a run of updates can never
+    # trip the "six starts in ten minutes" guard that otherwise leaves the screen off until `soundjam start`
+    RESTART_CMD='systemctl reset-failed soundjam-kiosk.service 2>/dev/null; systemctl restart soundjam-kiosk.service'
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --quiet --on-active=2 --unit="soundjam-kiosk-restart-$$" --description="SoundJam: restart the screen after an update" \
+            /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 \
+            || ( sleep 2; sh -c "$RESTART_CMD" ) >/dev/null 2>&1 &
+    else
+        ( sleep 2; sh -c "$RESTART_CMD" ) >/dev/null 2>&1 &
+    fi
+    disown 2>/dev/null || true
+}
+if [ $ROLLBACK -eq 1 ]; then
+    [ -d "$APP_DIR.prev/app" ] || { echo "no previous version kept ($APP_DIR.prev is not there)"; exit 1; }
+    echo "-- rollback: putting the previous version back from $APP_DIR.prev"
+    rsync -a --delete "$APP_DIR.prev/" "$APP_DIR/" || { echo "rollback failed (rsync)"; exit 1; }
+    echo "rolled-back $(date '+%F %T')" > /var/lib/soundjam/deployed          # the next update installs again
+    rm -f /var/lib/soundjam/last-update
+    mkdir -p "$STATE_DIR"; printf '%s  update: the previous version was put back (rollback)\n' "$(date '+%F %T')" >> "$STATE_DIR/recovery.log"
+    chown -R "$KUSER" "$STATE_DIR" 2>/dev/null || true
+    echo "previous version is back: $(cat "$APP_DIR/VERSION" 2>/dev/null || echo '?')"
+    [ $RESTART -eq 1 ] && restart_kiosk
+    echo "== done $(date '+%T')"
+    exit 0
+fi
 [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC - set SRC_DIR in /etc/soundjam/kiosk.conf"; exit 1; }
 OWNER="$(stat -c %U "$SRC")"
 GIT_ENV=(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new")
@@ -72,7 +106,8 @@ if [ "$base" = none ] || ! g cat-file -e "$base" 2>/dev/null \
 fi
 [ $FORCE -eq 1 ] && SKIP="--force-apt"
 echo "-- reinstalling  (setup.sh ${SKIP:-with apt}${SETUP_OPTS:+ $SETUP_OPTS})"
-# setup.sh replaces $APP_DIR early; keep a copy so a failure later on really leaves the old version running
+# setup.sh replaces $APP_DIR early; keep a copy so a failure later on really leaves the old version running, and
+# keep it afterwards too: the crash handler puts it back by itself when the screen keeps crashing after an update
 rm -rf "$APP_DIR.prev"
 cp -a "$APP_DIR" "$APP_DIR.prev" 2>/dev/null || true
 # shellcheck disable=SC2086
@@ -85,24 +120,10 @@ if ! bash "$SRC/setup.sh" --user "$KUSER" $SKIP $SETUP_OPTS; then
     rm -rf "$APP_DIR.prev"
     exit 1
 fi
-rm -rf "$APP_DIR.prev"
 echo "$after" > "$DEPLOYED_FILE"
-if [ $RESTART -eq 1 ]; then
-    echo "-- restarting SoundJam in 2 s (the screen goes away and comes back by itself)"
-    systemctl reset-failed soundjam-kiosk.service >/dev/null 2>&1 || true
-    # From outside this process tree: when the update was started from the screen itself, this script lives in
-    # the kiosk's own cgroup and dies with it, so the restart is handed to systemd as a small timed job.
-    # reset-failed right before the restart: it also clears the start-rate counter, so a run of updates can never
-    # trip the "six starts in ten minutes" guard that otherwise leaves the screen off until `soundjam start`
-    RESTART_CMD='systemctl reset-failed soundjam-kiosk.service 2>/dev/null; systemctl restart soundjam-kiosk.service'
-    if command -v systemd-run >/dev/null 2>&1; then
-        systemd-run --quiet --on-active=2 --unit="soundjam-kiosk-restart-$$" --description="SoundJam: restart the screen after an update" \
-            /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 \
-            || ( sleep 2; sh -c "$RESTART_CMD" ) >/dev/null 2>&1 &
-    else
-        ( sleep 2; sh -c "$RESTART_CMD" ) >/dev/null 2>&1 &
-    fi
-    disown 2>/dev/null || true
-fi
+date +%s > /var/lib/soundjam/last-update                 # the crash handler undoes an update younger than a day
+# a fresh version starts normally: whatever crash episode the old one had is over
+rm -f "$STATE_DIR/safe-mode" "$STATE_DIR/rounds" 2>/dev/null || true
+[ $RESTART -eq 1 ] && restart_kiosk
 echo "== done $(date '+%T')"
 exit 0

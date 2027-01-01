@@ -153,7 +153,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools openssh-server avahi-daemon aria2 gh"
+          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant"
     # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
     BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
     SHARE_PKGS="samba wsdd"
@@ -227,19 +227,6 @@ if [ "$SKIP_APT" -eq 0 ]; then
     fi
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
     $APT install -y pipewire-jack >/dev/null 2>&1 || true
-    # gh (GitHub's tool) carries the crash reports to the developer (app/reports.py): from the archive, or from
-    # GitHub's own apt repository when this release does not ship it
-    if ! command -v gh >/dev/null 2>&1; then
-        pkg_available gh && $APT install -y --no-install-recommends gh >/dev/null 2>&1 || true
-        if ! command -v gh >/dev/null 2>&1 && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-                -o /usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null; then
-            chmod 644 /usr/share/keyrings/githubcli-archive-keyring.gpg
-            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-                > /etc/apt/sources.list.d/github-cli.list
-            $APT update >/dev/null 2>&1 || true
-            $APT install -y --no-install-recommends gh >/dev/null 2>&1 || warn "gh (GitHub's tool) could not be installed: Settings -> Share reports needs it"
-        fi
-    fi
     mkdir -p /var/lib/soundjam
     {
         echo "$WANT_SIG"
@@ -248,6 +235,25 @@ if [ "$SKIP_APT" -eq 0 ]; then
         done
     } > "$APT_STATE" 2>/dev/null || true
     fi
+fi
+# gh (GitHub's tool) carries the crash reports to the developer (app/reports.py): from Ubuntu's archive, or from
+# GitHub's own package source when this release has none. Outside the "package list unchanged" shortcut above: it
+# runs whenever gh is missing (the shortcut only knows the packages that did install), unless apt was skipped.
+if [ "$SKIP_APT" -eq 0 ] && ! command -v gh >/dev/null 2>&1; then
+    log "installing gh (GitHub's tool: crash reports to the developer)"
+    { pkg_available gh && $APT install -y --no-install-recommends gh >/dev/null 2>&1; } || true
+    if ! command -v gh >/dev/null 2>&1; then
+        if curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null; then
+            chmod 644 /usr/share/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+                > /etc/apt/sources.list.d/github-cli.list
+            $APT update >/dev/null 2>&1 || true
+            $APT install -y --no-install-recommends gh >/dev/null 2>&1 || warn "gh could not be installed from GitHub's package source - Share reports works by link until it is"
+        else
+            warn "gh could not be fetched (no network?) - Share reports works by link until it is installed"
+        fi
+    fi
+    command -v gh >/dev/null 2>&1 && log "gh installed: $(gh --version 2>/dev/null | head -n1)"
 fi
 
 # ----------------------------------------------------------------------------- sfizz (built from source)
@@ -637,6 +643,16 @@ fi
 # login prompt on tty1 (getty@tty1 prints /run/soundjam/issue instead of /etc/issue)
 install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
 install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
+# self-healing state (app/recovery.py): the crash handler (root) and the app (kiosk user) both write here
+install -d -m 775 -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" /var/lib/soundjam/recovery
+chown -R "$SOUNDJAM_USER" /var/lib/soundjam/recovery 2>/dev/null || true
+# the journal stays across reboots (the crash report and the shared reports read the previous boot) and is capped
+mkdir -p /etc/systemd/journald.conf.d
+if ! cmp -s <(printf '[Journal]\nStorage=persistent\nSystemMaxUse=200M\nRuntimeMaxUse=64M\n') /etc/systemd/journald.conf.d/soundjam.conf 2>/dev/null; then
+    printf '[Journal]\nStorage=persistent\nSystemMaxUse=200M\nRuntimeMaxUse=64M\n' > /etc/systemd/journald.conf.d/soundjam.conf
+    mkdir -p /var/log/journal
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+fi
 # console logins: by default the text consoles (Ctrl+Alt+F2.., and the crash screen on tty1) log the SoundJam
 # user in by themselves and sudo asks no password - a single-user instrument; --keep-passwords keeps Ubuntu's defaults
 AUTOLOGIN=""; [ "$KEEP_PASSWORDS" -eq 0 ] && AUTOLOGIN="--autologin $SOUNDJAM_USER -o '-p -f -- \\\\u'" || AUTOLOGIN="-o '-p -- \\\\u'"

@@ -1727,7 +1727,8 @@ class CrashReportDialog(QDialog):
         head.addWidget(M.mk_button("Close", "accent", self.accept, width=100))
         lay.addLayout(head)
         self._clear_armed = False
-        self._status = ""
+        self._status = "reading the log…"
+        self.status_lbl.setText(self._status)
         shared = getattr(win, "report_shared", None)
         if shared is not None:
             shared.connect(self._shared)
@@ -1938,6 +1939,7 @@ class HealthPage(QWidget):
         hl.addLayout(text, 1)
         action = {"download-kits": ("Download", self._download), "rescan": ("Rescan", self.win.rescan_library),
                   "crash-report": ("Details", self._crash_report),
+                  "safe-mode": ("Leave now", self.win.leave_safe_mode), "screen": ("Re-init", self.win.screen_reset),
                   "update": ("Update", self.win.update_or_check), "import-usb": ("Import USB", self.win.import_usb),
                   "calibrate": ("Calibrate", lambda: self.win.start_calibration(first_run=False))}.get(c.action)
         if action:

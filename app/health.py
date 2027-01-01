@@ -745,6 +745,10 @@ def check_crashes(ctx: dict) -> list[Check]:
         out.append(Check("warn", "Crashes", f"the screen restarted {len(exits)} time{'s' if len(exits) != 1 else ''} since boot",
                          f"last {_stamp(last) or '?'}: {_strip_journal_prefix(last)[:130]}",
                          "a crash of the app or of the compositor: Details opens the crash report", "crash-report"))
+    wd = [ln for ln in unit_log.splitlines() if "Watchdog timeout" in ln]
+    if wd:
+        out.append(Check("fail", "Crashes", f"the screen froze and the watchdog restarted it {_stamp(wd[-1]) or ''}".rstrip(),
+                         _strip_journal_prefix(wd[-1])[:150], "the UI did not answer for three minutes; Details opens the crash report", "crash-report"))
     sig = [ln for ln in app_log.splitlines() if re.search(r"Assertion|Segmentation fault|core dumped|Aborted", ln)]
     if sig:
         out.append(Check("fail", "Crashes", f"a program died hard (assertion / segfault) {_stamp(sig[-1])}".rstrip(), _strip_journal_prefix(sig[-1])[:150],
@@ -794,8 +798,45 @@ def check_tracks(ctx: dict) -> list[Check]:
     return out
 
 
+def check_recovery(ctx: dict) -> list[Check]:
+    """What heals itself (app/recovery.py): safe mode and the crash handler's rounds, the frozen-screen watchdog,
+    the display connectors, the last things that were put right."""
+    import recovery
+    out = []
+    sm = recovery.safe_mode()
+    if sm:
+        out.append(Check("warn", "Recovery", recovery.describe_safe_mode(sm),
+                         "the last preset, plugin windows, master effects and the startup song stay off this run",
+                         f"ends by itself after {recovery.QUIET_MINUTES} quiet minutes; Leave now ends it at once", "safe-mode"))
+    r = recovery.rounds()
+    if r and not sm:
+        out.append(Check("info", "Recovery", f"crash round {r} of the handler is still counting",
+                         "", f"forgotten after {recovery.QUIET_MINUTES} quiet minutes"))
+    if sys.platform.startswith("linux") and not config.DEMO:
+        usec = recovery.watchdog_usec()
+        if usec:
+            out.append(Check("ok", "Recovery", f"frozen-screen watchdog on ({usec // 1000000} s)"))
+        elif os.environ.get("SOUNDJAM_KIOSK"):
+            out.append(Check("info", "Recovery", "frozen-screen watchdog off", "the kiosk service has no WatchdogSec yet",
+                             "soundjam update installs the new service file; a reboot or soundjam restart turns it on"))
+        conns = recovery.connectors()
+        if conns:
+            text = ", ".join(f"{c['name']} {c['status']}" for c in conns if c["status"] != "disconnected" or c["enabled"]) or "none connected"
+            gone = [c["name"] for c in conns if c["enabled"] and c["status"] != "connected"]
+            out.append(Check("warn" if gone else "ok", "Recovery", f"display: {text}",
+                             "an enabled output reports itself gone" if gone else "", "Re-init re-detects it" if gone else "",
+                             "screen" if gone else ""))
+    lines = recovery.recent(4)
+    if lines:
+        out.append(Check("info", "Recovery", "what healed itself lately", "\n".join(ln[:150] for ln in lines)))
+    if recovery.error_count():
+        out.append(Check("info", "Recovery", f"{recovery.error_count()} programming error(s) caught this run", "",
+                         "the app went on; the crash report has the traceback"))
+    return out
+
+
 PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
-          check_network, check_tracks, check_looper, check_crashes]
+          check_network, check_tracks, check_looper, check_crashes, check_recovery]
 
 
 def run_checks(ctx: dict | None = None) -> list[Check]:
@@ -1049,6 +1090,19 @@ def crash_report(settings: dict | None = None) -> str:
     # 8. everything the app warned about
     warns = [ln for ln in al if " WARNING " in ln or " ERROR " in ln or " CRITICAL " in ln][-30:]
     section("8. Last warnings and errors of the app (oldest first)", [_fmt(x) for x in warns], "none")
+
+    # 9. what healed itself
+    try:
+        import recovery
+        heal = recovery.recent(20)
+        sm = recovery.safe_mode()
+        if sm:
+            heal.append("now: " + recovery.describe_safe_mode(sm))
+        wd = recovery.watchdog_usec()
+        heal.append(f"frozen-screen watchdog: {'on, ' + str(wd // 1000000) + ' s' if wd else 'off'}")
+    except Exception as exc:  # noqa: BLE001
+        heal = [f"recovery log not readable: {exc}"]
+    section("9. What healed itself (recovery log, oldest first)", heal, "nothing yet")
     return "\n".join(out) + "\n"
 
 

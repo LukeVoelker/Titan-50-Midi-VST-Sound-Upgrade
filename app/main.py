@@ -47,12 +47,14 @@ import health  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
 import plugin_window  # noqa: E402
+import recovery  # noqa: E402
 import reports  # noqa: E402
 import tracks_session  # noqa: E402
 import tone3000  # noqa: E402
 import tuner as tunermod  # noqa: E402
 import updates  # noqa: E402
 import pipewire as pw  # noqa: E402
+import engine_manager as enginemod  # noqa: E402
 from engine_manager import EngineManager, EngineState, EngineStatus  # noqa: E402
 from midi_router import MidiRouter, note_name  # noqa: E402
 from visualizer import ChainVisualizer, DrumVisualizer, KeyboardVisualizer  # noqa: E402
@@ -1921,18 +1923,17 @@ class SettingsPage(QWidget):
         disconnect."""
         st = reports.status()
         if not st["connected"]:
-            if not st["gh"]:
-                self.win.toast("Run Software update first: it installs the GitHub tool this needs", 6000)
-                return
-            self.win.connect_reports()
+            self.win.share_report("manual")                # asks: connect GitHub, or a public link now
             return
         auto = bool(self.win.settings.get("share_auto", True))
         key = ListDialog.pick(self.win, "Share reports", [
-            ("Share a report now", "now"), ("Share with a note…", "note"),
+            ("Share a report now", "now"), ("Share with a note…", "note"), ("Share by public link", "link"),
             (f"After a crash, share by itself: {'ON' if auto else 'OFF'}", "auto"),
             (f"Disconnect GitHub ({st['login']})", "off")])
         if key == "now":
             self.win.share_report("manual")
+        elif key == "link":
+            self.win.share_report("manual", link=True)
         elif key == "note":
             import tracks_ui
             d = tracks_ui.TextDialog(self.win, "What happened? (goes to the developer)", "", limit=120)
@@ -1976,11 +1977,14 @@ class SettingsPage(QWidget):
 
     def _touch(self) -> None:
         key = ListDialog.pick(self.win, "Touch screen",
-                              [("Calibrate (tap three targets)", "cal"), ("Reset the calibration to the default", "reset")])
+                              [("Calibrate (tap three targets)", "cal"), ("Reset the calibration to the default", "reset"),
+                               ("Re-init the screen and the touch panel now", "reinit")])
         if key == "cal":
             self.win.start_calibration(first_run=False)
         elif key == "reset":
             self.win.reset_calibration()
+        elif key == "reinit":
+            self.win.screen_reset()
 
 
 class BeatLamps(QWidget):
@@ -2152,6 +2156,7 @@ class MainWindow(QMainWindow):
     volume_read = Signal(float, bool)  # wpctl answered (from the volume-read thread)
     program_change = Signal(int)         # MIDI program change from the pads / keyboard (MIDI thread -> UI)
     report_shared = Signal(bool, str)    # a crash report went out (or not): from the sharing thread
+    app_error = Signal(str)              # an unhandled error was caught (any thread): a toast, the app goes on
 
     def __init__(self, settings: dict, windowed: bool = False, splash: bool = True):
         super().__init__()
@@ -2198,6 +2203,32 @@ class MainWindow(QMainWindow):
         if not config.DEMO or reports.FAKE_REMOTE:
             QTimer.singleShot(30000, self.auto_share)        # after a crash: the report goes out by itself
             self._share_timer.start()
+        # ---- self-healing (recovery.py) ----
+        self.safe_mode = recovery.safe_mode()              # the crash handler's doing after repeated crashes
+        enginemod.SAFE_MODE = bool(self.safe_mode)
+        self.app_error.connect(lambda msg: self.toast("Something went wrong, SoundJam goes on: " + msg, 6000))
+        recovery.install_excepthook(self.app_error.emit)
+        wd_ms = recovery.watchdog_interval_ms()
+        if wd_ms:                                           # "the screen is not frozen" for systemd's watchdog
+            self._wd_timer = QTimer(self)
+            self._wd_timer.setInterval(wd_ms)
+            self._wd_timer.timeout.connect(lambda: recovery.sd_notify("WATCHDOG=1"))
+            self._wd_timer.start()
+            recovery.sd_notify("WATCHDOG=1")
+        self._display_watch = recovery.DisplayWatch(recovery.connectors())
+        self._display_timer = QTimer(self)
+        self._display_timer.setInterval(10000)
+        self._display_timer.timeout.connect(self._display_tick)
+        if not config.DEMO and sys.platform.startswith("linux") and not windowed:
+            self._display_timer.start()
+            try:
+                recovery.kill_leftovers()                   # engines a crashed run left holding the audio ports
+            except Exception as exc:  # noqa: BLE001
+                log.warning("leftover check failed: %s", exc)
+        QTimer.singleShot(recovery.QUIET_MINUTES * 60000, self._quiet_minutes)
+        if self.safe_mode:
+            QTimer.singleShot(2500, lambda: self.toast("Safe mode after repeated crashes: the last preset, plugin windows, master "
+                                                       "effects and the startup song stay off this time. All back after 10 quiet minutes.", 9000))
         self.plugin_window = plugin_window.PluginWindow(self.engine, self)   # a plugin's own window, with a way back
         self.plugin_window.prev.connect(lambda: self.step_kit(-1))
         self.plugin_window.next.connect(lambda: self.step_kit(+1))
@@ -2426,17 +2457,18 @@ class MainWindow(QMainWindow):
     # ---- startup -----------------------------------------------------------
     def startup(self) -> None:
         self._splash(0.15, "Starting MIDI")
-        self._play_startup_sound()
+        if not self.safe_mode:
+            self._play_startup_sound()
         self.router.start()
         self._splash(0.3, "Tuning audio")
         self.engine.apply_quantum()
         self.sync_volume()
         self.update_top()
         self.engine.health_tick()
-        if fxchain.master_is_on(self.settings):
+        if fxchain.master_is_on(self.settings) and not self.safe_mode:
             threading.Thread(target=lambda: fxchain.build_master_chain(self.settings), daemon=True).start()
         kit = None
-        if self.settings.get("autoload_last_kit", True) and self.settings.get("last_kit"):
+        if self.settings.get("autoload_last_kit", True) and self.settings.get("last_kit") and not self.safe_mode:
             kit = next((k for k in self.kits if k["id"] == self.settings["last_kit"]), None)
         if kit is not None and kit.get("available", True):
             self._splash(0.5, f"Loading {kit['name']}")
@@ -3046,6 +3078,54 @@ class MainWindow(QMainWindow):
                 self._touch_busy = False
         threading.Thread(target=work, name="touch-replug", daemon=True).start()
 
+    # ---- self-healing ----------------------------------------------------------
+    def _display_tick(self) -> None:
+        """Every 10 s: a display connector that reports itself gone is re-detected (a few times an hour at most),
+        the way the touch panel gets replugged."""
+        try:
+            action = self._display_watch.observe(recovery.connectors())
+        except Exception as exc:  # noqa: BLE001
+            log.debug("display watch: %s", exc)
+            return
+        if not action:
+            return
+        what, _, name = action.partition(" ")
+        if what == "back":
+            recovery.note("screen", f"display {name} is back")
+            self.toast("The screen came back by itself", 4000)
+            return
+        recovery.note("screen", f"display {name} reports 'disconnected': re-detecting it and replugging the touch panel")
+        self.screen_reset(quiet=True)
+
+    def screen_reset(self, quiet: bool = False) -> None:
+        """Re-init the screen: display connectors re-detected, the touch controller replugged, the X11 output
+        cycled. Settings -> Touch screen, the System check, and the display watch use it."""
+        if not quiet:
+            self.toast("Re-initialising the screen…", 3000)
+
+        def work() -> None:
+            msg = recovery.screen_reset()
+            recovery.note("screen", "re-init: " + msg)
+            self.tracks_message.emit("Screen re-init: " + msg[:120])
+        threading.Thread(target=work, name="screen-reset", daemon=True).start()
+
+    def _quiet_minutes(self) -> None:
+        """Ten minutes without a crash: the crash episode (safe mode, the handler's round count) is over."""
+        if recovery.mark_healthy():
+            self.safe_mode = None
+            enginemod.SAFE_MODE = False
+            self.toast("Ten quiet minutes: safe mode is off. The last preset and the effects come back at the next start.", 7000)
+
+    def leave_safe_mode(self) -> None:
+        if recovery.leave_safe_mode():
+            self.safe_mode = None
+            enginemod.SAFE_MODE = False
+            self.toast("Safe mode is off: the last preset and the effects come back at the next start", 6000)
+        else:
+            self.toast("Safe mode was not on")
+        if self.pages.currentIndex() == self.page_index.get("health"):
+            self.health_page.run()
+
     # ---- crash loop guard ----------------------------------------------------
     RUN_MARKER = "running"
 
@@ -3150,12 +3230,22 @@ class MainWindow(QMainWindow):
                      on_done=finished)
 
     # ---- crash reports to the developer --------------------------------------
-    def share_report(self, kind: str = "manual", note: str = "", why: str = "") -> bool:
+    def share_report(self, kind: str = "manual", note: str = "", why: str = "", link: bool | None = None) -> bool:
         """Share the crash report + logs over the internet (reports.py): a file in the private GitHub repository
-        the instrument made. Runs the one-time connection first when there is none. True = sharing started."""
-        if not reports.status()["connected"] and not reports.FAKE_REMOTE:
-            self.connect_reports(then_share=(kind, note))
-            return False
+        the instrument made, or - not connected yet, no gh tool - by a public link shown on the screen. Asks which
+        when there is a choice. True = sharing started."""
+        st = reports.status()
+        if link is None and not st["connected"] and not reports.FAKE_REMOTE:
+            options = [("Public link now: the address shows here, tell it to the developer", "link")]
+            if st["gh"]:
+                options.insert(0, ("Connect GitHub once: private, and automatic after every crash", "gh"))
+            key = ListDialog.pick(self, "How should the report reach the developer?", options)
+            if key is None:
+                return False
+            if key == "gh":
+                self.connect_reports(then_share=(kind, note))
+                return False
+            link = True
         if self._share_busy:
             self.toast("Still sharing the previous report…")
             return False
@@ -3164,7 +3254,7 @@ class MainWindow(QMainWindow):
 
         def work() -> None:
             try:
-                ok, msg = reports.send(settings, kind, note, why)
+                ok, msg = reports.share_link(settings, kind, note) if link else reports.send(settings, kind, note, why)
             except Exception as exc:  # noqa: BLE001
                 log.exception("sharing a report failed")
                 ok, msg = False, f"Could not share the report: {exc}"
@@ -3200,7 +3290,7 @@ class MainWindow(QMainWindow):
     def _on_report_shared(self, ok: bool, msg: str) -> None:
         self._share_busy = False
         if msg:
-            self.toast(msg, 6000)
+            self.toast(msg, 15000 if "link" in msg else 6000)
         if self.pages.currentIndex() == self.page_index.get("settings"):
             self.settings_page.refresh()
 
@@ -3217,7 +3307,9 @@ class MainWindow(QMainWindow):
                 self.share_report(*then_share)
         self.run_job("share-connect", "Connect GitHub for crash reports", argv,
                      {0: "Connected. Crash reports now reach the developer by themselves.",
-                      1: "Not connected: the code ran out or the page was not confirmed. Try again.",
+                      1: "Not connected: GitHub did not finish the login (the lines above say why). Try again, or Share by link.",
+                      5: "The GitHub tool is not installed yet: Software update installs it. Meanwhile Share by link works.",
+                      6: "No internet connection right now: Settings → Wi-Fi, then try again.",
                       130: "Stopped.", 143: "Stopped.", -1: "Not connected - see the lines above."},
                      on_done=finished)
 
@@ -3271,7 +3363,7 @@ class MainWindow(QMainWindow):
         """Settings -> 'Open plugin windows': every tap on a plugin preset opens its own window. Never after an
         unclean start (a crash loop must not reopen what crashed), and never without a display."""
         return bool(kit and kit.get("engine") == "carla" and self.settings.get("plugin_ui_auto", False)
-                    and not self.unclean_start and os.environ.get("DISPLAY"))
+                    and not self.unclean_start and not self.safe_mode and os.environ.get("DISPLAY"))
 
     def open_plugin_window(self, kit: dict | None = None, minutes: int | None = None) -> None:
         """The plugin's own window (TONE3000 rig builder, Decent Sampler browser, a drum plugin's mixer) over the

@@ -55,6 +55,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from config import DEMO, MIDI_CLIENT_NAME, MIDI_PORT_NAME
+import recovery  # noqa: E402
 
 log = logging.getLogger("soundjam.midi")
 
@@ -275,6 +276,8 @@ class MidiRouter(QObject):
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self._poll_inputs)
+        self._scan_failures = 0
+        self._poll_ms = self._poll.interval() or 1500
         self._demo_timer: QTimer | None = None
         self._demo_mode = "drums"
         self.available = rtmidi is not None and not DEMO
@@ -469,7 +472,18 @@ class MidiRouter(QObject):
                 log.debug("MIDI output still not possible: %s", exc)
         ports = self._ports()
         if ports is None:
+            # a scan that keeps failing (ALSA out of client slots, a driver gone) is tried every 10 s instead of
+            # every 1.5 s, and said once in the recovery log; the normal pace is back when it works again
+            self._scan_failures += 1
+            if self._scan_failures == 3:
+                recovery.note("midi", "the MIDI port scan keeps failing: one try per 10 s until it works again")
+                self._poll.setInterval(10000)
             return
+        if self._scan_failures:
+            if self._scan_failures >= 3:
+                recovery.note("midi", f"the MIDI port scan works again after {self._scan_failures} failures")
+                self._poll.setInterval(self._poll_ms)
+            self._scan_failures = 0
         candidates = [p for p in ports if not any(x in p for x in IGNORED_INPUTS)]
         changed = False
         # devices that vanished (USB unplug): rtmidi does not tell us, so compare names. A device that dropped and

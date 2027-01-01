@@ -427,7 +427,34 @@ demand: **Share** in the crash report, the Settings row (share now, share with a
 on/off, disconnect), or `soundjam share "what happened"` in a console (`soundjam connect`, `soundjam reports`). Offline,
 a report waits in the outbox (`~/.config/soundjam/reports/`) and goes when the network is back. Tell the developer the
 repository address once; they read the reports with `git clone https://github.com/<you>/soundjam-reports`. Needs the
-`gh` tool, which setup.sh installs with the next update.
+`gh` tool, which setup.sh installs (from Ubuntu, or from GitHub's own package source).
+**Share by link** works without any of that: the same scrubbed report goes to a public paste service (72 h to 30 days)
+and the address appears on the screen and in the Settings row; tell the developer the address. The crash report's
+Share button offers both when GitHub is not connected yet.
+
+## Self-healing
+
+The instrument puts things right by itself and keeps a record of it (Settings → System check → **Recovery** rows,
+crash report section 9 *What healed itself*, `soundjam recovery`):
+
+- **a frozen screen**: the app pings systemd's watchdog from its UI thread; when that thread hangs for three minutes
+  the kiosk is restarted (splash, then the UI, within a minute);
+- **crash loops** no longer end in a dead screen. After several crashes in ten minutes the crash handler works in
+  rounds: round 1 restarts at once in **safe mode** (no last preset, no plugin windows, no master effects, no startup
+  song: most loops are one preset or one plugin); round 2 **undoes an update younger than a day** (the previous version
+  is kept in `/opt/soundjam.prev`; `soundjam-update --rollback` does it by hand) and restarts; from round 3 the login
+  prompt with the log comes back on tty1, and the screen **tries again by itself** after 5 minutes (30 from round 6).
+  Ten quiet minutes end the episode (the System check's *Leave now* ends safe mode at once);
+- **instruments**: an engine that dies is started again with growing pauses (1.5 s three times, then 30 s, 2, 5, 10
+  minutes) instead of giving up after three; the status says when the next try comes;
+- **audio**: PipeWire not answering for about 20 s → the audio stack is restarted and the preset reloaded (once per
+  10 minutes at most), the same as Settings → Restart audio;
+- **MIDI**: a port scan that keeps failing slows to one try per 10 s and speeds up again when it works;
+- **the screen**: a display connector that reports itself gone is re-detected and the touch panel replugged (Settings
+  → Touch screen → *Re-init the screen and the touch panel now* does the same on demand), the touch panel is
+  replugged at start when the app cannot see it;
+- **programming errors** in the UI are logged with their traceback (the crash report finds them) and the app goes on;
+  engines a crashed run left behind are ended at the next start; the journal is kept across reboots and capped.
 
 ## Presets: `~/.config/soundjam/kits.json`
 
