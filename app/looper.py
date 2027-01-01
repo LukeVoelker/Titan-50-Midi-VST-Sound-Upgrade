@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import statistics
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -40,6 +41,7 @@ TIME_SIGNATURES = ((2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8))
 MAX_MEASURES = 64
 START_TRIGGERS = (("hihat", "Hi-hat"), ("any", "Any hit"), ("pad", "Control pad"))
 DEFAULT_HIHAT_NOTES = frozenset({42, 44, 46, 22, 26, 23, 86})
+DRUM_PORT_RE = re.compile(r"titan|simmons|drum|e-?kit|td-|alesis|roland.*td", re.IGNORECASE)   # MIDI ports that are drums
 PLAY_DELAY = 0.3              # audio playback starts this much after the tap (the pipes need a moment)
 BPM_MIN, BPM_MAX = 40.0, 240.0
 NOTE_OFF, NOTE_ON = 0x80, 0x90
@@ -453,24 +455,27 @@ class Looper:
         self._changed()
 
     # ---- MIDI hooks (router thread) ----------------------------------------
-    def _intercept(self, msg: list[int], now: float) -> bool:
+    def _intercept(self, msg: list[int], now: float, source: str = "") -> bool:
         if len(msg) < 3:
             return False
         st = msg[0] & 0xF0
         note, vel = msg[1], msg[2]
         is_on = st == NOTE_ON and vel > 0
-        if self._capture_pad and is_on:
+        # The control pad and the hi-hat foot switch are drum pads: only notes from the drums (channel 10, or
+        # a port that is a drum module) count. A keyboard's D5 is note 74 too and must keep playing.
+        from_drums = (msg[0] & 0x0F) == 9 or bool(DRUM_PORT_RE.search(source or ""))
+        if self._capture_pad and is_on and from_drums:
             self._capture_pad = False
             self.cfg.control_note = note
             self.message = f"Control pad: note {note}"
             self._save()
             self._changed()
             return True
-        if self.cfg.control_note is not None and note == self.cfg.control_note and st in (NOTE_ON, NOTE_OFF):
+        if from_drums and self.cfg.control_note is not None and note == self.cfg.control_note and st in (NOTE_ON, NOTE_OFF):
             if is_on:
                 self.toggle()
             return True
-        hihat_trigger = self.cfg.start_trigger == "hihat" and note in self.hihat_notes
+        hihat_trigger = from_drums and self.cfg.start_trigger == "hihat" and note in self.hihat_notes
         if is_on and self.state == LoopState.ARMED:
             trig = self.cfg.start_trigger
             if trig == "pad" or (trig == "hihat" and not hihat_trigger):

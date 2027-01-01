@@ -263,7 +263,7 @@ class MidiRouter(QObject):
         self._note_listeners: list[Callable[[int, int, int], None]] = []
         self._event_listeners: list[Callable[[str, int, int], None]] = []
         self._output_listeners: list[Callable[[list[int], float], None]] = []   # every message sent to the engine
-        self.intercept: Callable[[list[int], float], bool] | None = None      # looks at raw input first; True = swallow
+        self.intercept: Callable[..., bool] | None = None      # (msg, now, source port name) looks at raw input first; True = swallow
         self.program_hook: Callable[[int, int], bool] | None = None            # fn(program, channel): True = handled
         self._active_out: dict[int, int] = {}       # input note -> output note currently sounding
         self._hh_pos = 0
@@ -471,7 +471,7 @@ class MidiRouter(QObject):
             midi_in = rtmidi.MidiIn(rtapi=self._api(), name=MIDI_CLIENT_NAME)
             midi_in.ignore_types(sysex=True, timing=True, active_sense=True)
             midi_in.open_port(idx, name=f"in_{len(self._inputs)}")
-            midi_in.set_callback(self._on_midi)
+            midi_in.set_callback(self._on_midi, name)
             self._inputs[name] = midi_in
             log.info("MIDI input connected: %s", name)
             return True
@@ -494,10 +494,10 @@ class MidiRouter(QObject):
             self.input_changed.emit(self.input_name)
 
     # ---- real-time path ----------------------------------------------------
-    def _on_midi(self, event, _data=None) -> None:
+    def _on_midi(self, event, data=None) -> None:
         msg, _delta = event
         try:
-            self._route(list(msg))
+            self._route(list(msg), str(data or ""))
         except Exception as exc:  # never let an exception kill the MIDI thread
             log.error("route error for %s: %s", msg, exc)
 
@@ -518,13 +518,17 @@ class MidiRouter(QObject):
             except Exception:
                 pass
 
-    def _route(self, msg: list[int]) -> None:
+    def _route(self, msg: list[int], source: str = "") -> None:
         if not msg:
             return
         hook = self.intercept
         if hook is not None:
             try:
-                if hook(msg, time.monotonic()):
+                try:
+                    swallowed = hook(msg, time.monotonic(), source)
+                except TypeError:                      # a hook with the old (msg, now) signature
+                    swallowed = hook(msg, time.monotonic())
+                if swallowed:
                     return
             except Exception:
                 pass

@@ -35,11 +35,11 @@ class FakeRouter:
         self.sent.append(list(msg))
 
     # the router's path: intercept first, then (if not swallowed) note listeners + output listeners
-    def hit(self, note, vel, now):
+    def hit(self, note, vel, now, channel=10, source="Simmons Titan 50"):
         if self.clock is not None and now > self.clock.t:      # the MIDI thread sees the hit at its own time
             self.clock.t = now
-        msg = [0x99, note, vel]
-        if self.intercept and self.intercept(msg, now):
+        msg = [0x90 | (channel - 1), note, vel]
+        if self.intercept and self.intercept(msg, now, source):
             return False
         for fn in self.note_listeners:
             fn(note, vel, note)
@@ -214,6 +214,22 @@ class Recording(unittest.TestCase):
         self.assertFalse(r.hit(51, 100, clock.t))
         self.assertEqual(L.cfg.control_note, 51)
         self.assertTrue(r.hit(49, 100, clock.t), "the old pad plays again")
+
+    def test_keyboard_notes_are_never_swallowed(self):
+        """D5 on the keyboard is note 74 like a pad could be: the control pad and the hi-hat rules are drums-only."""
+        clock = Clock()
+        L, r, c = make(clock, control_note=74, count_in=False, start_trigger="hihat")
+        L.instrument = "keys"
+        self.assertTrue(r.hit(74, 100, clock.t, channel=1, source="Keystation 49 MIDI 1"), "the keyboard's D5 plays")
+        self.assertEqual(L.state, lp.LoopState.IDLE, "and does not toggle the looper")
+        self.assertTrue(r.hit(44, 100, clock.t, channel=1, source="Keystation 49 MIDI 1"), "G#2 on the keys is not the hi-hat pedal")
+        self.assertFalse(r.hit(74, 100, clock.t, channel=10), "the same note from the drums is the control pad")
+        L.capture_control_pad()
+        self.assertTrue(r.hit(60, 100, clock.t, channel=1, source="Keystation 49 MIDI 1"), "capture ignores the keyboard")
+        self.assertEqual(L.cfg.control_note, 74)
+        self.assertFalse(r.hit(38, 100, clock.t, channel=10))
+        self.assertEqual(L.cfg.control_note, 38, "a drum pad is captured")
+        self.assertFalse(r.hit(38, 100, clock.t, channel=1, source="Simmons Titan 50 MIDI 1"), "a drum port counts whatever its channel")
 
     def test_overdub_and_stop_silences(self):
         clock = Clock()

@@ -807,6 +807,8 @@ class OptionsDialog(QDialog):
             srow.addWidget(b)
         self.pad_btn = flat("Set pad", self.lp.capture_control_pad)
         srow.addWidget(self.pad_btn)
+        self.nopad_btn = flat("No pad", self.lp.clear_control_pad)
+        srow.addWidget(self.nopad_btn)
         self.pad_lbl = QLabel("")
         self.pad_lbl.setObjectName("stat")
         srow.addWidget(self.pad_lbl, 1)
@@ -926,7 +928,8 @@ class OptionsDialog(QDialog):
         for key, b in self.start_btns.items():
             b.set_on((key == "countin") if cfg.count_in else (key == cfg.start_trigger))
         note = cfg.control_note
-        self.pad_lbl.setText(f"pad: note {note} ({M.note_name(note)})" if note is not None else ("hit a pad…" if lp._capture_pad else "no control pad"))
+        self.pad_lbl.setText(f"pad: note {note} ({M.note_name(note)}), drums only" if note is not None else ("hit a drum pad…" if lp._capture_pad else "no control pad"))
+        self.nopad_btn.setVisible(note is not None or lp._capture_pad)
         for key, b in self.opt_btns.items():
             b.set_on(bool(getattr(cfg, key)))
         self.monitor_btn.set_on(self.s.monitoring)
@@ -1497,7 +1500,7 @@ class HealthPage(QWidget):
         self.summary.setText("checking…")
         self.refresh_btn.setEnabled(False)
         win = self.win
-        ctx = {"settings": win.settings, "kits": list(win.kits), "engine_status": win.status, "router": win.router,
+        ctx = {"settings": win.settings, "kits": list(win.kits), "engine_status": win.status, "router": win.router, "looper": win.looper,
                "tracks": getattr(win, "tracks", None),
                "updates_text": None}
         try:

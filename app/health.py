@@ -553,6 +553,22 @@ def check_network(ctx: dict) -> list[Check]:
     return out
 
 
+def check_looper(ctx: dict) -> list[Check]:
+    """Settings of the looper that silently change what the pads do."""
+    lp = ctx.get("looper")
+    if lp is None:
+        return []
+    out = []
+    note = getattr(lp.cfg, "control_note", None)
+    if note is not None:
+        out.append(Check("info", "Looper", f"control pad is drum note {note}: its hits start / stop the looper, never play",
+                         "only on the drums; a keyboard's same note plays normally", "Loop page -> Settings -> No pad to clear it"))
+    trig = getattr(lp.cfg, "start_trigger", "hihat")
+    if trig == "hihat" and not getattr(lp.cfg, "count_in", True):
+        out.append(Check("info", "Looper", "takes start with the hi-hat (drums only; on keys and guitar the pedal is swallowed)"))
+    return out
+
+
 def check_tracks(ctx: dict) -> list[Check]:
     sess = ctx.get("tracks")
     if sess is None:
@@ -573,7 +589,7 @@ def check_tracks(ctx: dict) -> list[Check]:
 
 
 PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
-          check_network, check_tracks]
+          check_network, check_tracks, check_looper]
 
 
 def run_checks(ctx: dict | None = None) -> list[Check]:
