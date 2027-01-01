@@ -108,7 +108,16 @@ def check_software(ctx: dict) -> list[Check]:
     for tool, why, sev in TOOLS:
         path = shutil.which(tool)
         if path:
-            out.append(Check("ok", "Software", tool))
+            problem = _binary_problem(path) if tool == "sfizz_jack" else ""
+            if problem:
+                out.append(Check("fail", "Software", f"{tool} is installed but does not run", f"{path}\n{problem}",
+                                 "rebuild it:  sudo ./setup.sh --skip-apt --rebuild-sfizz   (a copy from elsewhere must be a 64-bit Linux build)"))
+            else:
+                out.append(Check("ok", "Software", tool + (f"  ({path})" if tool == "sfizz_jack" else "")))
+        elif tool == "sfizz_jack" and _elsewhere(tool):
+            out.append(Check("warn", "Software", f"{tool} is installed but not on the app's PATH",
+                             f"found at {_elsewhere(tool)}; the app looks there too since build 47 - restart SoundJam",
+                             "soundjam restart"))
         else:
             fix = "soundjam update (runs the installer again)"
             action = "update"
@@ -335,6 +344,48 @@ def check_library(ctx: dict) -> list[Check]:
     return out
 
 
+def _elsewhere(tool: str) -> str:
+    """The binary outside PATH, in the folders setup.sh and hand installs use."""
+    for d in ("/usr/local/bin", os.path.expanduser("~/.local/bin"), "/opt/soundjam/bin"):
+        cand = os.path.join(d, tool)
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _binary_problem(path: str) -> str:
+    """Why an installed program fails to start: wrong architecture, a missing shared library, not executable.
+    'No such file or directory' for a file that is there is the kernel failing to load it (its dynamic loader or
+    its architecture), which is what this makes readable."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError as exc:
+        return f"cannot read it: {exc.strerror}"
+    if head[:2] == b"#!":
+        return ""
+    if head[:4] != b"\x7fELF":
+        return "not a Linux program (wrong download: an archive, a Windows or macOS build?)"
+    if head[4] != 2 or head[18:20] not in (b"\x3e\x00", b"\xb7\x00"):
+        return "built for another processor or 32-bit: this NUC needs a 64-bit x86 build"
+    if not os.access(path, os.X_OK):
+        return "not executable:  sudo chmod 755 " + path
+    missing = [ln.strip() for ln in _run(["ldd", path]).splitlines() if "not found" in ln]
+    if missing:
+        return "missing libraries: " + ", ".join(m.split()[0] for m in missing[:4]) + "   (sudo apt install the -dev packages, or rebuild)"
+    try:
+        r = subprocess.run([path, "--help"], capture_output=True, text=True, timeout=6)
+    except OSError as exc:
+        return f"cannot start: {exc.strerror}"
+    except subprocess.SubprocessError as exc:
+        return f"did not answer --help: {type(exc).__name__}"
+    if r.returncode not in (0, 1) and (r.stderr or "").strip():
+        return "fails to start: " + (r.stderr.strip().splitlines()[-1])[:140]
+    return ""
+
+
 def _first_errors(log_path: Path, n: int = 3) -> list[str]:
     """The first compiler error lines of a build log, trimmed for the screen (a photo of the page shows the cause)."""
     try:
@@ -366,6 +417,20 @@ def check_startup(ctx: dict) -> list[Check]:
         else:
             out.append(Check("todo", "Startup", f"boot splash theme is '{theme.strip() or 'none'}'", "",
                              "soundjam update (setup.sh sets the soundjam theme and rebuilds the initramfs)", "update"))
+        try:
+            grub = Path("/etc/default/grub").read_text()
+        except OSError:
+            grub = ""
+        if grub:
+            if "GRUB_THEME=/boot/grub/themes/soundjam" in grub and Path("/boot/grub/themes/soundjam/splash.png").exists():
+                out.append(Check("ok", "Startup", "boot menu replaced by the SoundJam picture (GRUB theme)"))
+            else:
+                out.append(Check("todo", "Startup", "GRUB still shows its own menu text at boot", "",
+                                 "soundjam update (setup.sh installs the GRUB theme)", "update"))
+            cmdline = next((ln for ln in grub.splitlines() if ln.startswith("GRUB_CMDLINE_LINUX_DEFAULT=")), "")
+            if "splash" not in cmdline:
+                out.append(Check("todo", "Startup", "kernel command line has no 'splash': Plymouth stays hidden", "",
+                                 "soundjam update (setup.sh adds it unless it ran with --no-kernel-tune / --no-splash)", "update"))
         flac = config.CONFIG_DIR / "startup.flac"
         m4a = [p for p in (config.APP_DIR / "assets" / "startup.m4a", config.CONFIG_DIR / "startup.m4a") if p.exists()]
         if flac.exists():

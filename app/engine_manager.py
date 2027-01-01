@@ -60,11 +60,29 @@ log = logging.getLogger("soundjam.engine")
 SIM_ENGINES = os.environ.get("SOUNDJAM_SIM_ENGINES")
 
 
+EXTRA_BIN_DIRS = ("/usr/local/bin", os.path.expanduser("~/.local/bin"), "/opt/soundjam/bin", "/usr/bin")
+
+
+def find_binary(name: str) -> str | None:
+    """Like shutil.which, but also looks where setup.sh and hand installs put things (the kiosk session's PATH
+    is systemd's, which has been seen without /usr/local/bin after an upgrade)."""
+    if os.path.isabs(name):
+        return name if os.access(name, os.X_OK) else None
+    exe = shutil.which(name)
+    if exe:
+        return exe
+    for d in EXTRA_BIN_DIRS:
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def resolve_argv(argv: list[str]) -> list[str] | None:
     """Absolute path for argv[0] (or the simulator wrapper); None if not installed."""
     if SIM_ENGINES:
         return [sys.executable, SIM_ENGINES, *argv]
-    exe = shutil.which(argv[0])
+    exe = find_binary(argv[0])
     if exe is None:
         return None
     return [exe, *argv[1:]]

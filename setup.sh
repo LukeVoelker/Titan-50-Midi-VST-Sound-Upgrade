@@ -352,8 +352,28 @@ if [ "$KERNEL_TUNE" -eq 1 ] && [ -f /etc/default/grub ]; then
     else
         echo "GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\"" >> /etc/default/grub
     fi
-    grep -q '^GRUB_TIMEOUT=' /etc/default/grub && sed -i -E 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=1/' /etc/default/grub \
-        || echo 'GRUB_TIMEOUT=1' >> /etc/default/grub
+    set_grub() {   # KEY VALUE: set or replace one line of /etc/default/grub
+        if grep -q "^$1=" /etc/default/grub; then sed -i -E "s|^$1=.*|$1=$2|" /etc/default/grub
+        else echo "$1=$2" >> /etc/default/grub; fi
+    }
+    set_grub GRUB_TIMEOUT 1
+    # After a power cut or a held power button Ubuntu's GRUB would otherwise sit on its menu for 30 seconds.
+    set_grub GRUB_RECORDFAIL_TIMEOUT 1
+    if [ "$SPLASH" -eq 1 ]; then
+        # The boot menu is replaced by the SoundJam picture: a GRUB theme with a background and no menu
+        # components shows only the image for the one second GRUB waits (Esc or Shift still reach the menu
+        # blind: the keys work, the list is just not drawn). gfxpayload=keep hands the same screen mode
+        # to the kernel, so the picture stays up until Plymouth draws the same one.
+        mkdir -p /boot/grub/themes/soundjam
+        cp "$SRC_DIR/app/assets/splash.png" /boot/grub/themes/soundjam/splash.png
+        printf '%s\n' 'desktop-image: "splash.png"' 'desktop-image-scale-method: "stretch"' 'desktop-color: "#0a0a0a"' \
+                       'title-text: ""' 'terminal-font: "Unifont Regular 16"' > /boot/grub/themes/soundjam/theme.txt
+        set_grub GRUB_THEME /boot/grub/themes/soundjam/theme.txt
+        set_grub GRUB_TIMEOUT_STYLE menu
+        set_grub GRUB_GFXMODE auto
+        set_grub GRUB_GFXPAYLOAD_LINUX keep
+        sed -i -E 's|^(GRUB_TERMINAL=.*)$|#\1|' /etc/default/grub      # a console-only GRUB cannot draw the picture
+    fi
     update-grub >/dev/null 2>&1 || warn "update-grub failed (not a GRUB system?)"
 fi
 
@@ -363,7 +383,19 @@ if [ "$SPLASH" -eq 1 ] && command -v plymouth-set-default-theme >/dev/null 2>&1;
     mkdir -p /usr/share/plymouth/themes/soundjam
     cp "$SRC_DIR/config/plymouth/soundjam/"* /usr/share/plymouth/themes/soundjam/
     cp "$SRC_DIR/app/assets/splash.png" /usr/share/plymouth/themes/soundjam/splash.png
-    plymouth-set-default-theme -R soundjam >/dev/null 2>&1 || warn "plymouth-set-default-theme failed (initramfs?)"
+    # Ubuntu picks the theme through the alternatives system (bgrt = the firmware's own logo, the "Intel NUC"
+    # picture, with the Ubuntu word mark): register ours above it, name it in plymouthd.conf as well, and put
+    # it into the initramfs, which is where the early splash is read from.
+    update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \
+        /usr/share/plymouth/themes/soundjam/soundjam.plymouth 200 >/dev/null 2>&1 || true
+    update-alternatives --set default.plymouth /usr/share/plymouth/themes/soundjam/soundjam.plymouth >/dev/null 2>&1 || true
+    mkdir -p /etc/plymouth
+    printf '[Daemon]\nTheme=soundjam\nShowDelay=0\n' > /etc/plymouth/plymouthd.conf
+    PLY_OUT="$(plymouth-set-default-theme -R soundjam 2>&1)" || warn "plymouth-set-default-theme: $PLY_OUT"
+    case "$(plymouth-set-default-theme 2>/dev/null)" in
+        soundjam) update-initramfs -u >/dev/null 2>&1 || warn "update-initramfs failed: the old splash stays until it succeeds" ;;
+        *) warn "Plymouth still reports theme '$(plymouth-set-default-theme 2>/dev/null)' - the boot splash stays Ubuntu's" ;;
+    esac
 fi
 
 # ----------------------------------------------------------------------------- per-user audio config

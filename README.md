@@ -340,8 +340,13 @@ buses, the recorder streams to disk.
 
 ## Startup: splash, intro music, console login
 
-The boot splash (Plymouth, the SoundJam logo with a loading bar) is installed by setup.sh unless it ran with
-`--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
+What you see from power-on: first the **Intel NUC** logo, which the NUC's firmware draws before any software
+runs (it cannot be replaced; the BIOS's Fast Boot option shortens it), then the SoundJam picture: GRUB shows it
+instead of its boot menu (a theme with the picture and no menu text; Esc or Shift during that second still
+reach the menu blind), Plymouth keeps it up with a loading bar while Ubuntu starts, and the app's own splash
+takes over. Ubuntu's default would have shown the firmware logo again with an "ubuntu" word mark (its *bgrt*
+theme); setup.sh registers the SoundJam theme above it and rebuilds the initramfs, which is where the early
+splash comes from. All of that is installed by setup.sh unless it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
 to FLAC by setup) starts the moment PipeWire answers, a few seconds before the UI appears, and stops when the first
 preset is ready (`"startup_sound_stop_when_ready": false` in settings.json lets it play out; `"startup_sound": "off"`
 silences it). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
