@@ -226,7 +226,9 @@ install_sfizz() {
     [ -n "$have" ] || for d in /usr/local/bin "$HOME_DIR/.local/bin" "$HOME_DIR/bin" /snap/bin; do
         [ -x "$d/sfizz_jack" ] && { have="$d/sfizz_jack"; break; }
     done
-    if [ -n "$have" ] && "$have" --help >/dev/null 2>&1; then
+    local have_rc=0
+    [ -n "$have" ] && { "$have" --help >/dev/null 2>&1 || have_rc=$?; }
+    if [ -n "$have" ] && [ "$have_rc" -ne 126 ] && [ "$have_rc" -ne 127 ]; then
         log "sfizz_jack found at $have and working - keeping it (no build)"
         mkdir -p /usr/local/share/soundjam && echo "$SFIZZ_VERSION" > "$stamp"
         case "$have" in /usr/local/bin/*|/usr/bin/*) ;; *) ln -sf "$have" /usr/local/bin/sfizz_jack ;; esac
@@ -260,10 +262,24 @@ install_sfizz() {
             -DSFIZZ_TESTS=OFF -DSFIZZ_BENCHMARKS=OFF -DSFIZZ_DEMOS=OFF -DSFIZZ_DEVTOOLS=OFF -DSFIZZ_USE_SNDFILE=OFF \
             >"$cache/sfizz-cmake.log" 2>&1 \
         && cmake --build . --target sfizz_jack -j "$jobs" >"$cache/sfizz-build.log" 2>&1); then
-        install -m 755 "$build/clients/sfizz_jack" /usr/local/bin/sfizz_jack
+        # the binary's place inside the build tree depends on the sfizz release: look for it instead of guessing,
+        # and mark the build done only once the installed copy runs (a missed copy used to be marked "installed"
+        # and the source deleted, which made every later update compile sfizz again)
+        local bin rc=0
+        bin="$(find "$build" -type f -name sfizz_jack -perm -u+x 2>/dev/null | head -n1)"
+        if [ -z "$bin" ]; then
+            echo "$attempt" > "$cache/sfizz-failed"
+            warn "sfizz compiled but produced no sfizz_jack under $build - build kept there for a look"
+            return 1
+        fi
+        install -m 755 "$bin" /usr/local/bin/sfizz_jack || { warn "could not copy $bin to /usr/local/bin"; return 1; }
+        /usr/local/bin/sfizz_jack --help >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
+            warn "the built sfizz_jack does not run (exit $rc) - build kept in $build"; return 1
+        fi
         mkdir -p /usr/local/share/soundjam && echo "$SFIZZ_VERSION" > "$stamp"
         rm -rf "$src" "$cache/sfizz-failed"
-        log "sfizz_jack $SFIZZ_VERSION installed"
+        log "sfizz_jack $SFIZZ_VERSION installed to /usr/local/bin (built at ${bin#"$src"/})"
     else
         echo "$attempt" > "$cache/sfizz-failed"
         warn "sfizz build failed - see $cache/sfizz-build.log and $cache/sfizz-cmake.log (first errors:)"
