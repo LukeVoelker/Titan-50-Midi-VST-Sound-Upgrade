@@ -19,12 +19,25 @@ copied=0; found=0; mounted_by_us=""
 cleanup() { [ -n "$mounted_by_us" ] && umount "$MNT" 2>/dev/null; return 0; }
 trap cleanup EXIT
 
-sync_dir() {  # <src> <dst>
+sync_dir() {  # <src> <dst> <label> <total files>: rsync in the background, a progress line every few seconds
+    local src="$1" dst="$2" label="$3" total="$4" log="/run/soundjam-usb-rsync.log" pid rc n mb
     rsync -rlt --no-perms --chown="$KUSER:$KUSER" --exclude 'System Volume Information' --exclude '.*' \
-          --exclude '__MACOSX' --exclude 'Thumbs.db' "$1/" "$2/" 2>&1 | tail -n 2
+          --exclude '__MACOSX' --exclude 'Thumbs.db' "$src/" "$dst/" >"$log" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 4
+        kill -0 "$pid" 2>/dev/null || break
+        n=$(find "$dst" -type f 2>/dev/null | wc -l)
+        mb=$(du -sm "$dst" 2>/dev/null | cut -f1)
+        echo "   $label: $n of $total files in place, ${mb:-0} MB so far..."
+    done
+    wait "$pid"; rc=$?
+    [ -s "$log" ] && tail -n 2 "$log"
+    rm -f "$log"
+    return $rc
 }
 try_root() {  # <candidate folder>: copy its Drums/Keys/Guitar/Plugins, return 1 if it has none
-    local c="$1" k any=0 n
+    local c="$1" k any=0 n mb
     for k in Drums Keys Guitar Plugins; do [ -d "$c/$k" ] && any=1; done
     [ $any -eq 1 ] || return 1
     found=1
@@ -32,10 +45,12 @@ try_root() {  # <candidate folder>: copy its Drums/Keys/Guitar/Plugins, return 1
     for k in Drums Keys Guitar Plugins; do
         [ -d "$c/$k" ] || continue
         n=$(find "$c/$k" -type f 2>/dev/null | wc -l)
-        echo "-- $k: $n files"
+        mb=$(du -sm "$c/$k" 2>/dev/null | cut -f1)
+        echo "-- $k: $n files, ${mb:-?} MB - copying (a USB 2 stick manages about 20 MB a second)"
         mkdir -p "$LIB/$k"
         chown "$KUSER:$KUSER" "$LIB" "$LIB/$k"
-        sync_dir "$c/$k" "$LIB/$k" && copied=$((copied + n))
+        sync_dir "$c/$k" "$LIB/$k" "$k" "$n" && copied=$((copied + n))
+        echo "-- $k: done"
     done
     return 0
 }
