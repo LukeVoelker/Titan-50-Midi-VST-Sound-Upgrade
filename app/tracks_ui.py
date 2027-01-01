@@ -1693,6 +1693,65 @@ class DemosPage(QWidget):
         ExportDialog(self.win, self.s, songs).exec()
 
 
+class CrashReportDialog(QDialog):
+    """The whole crash report on the panel, big enough to photograph: monospace, wrapped, scrolls by finger."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.setFixedSize(win.width() or px(800), win.height() or px(480))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(10), px(8), px(10), px(8))
+        lay.setSpacing(px(6))
+        head = QHBoxLayout()
+        head.setSpacing(px(6))
+        head.addWidget(heading("Crash report"), 1)
+        self.status_lbl = QLabel("reading the log…")
+        self.status_lbl.setObjectName("stat")
+        head.addWidget(self.status_lbl)
+        head.addWidget(flat("Refresh", self.run, width=90))
+        head.addWidget(flat("Save", self._save, width=80))
+        head.addWidget(M.mk_button("Close", "accent", self.accept, width=110))
+        lay.addLayout(head)
+        from PySide6.QtWidgets import QPlainTextEdit
+        self.text = QPlainTextEdit()
+        self.text.setObjectName("cmdlog")
+        self.text.setReadOnly(True)
+        self.text.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.text.verticalScrollBar().setStyleSheet(f"QScrollBar:vertical {{ width: {px(18)}px; }}")
+        self.text.setStyleSheet(f"QPlainTextEdit {{ font-size: {px(13)}px; }}")
+        QScroller.grabGesture(self.text.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        QScroller.grabGesture(self.text.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
+        lay.addWidget(self.text, 1)
+        self._report = ""
+        QTimer.singleShot(50, self.run)
+
+    def run(self) -> None:
+        self.status_lbl.setText("reading the log…")
+
+        def work():
+            try:
+                text = health.crash_report(self.win.settings)
+            except Exception as exc:  # noqa: BLE001
+                text = f"could not build the report: {exc}"
+            QTimer.singleShot(0, lambda: self._show(text))
+        threading.Thread(target=work, name="crash-report", daemon=True).start()
+
+    def _show(self, text: str) -> None:
+        self._report = text
+        self.text.setPlainText(text)
+        n = sum(1 for ln in text.splitlines() if ln.startswith("== "))
+        self.status_lbl.setText(f"{len(text.splitlines())} lines · {n} sections · scroll with a finger")
+
+    def _save(self) -> None:
+        p = health.save_crash_report(self.win.settings)
+        self.win.toast(f"Saved {p.name} in the Library (network share)" if p else "Could not save the report", 5000)
+
+
 # --------------------------------------------------------------------------- #
 # the System check page
 # --------------------------------------------------------------------------- #
@@ -1716,6 +1775,7 @@ class HealthPage(QWidget):
         head.addWidget(self.refresh_btn)
         self.dl_btn = flat("Download kits", self._download, width=130)
         head.addWidget(self.dl_btn)
+        head.addWidget(flat("Crash report", self._crash_report, width=110))
         head.addWidget(flat("Save report", self._save, width=110))
         head.addWidget(M.mk_button("‹ Settings", None, lambda: win.show_page("settings"), width=110))
         root.addLayout(head)
@@ -1807,6 +1867,7 @@ class HealthPage(QWidget):
             text.addWidget(wrapped("→ " + c.fix, "value"))
         hl.addLayout(text, 1)
         action = {"download-kits": ("Download", self._download), "rescan": ("Rescan", self.win.rescan_library),
+                  "crash-report": ("Details", self._crash_report),
                   "update": ("Update", self.win.update_or_check), "import-usb": ("Import USB", self.win.import_usb),
                   "calibrate": ("Calibrate", lambda: self.win.start_calibration(first_run=False))}.get(c.action)
         if action:
@@ -1815,6 +1876,9 @@ class HealthPage(QWidget):
 
     def _download(self) -> None:
         self.win.download_kits(on_done=lambda _code: self.run())
+
+    def _crash_report(self) -> None:
+        CrashReportDialog(self.win).exec()
 
     def _save(self) -> None:
         p = health.save_report(self.checks, self.win.settings)

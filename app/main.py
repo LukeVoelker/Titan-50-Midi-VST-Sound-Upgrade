@@ -3202,6 +3202,7 @@ def main() -> int:
                                   ("masterdialog", lambda: tracks_ui.MasterDialog(win, win, win.tracks)),
                                   ("options", lambda: tracks_ui.OptionsDialog(win, win.record_page)),
                                   ("source", lambda: tracks_ui.SourceDialog(win, win.tracks)),
+                                  ("crash", lambda: tracks_ui.CrashReportDialog(win)),
                                   ("mix", lambda: tracks_ui.MixDialog(win, win.record_page)),
                                   ("keyboard", lambda: tracks_ui.TextDialog(win, "Track name", "Vocals"))):
                     d = dlg()

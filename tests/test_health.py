@@ -1,0 +1,53 @@
+"""app/health.py: the crash report and its journal parsing."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ.setdefault("SOUNDJAM_DEMO", "1")
+os.environ.setdefault("SOUNDJAM_CONFIG_DIR", tempfile.mkdtemp(prefix="soundjam-healthcfg-"))
+
+import health  # noqa: E402
+
+J = [
+    "2027-01-01T19:09:40+0000 soundjam soundjam-kiosk[1234]: 2027-01-01 19:09:40,001 soundjam.engine WARNING effects off: no ports after 30s",
+    "2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]: Traceback (most recent call last):",
+    '2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]:   File "/opt/soundjam/app/main.py", line 2400, in open_plugin_window',
+    "2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]:     how = self.plugin_window.open(kit, minutes)",
+    '2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]:   File "/opt/soundjam/app/plugin_window.py", line 80, in open',
+    "2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]:     self._start_bar(kit['name'])",
+    "2027-01-01T19:10:01+0000 soundjam soundjam-kiosk[1234]: AttributeError: 'NoneType' object has no attribute 'state'",
+    "2027-01-01T19:10:02+0000 soundjam soundjam-kiosk[1234]: 2027-01-01 19:10:02,500 soundjam.engine ERROR engine died (code -11): carla-single",
+]
+
+
+class CrashReport(unittest.TestCase):
+    def test_traceback_blocks(self):
+        blocks = health._tracebacks(J)
+        self.assertEqual(len(blocks), 1)
+        b = blocks[0]
+        self.assertTrue(b[0].endswith("Traceback (most recent call last):"))
+        self.assertIn("19:10", b[0])
+        self.assertTrue(b[-1].startswith("AttributeError"))
+        self.assertTrue(any(ln.startswith('File "/opt/soundjam/app/plugin_window.py"') for ln in b))
+
+    def test_strip_and_grep(self):
+        self.assertEqual(health._strip_journal_prefix(J[0]), "soundjam.engine WARNING effects off: no ports after 30s")
+        hits = health._grep(J, r"died|effects off")
+        self.assertEqual(len(hits), 2)
+        self.assertTrue(health._fmt(hits[-1]).startswith("19:10  "))
+
+    def test_wrap(self):
+        long = "x" * 200
+        parts = health._wrap(long, 96)
+        self.assertTrue(all(len(p) <= 98 for p in parts))
+        self.assertEqual("".join(p.strip() for p in parts), long)
+
+    def test_report_has_header(self):
+        text = health.crash_report({})
+        self.assertTrue(text.startswith("SoundJam crash report"))
+
+
+if __name__ == "__main__":
+    unittest.main()

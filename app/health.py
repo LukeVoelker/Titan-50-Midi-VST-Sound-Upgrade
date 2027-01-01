@@ -596,18 +596,18 @@ def check_crashes(ctx: dict) -> list[Check]:
         stamp = lines[i][11:16]
         out.append(Check("fail", "Crashes", f"the app crashed at {stamp}: {exc[:120]}",
                          (where[-1][:150] if where else "") + ("\n" + where[-2][:150] if len(where) > 1 else ""),
-                         "send a photo of this row; soundjam errors shows the whole trace"))
+                         "Details opens the crash report (photograph it); soundjam errors prints the same", "crash-report"))
     exits = [ln for ln in unit_log.splitlines() if "Main process exited" in ln or "Failed with result" in ln
              or "Start request repeated" in ln]
     if exits:
         last = exits[-1]
         out.append(Check("warn", "Crashes", f"the screen restarted {len(exits)} time{'s' if len(exits) != 1 else ''} since boot",
                          f"last at {last[11:16]}: {_strip_journal_prefix(last)[:140]}",
-                         "a crash of the app or of the compositor; the row above says which when it was the app"))
+                         "a crash of the app or of the compositor: Details opens the crash report", "crash-report"))
     sig = [ln for ln in app_log.splitlines() if re.search(r"Assertion|Segmentation fault|core dumped|Aborted", ln)]
     if sig:
         out.append(Check("fail", "Crashes", "a program died hard (assertion / segfault)", _strip_journal_prefix(sig[-1])[:150],
-                         "if it was cage: a compositor bug; soundjam errors shows what ran before it"))
+                         "if it was cage: a compositor bug; Details opens the crash report", "crash-report"))
     warns = [_strip_journal_prefix(ln) for ln in lines if " WARNING " in ln or " ERROR " in ln]
     warns = [w for w in warns if w][-3:]
     if warns:
@@ -704,4 +704,213 @@ def save_report(checks: list[Check], settings: dict | None = None) -> Path | Non
         return None
 
 
-__all__ = ["Check", "run_checks", "summarize", "report_text", "save_report", "missing_downloads", "LABELS"]
+# --------------------------------------------------------------------------- #
+# the crash report: everything that went wrong, in one scrollable text made to be photographed
+# --------------------------------------------------------------------------- #
+WIDTH = 96          # characters per line on the 800 px panel at the report's font
+
+
+def _wrap(line: str, width: int = WIDTH) -> list[str]:
+    line = line.rstrip()
+    if len(line) <= width:
+        return [line]
+    out = []
+    while len(line) > width:
+        cut = line.rfind(" ", 0, width)
+        if cut < width // 2:
+            cut = width
+        out.append(line[:cut])
+        line = "  " + line[cut:].lstrip()
+    out.append(line)
+    return out
+
+
+def _tracebacks(lines: list[str], limit: int = 2, max_lines: int = 28) -> list[list[str]]:
+    """The last `limit` Python tracebacks in journal lines (prefix stripped): each as its own block of lines,
+    from 'Traceback' to the exception line, shortened in the middle when long."""
+    starts = [i for i, ln in enumerate(lines) if "Traceback (most recent call last)" in ln]
+    blocks = []
+    for i in starts[-limit:]:
+        block = [lines[i][:16].replace("T", " ") + "  " + _strip_journal_prefix(lines[i])]
+        for ln in lines[i + 1:i + 80]:
+            body = _strip_journal_prefix(ln)
+            block.append(body)
+            if re.match(r"^[A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt)\b", body) or body.startswith("SystemExit"):
+                break
+            if "Traceback (most recent call last)" in ln:
+                break
+        if len(block) > max_lines:
+            block = block[:max_lines // 2] + ["   … " + str(len(block) - max_lines) + " lines left out …"] + block[-max_lines // 2:]
+        blocks.append(block)
+    return blocks
+
+
+def _grep(lines: list[str], pattern: str, exclude: str | None = None, last: int = 12) -> list[str]:
+    rx = re.compile(pattern, re.IGNORECASE)
+    ex = re.compile(exclude, re.IGNORECASE) if exclude else None
+    hits = [ln for ln in lines if rx.search(ln) and not (ex and ex.search(ln))]
+    return hits[-last:]
+
+
+def _stamp(line: str) -> str:
+    return line[11:16] if len(line) > 16 and line[10] == "T" else ""
+
+
+def _fmt(line: str) -> str:
+    st = _stamp(line)
+    return (st + "  " if st else "") + _strip_journal_prefix(line)
+
+
+def _read_tail(path: str, n: int) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return [ln.rstrip() for ln in fh.readlines()[-n:]]
+    except OSError:
+        return []
+
+
+def crash_report(settings: dict | None = None) -> str:
+    """The text of the crash report: sections for every way the appliance can go wrong, newest facts last in
+    each. Readable on the panel (short lines), and what `soundjam errors` prints."""
+    out: list[str] = []
+
+    def section(title: str, body: list[str], empty: str = "nothing") -> None:
+        out.append("")
+        out.append(f"== {title} ==")
+        if not body:
+            out.append("   " + empty)
+            return
+        for ln in body:
+            out.extend(_wrap(ln))
+
+    try:
+        import updates
+        ver = updates.version_string()
+    except Exception:  # noqa: BLE001
+        ver = "?"
+    up = ""
+    try:
+        with open("/proc/uptime") as fh:
+            secs = float(fh.read().split()[0])
+            up = f"up {int(secs // 3600)} h {int(secs % 3600 // 60)} min"
+    except (OSError, ValueError):
+        pass
+    out.append(f"SoundJam crash report   {time.strftime('%Y-%m-%d %H:%M')}   {ver}   {up}".rstrip())
+    if not sys.platform.startswith("linux"):
+        out.append("(not on the device: the journal is read on the NUC only)")
+        return "\n".join(out) + "\n"
+
+    app_log = _journal(["-b", "-t", "soundjam-kiosk", "-n", "2000", "--no-pager", "-o", "short-iso"])
+    unit_log = _journal(["-b", "-u", "soundjam-kiosk.service", "-n", "400", "--no-pager", "-o", "short-iso"])
+    kern = _journal(["-b", "-k", "-n", "3000", "--no-pager", "-o", "short-iso"])
+    user_audio = ""
+    try:
+        r = subprocess.run(["journalctl", "--user", "-b", "-u", "pipewire", "-u", "wireplumber", "-u", "pipewire-pulse",
+                            "-p", "warning", "-n", "40", "--no-pager", "-o", "short-iso"], capture_output=True, text=True, timeout=8)
+        user_audio = r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not app_log and not unit_log:
+        out.append("")
+        out.append("The journal is not readable by this user yet (soundjam update fixes that; until then: soundjam errors).")
+    al = app_log.splitlines()
+    ul = unit_log.splitlines()
+    kl = kern.splitlines()
+
+    # 1. the app: Python tracebacks, whole
+    tbs = _tracebacks(al)
+    body = []
+    for b in tbs:
+        body.extend(b)
+        body.append("")
+    section("1. App crashes (Python tracebacks, last two)", body[:-1] if body else [], "no traceback since boot")
+
+    # 2. the screen: service restarts and the compositor
+    restarts = _grep(ul, r"Main process exited|Failed with result|Start request repeated|start limit|OnFailure|Triggering", last=10)
+    hard = _grep(al, r"Assertion|Segmentation fault|core dumped|Aborted|wlr_|cage:|\[ERROR\]|failed to|XWayland|xwayland",
+                 exclude=r"seatd|WLR_LIBINPUT|starting cage", last=12)
+    section("2. Screen restarts and the compositor (cage)", [_fmt(x) for x in restarts] + [_fmt(x) for x in hard],
+            "no restart, nothing from the compositor")
+
+    # 3. instruments and plugins
+    eng = _grep(al, r"soundjam\.engine|carla|sfizz|drumgizmo|fluidsynth|died|crashed|exited \(code|effects off|could not start|"
+                    r"timed out|no ports|hot-swapped|plugin bar|plugin window|PluginWindow|not installed",
+                exclude=r" INFO .*running \(pid| DEBUG ", last=16)
+    section("3. Instruments, effects and plugin windows", [_fmt(x) for x in eng], "no engine trouble logged")
+
+    # 4. audio + MIDI
+    aud = _grep(al + user_audio.splitlines(), r"pipewire|wireplumber|xrun|underrun|alsa|sink|wpctl|pw-|MIDI|rtmidi|re-?plug|port churn",
+                exclude=r" INFO .*linked| DEBUG |relink skipped", last=14)
+    section("4. Audio (PipeWire) and MIDI", [_fmt(x) for x in aud], "quiet")
+
+    # 5. audio layers
+    trk = _grep(al, r"tracks|audio layer|alignment|pw-cat|round trip|calibrat", exclude=r" DEBUG ", last=12)
+    section("5. Audio layers (looper / recorder engine)", [_fmt(x) for x in trk], "nothing logged (the engine may not have started)")
+
+    # 6. updates, installer, sfizz build
+    upd = _read_tail("/var/log/soundjam-update.log", 400)
+    starts = [i for i, ln in enumerate(upd) if ln.startswith("== ")]
+    last_upd = upd[starts[-1]:] if starts else upd[-25:]
+    interesting = [ln for ln in last_upd if re.search(r"^== |^-- |^!|warn|fail|error|rollback|sfizz|apt skipped|installed|Already up to date|done", ln, re.I)]
+    if len(interesting) < len(last_upd) and len(interesting) < 4:
+        interesting = last_upd[-25:]
+    sf = []
+    for pth in ("/var/cache/soundjam/sfizz-build.log", "/var/cache/soundjam/sfizz-cmake.log"):
+        errs = _first_errors(Path(pth), 4)
+        if errs:
+            sf.append(pth.rsplit("/", 1)[-1] + ":")
+            sf.extend("   " + e for e in errs)
+    try:
+        failed = Path("/var/cache/soundjam/sfizz-failed").read_text().strip()
+        sf.insert(0, f"sfizz build marked failed ({failed})")
+    except OSError:
+        pass
+    section("6. Last update and the sfizz build", interesting[-25:] + sf, "no update log")
+
+    # 7. system: memory, OOM, disk, USB
+    sysl = []
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        sysl.append(f"memory now: {(vm.total - vm.available) / 1048576:,.0f} MB used of {vm.total / 1048576:,.0f} MB ({vm.percent:.0f} %)")
+        for mp in ("/", str(config.CONFIG_DIR)):
+            try:
+                du = psutil.disk_usage(mp)
+                sysl.append(f"disk {mp}: {du.free / 1e9:.1f} GB free of {du.total / 1e9:.1f} GB")
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    oom = _grep(kl + al, r"out of memory|oom-kill|killed process|earlyoom", last=6)
+    usb = _grep(kl, r"usb \d+-[\d.]+: USB disconnect|new (high|full|low)-speed USB device|device descriptor read|over-current|reset (high|full)-speed", last=8)
+    thermal = _grep(kl, r"thermal|throttl|cpu clock throttled|temperature above", last=3)
+    section("7. System: memory, disk, USB, heat", sysl + [_fmt(x) for x in oom] + [_fmt(x) for x in usb] + [_fmt(x) for x in thermal])
+
+    # 8. everything the app warned about
+    warns = [ln for ln in al if " WARNING " in ln or " ERROR " in ln or " CRITICAL " in ln][-30:]
+    section("8. Last warnings and errors of the app (oldest first)", [_fmt(x) for x in warns], "none")
+    return "\n".join(out) + "\n"
+
+
+def save_crash_report(settings: dict | None = None) -> Path | None:
+    try:
+        import library
+        root = library.library_dir(settings)
+        root.mkdir(parents=True, exist_ok=True)
+        p = root / "soundjam-crash-report.txt"
+        p.write_text(crash_report(settings), encoding="utf-8")
+        return p
+    except Exception:  # noqa: BLE001
+        return None
+
+
+__all__ = ["Check", "run_checks", "summarize", "report_text", "save_report", "missing_downloads", "LABELS",
+           "crash_report", "save_crash_report"]
+
+
+if __name__ == "__main__":
+    if "--crash-report" in sys.argv:
+        print(crash_report(), end="")
+    else:
+        cs = run_checks({})
+        print(report_text(cs), end="")

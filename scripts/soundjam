@@ -61,10 +61,15 @@ case "${1:-status}" in
             for _ in $(seq 1 25); do ip -4 -br addr show "$WIFI_IF" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' && break; printf '.'; sleep 1; done; echo
             ip -4 -br addr show "$WIFI_IF" 2>/dev/null | grep -qE '[0-9]+\.' && echo "connected: $(ip -4 -br addr show "$WIFI_IF" | awk '{print $3}')  ($(hostname).local)" \
                 || echo "no address yet: wrong password, or the adapter needs firmware (check: soundjam net, journalctl -u wpa_supplicant@$WIFI_IF -n 20)" ;;
-    errors) # what went wrong since boot, short enough for a photo
-            journalctl -b --no-pager -o cat -t soundjam-kiosk -u soundjam-kiosk.service \
-              | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit|^  File |^[A-Za-z]*Error' \
-              | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated|seatd.sock|Backend .seatd.' | tail -n 40 ;;
+    errors) # the crash report: app tracebacks, screen / compositor restarts, engines, audio, layers, updates, system
+            PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
+            if [ -f "$APP_DIR/app/health.py" ]; then
+                as_kuser env SOUNDJAM_APP_DIR="$APP_DIR" "$PY" "$APP_DIR/app/health.py" --crash-report
+            else
+                journalctl -b --no-pager -o cat -t soundjam-kiosk -u soundjam-kiosk.service \
+                  | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit|^  File |^[A-Za-z]*Error' \
+                  | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated|seatd.sock|Backend .seatd.' | tail -n 40
+            fi ;;
     restart) sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting on the panel (text console: Ctrl+Alt+F1 shows it)" ;;
     stop)   sudo systemctl stop soundjam-kiosk.service && echo "kiosk stopped (soundjam start brings it back)" ;;
     start)  if systemctl is-active --quiet soundjam-kiosk.service; then
