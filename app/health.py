@@ -43,6 +43,7 @@ TOOLS = [
     ("rsync", "USB import", "warn"),
     ("git", "updates", "warn"),
     ("lv2ls", "finding effect plugins", "warn"),
+    ("gh", "crash reports to the developer (Settings -> Share reports)", "warn"),
 ]
 DOWNLOADS = [  # path marker in kits.json -> get-kits flag, label, size
     ("salamander", "--drums", "Salamander drum kit", "350 MB"),

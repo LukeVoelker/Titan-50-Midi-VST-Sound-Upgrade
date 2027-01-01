@@ -227,6 +227,19 @@ if [ "$SKIP_APT" -eq 0 ]; then
     fi
     # pipewire-jack's recommends include the libjack shim config; make sure the shim exists
     $APT install -y pipewire-jack >/dev/null 2>&1 || true
+    # gh (GitHub's tool) carries the crash reports to the developer (app/reports.py): from the archive, or from
+    # GitHub's own apt repository when this release does not ship it
+    if ! command -v gh >/dev/null 2>&1; then
+        pkg_available gh && $APT install -y --no-install-recommends gh >/dev/null 2>&1 || true
+        if ! command -v gh >/dev/null 2>&1 && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+                -o /usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null; then
+            chmod 644 /usr/share/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+                > /etc/apt/sources.list.d/github-cli.list
+            $APT update >/dev/null 2>&1 || true
+            $APT install -y --no-install-recommends gh >/dev/null 2>&1 || warn "gh (GitHub's tool) could not be installed: Settings -> Share reports needs it"
+        fi
+    fi
     mkdir -p /var/lib/soundjam
     {
         echo "$WANT_SIG"
