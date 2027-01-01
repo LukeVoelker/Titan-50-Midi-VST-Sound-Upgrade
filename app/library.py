@@ -48,6 +48,11 @@ SHARE_NAME = "SoundJam"
 DEFAULT_DIRNAME = "soundjam-library"
 README_NAME = "README.txt"
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar.gz", ".tgz", ".dslibrary")   # .dslibrary = Decent Sampler zip
+
+
+def sevenzip() -> str | None:
+    """The 7-Zip command: `7z` (p7zip, Ubuntu <= 24.04) or `7zz` (the 7zip package, Ubuntu 26.04 / Debian 13)."""
+    return shutil.which("7z") or shutil.which("7zz")
 PARTIAL_SUFFIXES = (".part", ".partial", ".crdownload", ".tmp", ".download", ".!ut")
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "__macosx", README_NAME.lower()}
 SETTLE_SECONDS = 3.0         # a file written this recently is still being copied
@@ -265,10 +270,10 @@ def unpack(archive: Path, log_fn=log.info) -> Path | None:
                     t.extractall(tmp, filter="data")
                 else:  # pragma: no cover
                     t.extractall(tmp)
-        elif shutil.which("7z"):
-            subprocess.run(["7z", "x", "-y", f"-o{tmp}", str(archive)], check=True, capture_output=True, timeout=1800)
+        elif sevenzip():
+            subprocess.run([sevenzip(), "x", "-y", f"-o{tmp}", str(archive)], check=True, capture_output=True, timeout=1800)
         else:
-            log_fn(f"  cannot unpack {archive.name}: 7z is not installed")
+            log_fn(f"  cannot unpack {archive.name}: 7z is not installed (apt install 7zip)")
             shutil.rmtree(tmp, ignore_errors=True)
             return None
     except Exception as exc:  # noqa: BLE001 - whatever the archive did, report it and move on
@@ -291,8 +296,8 @@ def unpack(archive: Path, log_fn=log.info) -> Path | None:
             elif low.endswith((".tar.gz", ".tgz")):
                 with tarfile.open(inner) as t:
                     t.extractall(inner_dest, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(inner_dest)
-            elif shutil.which("7z"):
-                subprocess.run(["7z", "x", "-y", f"-o{inner_dest}", str(inner)], check=True, capture_output=True, timeout=1800)
+            elif sevenzip():
+                subprocess.run([sevenzip(), "x", "-y", f"-o{inner_dest}", str(inner)], check=True, capture_output=True, timeout=1800)
             else:
                 shutil.rmtree(inner_dest, ignore_errors=True)
                 continue

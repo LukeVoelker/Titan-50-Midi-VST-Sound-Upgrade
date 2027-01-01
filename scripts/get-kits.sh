@@ -51,7 +51,8 @@ if [ $want_drums -eq 1 ]; then
     f="$KITS/salamander_drumkit_v1.tar.7z"
     [ -f "$f" ] || fetch "https://download.linuxaudio.org/musical-instrument-libraries/sfz/salamander_drumkit_v1.tar.7z" "$f"
     if [ ! -d "$KITS/salamander_drumkit_v1" ]; then
-        (cd "$KITS" && 7z x -y "$f" >/dev/null && tar -xf salamander_drumkit_v1.tar 2>/dev/null && rm -f salamander_drumkit_v1.tar) || true
+        SEVENZ="$(command -v 7z || command -v 7zz || true)"
+        (cd "$KITS" && "$SEVENZ" x -y "$f" >/dev/null && tar -xf salamander_drumkit_v1.tar 2>/dev/null && rm -f salamander_drumkit_v1.tar) || true
         d="$(find "$KITS" -maxdepth 2 -iname 'salamander*' -type d | head -n1)"
         [ -n "$d" ] && [ "$d" != "$KITS/salamander_drumkit_v1" ] && mv "$d" "$KITS/salamander_drumkit_v1" || true
     fi
