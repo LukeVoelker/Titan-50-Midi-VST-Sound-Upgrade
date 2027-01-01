@@ -1573,18 +1573,7 @@ class HealthPage(QWidget):
         return row
 
     def _download(self) -> None:
-        flags = [f for f, _l, _s in health.missing_downloads(list(self.win.kits))]
-        if not flags:
-            self.win.toast("All free kits are already here")
-            return
-        script = SCRIPTS_DIR / "get-kits.sh"
-        argv = ["env", f"APP_DIR={APP_DIR}", f"SRC_DIR={APP_DIR.parent}", "bash", str(script)] + flags
-        if M.config.DEMO or sys.platform.startswith("win"):
-            argv = [sys.executable, "-c", "print('(demo) would run: get-kits.sh " + " ".join(flags) + "')"]
-        M.CommandDialog.run(self.win, "Download free kits  (" + " ".join(flags) + ")", argv,
-                            {0: "Done. Tap Reload on the Settings page (or wait a minute) and the kits appear.",
-                             -1: "The download did not finish: check the network and try again."},
-                            on_done=lambda code: (self.win.reload_kits(), self.run()) if code == 0 else None)
+        self.win.download_kits(on_done=lambda _code: self.run())
 
     def _save(self) -> None:
         p = health.save_report(self.checks, self.win.settings)

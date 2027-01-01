@@ -51,6 +51,11 @@ DOWNLOADS = [  # path marker in kits.json -> get-kits flag, label, size
     ("salamandergrand", "--piano", "Salamander grand piano", "1.3 GB"),
     ("jrhodes", "--rhodes", "jRhodes electric piano", "200 MB"),
 ]
+PLUGIN_INSTALLS = [  # get-kits flag named in a preset's missing hint -> label (installed from the Library's Plugins folder)
+    ("--tone3000", "TONE3000 amp player"),
+    ("--decentsampler", "Decent Sampler"),
+    ("--omni84", "Omni-84 Omnichord"),
+]
 
 
 @dataclass
@@ -197,7 +202,9 @@ def check_midi(ctx: dict) -> list[Check]:
 
 
 def missing_downloads(kits: list) -> list[tuple[str, str, str]]:
-    """(flag, label, size) of the free kits that kits.json expects in ~/drumkits or ~/instruments but are not there."""
+    """(flag, label, size) of what get-kits.sh can still fetch or install for the presets that are not available:
+    the free kits kits.json expects in ~/drumkits or ~/instruments (size known) and the vendor plugins whose
+    missing hint names a get-kits flag (size "plugin": they come from the Library's Plugins folder)."""
     out = []
     for k in kits or []:
         if k.get("available", True):
@@ -206,7 +213,34 @@ def missing_downloads(kits: list) -> list[tuple[str, str, str]]:
         for marker, flag, label, size in DOWNLOADS:
             if marker in p and (flag, label, size) not in out:
                 out.append((flag, label, size))
+        hint = str(k.get("missing_hint") or "")
+        for flag, label in PLUGIN_INSTALLS:
+            if flag in hint and (flag, label, "plugin") not in out:
+                out.append((flag, label, "plugin"))
     return out
+
+
+def _size_gb(size: str) -> float:
+    try:
+        num, unit = size.split()
+        return float(num) * (1.0 if unit.upper().startswith("G") else 1 / 1024)
+    except (ValueError, AttributeError):
+        return 0.0
+
+
+def describe_downloads(items: list[tuple[str, str, str]], short: bool = False) -> str:
+    """'4 kits (8.7 GB) and 2 plugins' for a dialog title; short: '4 kits 8.7 GB + 2 plugins' for a Settings row."""
+    kits = [i for i in items if i[2] != "plugin"]
+    plugins = [i for i in items if i[2] == "plugin"]
+    bits = []
+    if kits:
+        total = sum(_size_gb(s) for _f, _l, s in kits)
+        size = f"{total:.1f} GB" if total >= 1 else f"{total * 1024:.0f} MB"
+        n = f"{len(kits)} kit{'s' if len(kits) != 1 else ''}"
+        bits.append(f"{n} {size}" if short else f"{n} ({size})")
+    if plugins:
+        bits.append(f"{len(plugins)} plugin{'s' if len(plugins) != 1 else ''}")
+    return (" + " if short else " and ").join(bits) if bits else "nothing missing"
 
 
 def check_presets(ctx: dict) -> list[Check]:
@@ -223,11 +257,12 @@ def check_presets(ctx: dict) -> list[Check]:
         out.append(Check("ok" if ok else "todo", "Presets", f"{kind.title()}: {len(ok)} of {len(ks)} presets ready",
                          "" if ok else "nothing in this library yet",
                          "" if ok else "import the Library (USB stick) or download the free kits", "" if ok else "import-usb"))
-    dl = missing_downloads(kits)
+    dl = [d for d in missing_downloads(kits) if d[2] != "plugin"]
     if dl:
         out.append(Check("todo", "Presets", "free kits not downloaded yet: " + ", ".join(f"{l} ({s})" for _f, l, s in dl),
                          "these are downloaded from the internet, they are not in the USB Library",
-                         "tap Download kits below (needs internet; the Crocell kit alone is 5.5 GB)", "download-kits"))
+                         "tap Download below, or Settings -> Download free kits and plugins (needs internet; "
+                         "the Crocell kit alone is 5.5 GB; it runs in the background)", "download-kits"))
     other = [k for k in kits if not k.get("available", True)
              and not any(m in str(k.get("path") or "").lower() for m, *_ in DOWNLOADS)]
     plugin_like = [k for k in other if k.get("engine") == "carla"]

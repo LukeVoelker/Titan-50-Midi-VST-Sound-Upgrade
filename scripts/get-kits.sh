@@ -46,12 +46,60 @@ done
 # truncated archive that would be mistaken for the real thing. A kit that fails is reported and the next one is
 # still tried; the exit code says whether everything arrived.
 FAILED=""
-fetch() { # url dest
-    echo "==> $1"
-    if curl -L --fail --retry 3 -C - -o "$2.part" "$1"; then
-        mv -f "$2.part" "$2"
+LABEL=""
+# Progress for the touch UI: lines "PROGRESS <percent|-1> <text>" feed the bar in SoundJam's dialog and the
+# Settings row; everything else is the log. Downloads use aria2c with several connections when it is installed
+# (setup.sh installs it; a single connection to these mirrors is often throttled), curl otherwise; both resume
+# a NAME.part. SoundJam runs this script in its own session so Stop ends every child (bash, aria2c, 7z).
+human() {  # bytes -> "350 MB" | "2.5 GB"
+    local b=${1:-0}
+    if [ "$b" -ge 1073741824 ]; then printf '%d.%d GB' $((b / 1073741824)) $(((b % 1073741824) * 10 / 1073741824))
+    else printf '%d MB' $(((b + 524288) / 1048576)); fi
+}
+left_text() {  # seconds -> "about 4 min left"
+    local s=${1:-0}
+    if [ "$s" -ge 3600 ]; then printf 'about %d h %d min left' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 90 ]; then printf 'about %d min left' $(((s + 30) / 60))
+    else printf '%d s left' "$s"; fi
+}
+progress_loop() {  # file total label: a PROGRESS line every 3 s while the download runs (background job)
+    local f=$1 total=${2:-0} label=$3 t0 size0 size now el speed pct txt mb10
+    t0=$(date +%s); size0=$(stat -c %s "$f" 2>/dev/null || echo 0)
+    while sleep 3; do
+        size=$(stat -c %s "$f" 2>/dev/null || echo 0); now=$(date +%s); el=$((now - t0)); [ "$el" -gt 0 ] || el=1
+        speed=$(((size - size0) / el)); mb10=$((speed * 10 / 1048576))
+        txt="$label: $(human "$size")"
+        [ "$total" -gt 0 ] && txt="$txt of $(human "$total")"
+        [ "$speed" -gt 0 ] && txt="$txt · $((mb10 / 10)).$((mb10 % 10)) MB/s"
+        pct=-1
+        if [ "$total" -gt 0 ]; then
+            pct=$((size * 100 / total)); [ "$pct" -le 99 ] || pct=99
+            [ "$speed" -gt 0 ] && txt="$txt · $(left_text $(((total - size) / speed)))"
+        fi
+        echo "PROGRESS $pct $txt"
+    done
+}
+fetch() { # url dest [label]
+    local url=$1 dest=$2 label=${3:-${LABEL:-$(basename "$2")}} total pp rc=0
+    echo "==> $url"
+    total=$(curl -sIL --max-time 20 -o /dev/null -w '%{content_length}' "$url" 2>/dev/null || echo 0)
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    if [ "$total" -gt 0 ]; then echo "PROGRESS -1 $label: starting the download ($(human "$total"))"
+    else echo "PROGRESS -1 $label: starting the download"; fi
+    progress_loop "$dest.part" "$total" "$label" &
+    pp=$!
+    if command -v aria2c >/dev/null 2>&1 && { [ ! -f "$dest.part" ] || [ -f "$dest.part.aria2" ]; }; then
+        aria2c -q -x 6 -s 6 -k 1M -c --file-allocation=none --auto-file-renaming=false --allow-overwrite=true \
+               --max-tries=3 --retry-wait=3 -d "$(dirname "$dest")" -o "$(basename "$dest").part" "$url" || rc=$?
     else
-        echo "   download failed ($1)"; return 1
+        curl -sSL --fail --retry 3 -C - -o "$dest.part" "$url" || rc=$?
+    fi
+    kill "$pp" 2>/dev/null || true; wait "$pp" 2>/dev/null || true
+    if [ $rc -eq 0 ]; then
+        mv -f "$dest.part" "$dest"
+        echo "PROGRESS 100 $label: downloaded $(human "$(stat -c %s "$dest" 2>/dev/null || echo 0)")"
+    else
+        echo "   download failed ($url, code $rc)"; return 1
     fi
 }
 need_unzip() { command -v unzip >/dev/null 2>&1 || { echo "   unzip missing: sudo apt install unzip"; return 1; }; }
@@ -62,6 +110,7 @@ kit_drums() {
     if [ ! -d "$KITS/salamander_drumkit_v1" ]; then
         SEVENZ="$(command -v 7z || command -v 7zz || true)"
         [ -n "$SEVENZ" ] || { echo "   7-Zip missing: sudo apt install 7zip"; return 1; }
+        echo "PROGRESS -1 ${LABEL:-Salamander}: unpacking (a few minutes)"
         (cd "$KITS" && "$SEVENZ" x -y "$f" >/dev/null && tar -xf salamander_drumkit_v1.tar && rm -f salamander_drumkit_v1.tar) \
             || { echo "   could not unpack $f (delete it and run again)"; return 1; }
         d="$(find "$KITS" -maxdepth 2 -iname 'salamander*' -type d | head -n1)"
@@ -75,13 +124,14 @@ kit_zip() {  # name url folder xml-pattern
     [ -f "$f" ] || fetch "$2" "$f" || return 1
     if [ ! -d "$KITS/$3" ]; then
         need_unzip || return 1
+        echo "PROGRESS -1 ${LABEL:-$3}: unpacking (the big kits take several minutes)"
         (cd "$KITS" && unzip -q -o "$f") || { echo "   could not unpack $f (delete it and run again)"; rm -f "$f"; return 1; }
     fi
     echo "   kit xml:"; find "$KITS" -maxdepth 3 -iname "$4" | sed 's/^/     /'
 }
 
 kit_git() {  # folder url
-    [ -d "$INST/$1" ] || git clone --depth 1 "$2" "$INST/$1" || return 1
+    [ -d "$INST/$1" ] || { echo "PROGRESS -1 ${LABEL:-$1}: fetching from GitHub (git, no size known)"; git clone --depth 1 "$2" "$INST/$1"; } || return 1
     echo "   SFZ files:"; find "$INST/$1" -maxdepth 2 -iname '*.sfz' | sed 's/^/     /'
 }
 
@@ -90,6 +140,7 @@ kit_tron() {
     [ -f "$f" ] || fetch "https://s3.amazonaws.com/sforzando/FreeSounds/Plogue_sforzatron_v11.zip" "$f" || return 1
     if [ ! -d "$INST/sforzatron/Samples" ] && [ -z "$(find "$INST/sforzatron" -maxdepth 3 -type d -name Samples 2>/dev/null)" ]; then
         need_unzip || return 1
+        echo "PROGRESS -1 ${LABEL:-Mellotron}: unpacking"
         mkdir -p "$INST/sforzatron" && (cd "$INST/sforzatron" && unzip -q -o "$f") \
             || { echo "   could not unpack $f (delete it and run again)"; rm -f "$f"; return 1; }
     fi
@@ -113,8 +164,10 @@ kit_tron() {
 
 run_kit() {  # label function args...
     local label="$1"; shift
+    LABEL="$label"
     echo "-- $label"
     if ! "$@"; then FAILED="$FAILED $label"; fi
+    LABEL=""
 }
 [ $want_drums -eq 1 ] && run_kit "Salamander drums" kit_drums
 [ $want_dg -eq 1 ] && run_kit "DRSKit" kit_zip DRSKit2_1.zip "https://drumgizmo.org/kits/DRSKit/DRSKit2_1.zip" DRSKit 'DRSKit*.xml'

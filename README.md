@@ -57,6 +57,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 ![Drums](docs/screenshots/drums.png) ![Keys](docs/screenshots/keys.png)
 ![Guitar rig](docs/screenshots/guitar.png) ![Loop](docs/screenshots/loop.png)
 ![Record](docs/screenshots/record.png) ![Settings](docs/screenshots/settings.png)
+![Background job](docs/screenshots/job.png)
 ![Favourites](docs/screenshots/live.png) ![Tuner](docs/screenshots/tuner.png)
 ![Master FX](docs/screenshots/fx.png) ![Monitor](docs/screenshots/monitor.png)
 
@@ -203,6 +204,10 @@ WAV names, so Kontakt-only and Logic-only libraries play without Kontakt or Logi
 Duplicate sample folders (`__Samples NO NR`) and duplicate library copies are skipped.
 
 ### Free kits from the internet
+
+One tap: Settings → **Download free kits and plugins** fetches whatever is still missing (and installs vendor plugins
+found in the Library's Plugins folder), in the background, with speed and time left on the Settings row. The
+command line does the same:
 Out of the box **GM Studio Kit** and all GM **Keys** presets work (FluidR3 soundfont). Bigger free libraries:
 
 ```bash
@@ -227,8 +232,16 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 * Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
   by default), latency 64 / 128 / 256 samples, master effects, load the last preset at start, Titan kit buttons pick
   ★ favourites, kit picture, mouse pointer, plugin windows (see below), **Restart audio** (panic: restarts PipeWire
-  and reloads the preset); on the right software update, **System check**, Library (rescan, network path), USB
-  import, touch calibration, demos, **MIDI monitor**, reload the presets, memory and CPU, the version and IP address.
+  and reloads the preset); on the right software update, **System check**, Library (rescan, network path), **Import
+  from a USB stick**, **Download free kits and plugins** (everything a preset still misses: Salamander, DRSKit,
+  Crocell, the Mellotron tapes, the pianos, plus TONE3000 / Decent Sampler / Omni-84 from the Library's Plugins
+  folder; the row says what is missing and how big it is), touch calibration, demos, **MIDI monitor**, reload the
+  presets, memory and CPU, the version and IP address.
+* Long jobs (download, USB import, update) run in the background: the dialog shows the log, a progress bar with
+  speed and time left, **Stop**, and **Close** leaves the job running while you play. The Settings row keeps showing
+  its progress, the ⚙ tab carries a white dot, and a toast tells you when it is done. Downloads fetch with several
+  connections at once (aria2) and resume where they stopped; the job runs at low CPU and disk priority so the
+  instrument keeps its timing.
 * MIDI monitor (Settings): last MIDI events (note, velocity, remapped output), **Map a pad** (hit a pad, use
   − / + to pick what it should play, **Save**), engine log, test note.
 
@@ -488,7 +501,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | a folder dropped into the Library does nothing | wait a minute after the copy finished (half-copied folders are left alone); `soundjam library --list` shows its state; loose files are ignored, it must be a folder or zip |
 | `\\soundjam\SoundJam` not found from Windows | try `\\soundjam.local\SoundJam` or the IP from Settings; user is `luke`, password `soundjam` (change: `sudo smbpasswd luke`) |
 | SFZ presets say "not installed" | the sfizz build failed during setup (log in `/var/cache/soundjam/sfizz-build.log`); a failed build is not retried automatically: `sudo ./setup.sh --skip-apt --rebuild-sfizz` |
-| Salamander / DRSKit / Crocell / Mellotron still "not downloaded" after the USB import | they are not in the Library, they come from the internet: Settings → System check → **Download kits** (or `soundjam kits --drums --drumgizmo --crocell --mellotron`); Crocell is 5.5 GB |
+| Salamander / DRSKit / Crocell / Mellotron still "not downloaded" after the USB import | they are not in the Library, they come from the internet: Settings → **Download free kits and plugins** (or `soundjam kits --drums --drumgizmo --crocell --mellotron`); Crocell is 5.5 GB, it runs in the background and shows the time left |
 | Loop / Record page says "Audio layers off" | numpy/scipy or `pw-cat` missing: `soundjam update` (or `sudo apt install python3-numpy python3-scipy pipewire-bin`); until then loops are MIDI-only |
 | layers sound slightly late against the click | System check shows "alignment estimated": the loopback test failed at start; Settings → Restart audio, open the Loop page again |
 | USB import sits at "Drums: 8603 files" | it is copying (6 GB takes minutes on USB 2); since build 89f3946 a progress line appears every few seconds |

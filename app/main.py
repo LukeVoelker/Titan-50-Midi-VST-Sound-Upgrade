@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections import deque
 import os
 import signal
 import sys
@@ -29,11 +30,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal, Slot  # noqa: E402
+from PySide6.QtCore import QObject, QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QListWidget,
-    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QScroller, QSizePolicy, QSlider, QStackedWidget,
+    QListWidgetItem, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QScroller, QSizePolicy, QSlider, QStackedWidget,
     QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
@@ -41,6 +42,7 @@ import calibration  # noqa: E402
 import click as clickmod  # noqa: E402
 import config  # noqa: E402
 import fxchain  # noqa: E402
+import health  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
 import plugin_window  # noqa: E402
@@ -175,6 +177,8 @@ QPushButton[kind="row"]:pressed {{ padding: 0; }}
 QLabel#rowlabel {{ font-size: {p(15)}px; color: {TEXT}; background: transparent; }}
 QLabel#rowvalue {{ font-family: {MONO}; font-size: {p(14)}px; color: {ACCENT_LIGHT}; background: transparent; }}
 QPushButton[kind="row"]:pressed QLabel {{ color: {BG}; }}
+QProgressBar {{ background: #151515; border: 1px solid {BORDER}; border-radius: {p(6)}px; }}
+QProgressBar::chunk {{ background: {ACCENT}; border-radius: {p(5)}px; }}
 QLabel#big {{ font-family: {MONO}; font-size: {p(26)}px; font-weight: bold; color: {TEXT}; }}
 QLabel#bigdim {{ font-family: {MONO}; font-size: {p(15)}px; color: {DIM}; }}
 QPushButton[kind="flat"] {{ min-height: {p(26)}px; max-height: {p(30)}px; padding: {p(1)}px {p(8)}px; font-size: {p(14)}px; }}
@@ -814,75 +818,201 @@ class ConfirmDialog(QDialog):
         return d.result_key
 
 
-class CommandDialog(QDialog):
-    """Runs a maintenance command (Update, Import USB stick) and shows its output, touch-sized."""
+class Job(QObject):
+    """A long maintenance command (kit download, USB import, update) running in the background: it keeps its log,
+    its progress (lines `PROGRESS <percent|-1> <text>` printed by the script) and its exit code, and outlives the
+    dialog that shows it. On the device the command runs in its own session at low CPU and disk priority, so
+    playing goes on undisturbed and Stop ends the whole process tree."""
 
-    def __init__(self, parent, title: str, argv: list[str], messages: dict[int, str], on_done=None):
+    changed = Signal()
+    done = Signal(int)
+
+    def __init__(self, kind: str, title: str, argv: list[str], messages: dict[int, str], stoppable: bool = True,
+                 parent: QObject | None = None):
         super().__init__(parent)
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
-        self.setModal(True)
-        self.messages = messages
-        self.on_done = on_done
+        self.kind, self.title, self.messages, self.stoppable = kind, title, messages, stoppable
+        self.log: deque[str] = deque(maxlen=600)
+        self._partial = ""
+        self.percent = -1
+        self.progress = "starting…"
         self.exit_code: int | None = None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(D.px(16), D.px(12), D.px(16), D.px(12))
-        lay.setSpacing(D.px(8))
-        t = QLabel(title)
-        t.setObjectName("heading")
-        lay.addWidget(t)
-        self.out = QPlainTextEdit()
-        self.out.setObjectName("cmdlog")
-        self.out.setReadOnly(True)
-        self.out.setMaximumBlockCount(500)
-        self.out.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        QScroller.grabGesture(self.out.viewport(), QScroller.ScrollerGestureType.TouchGesture)
-        lay.addWidget(self.out, 1)
-        self.status = QLabel("Working…")
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
-        self.close_btn = mk_button("Close", "big", self.accept)
-        self.close_btn.setEnabled(False)
-        lay.addWidget(self.close_btn)
-        self.setFixedSize(D.px(720), D.px(420))
+        self.started = time.monotonic()
+        self.finished_at: float | None = None
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._read)
         self.proc.finished.connect(self._finished)
         self.proc.errorOccurred.connect(self._error)
+        if sys.platform.startswith("linux") and not config.DEMO:
+            argv = ["setsid", "-w", "nice", "-n", "19", "ionice", "-c", "3"] + list(argv)
         self.proc.setProgram(argv[0])
         self.proc.setArguments(argv[1:])
         self.proc.start()
 
+    @property
+    def running(self) -> bool:
+        return self.exit_code is None
+
     def _read(self) -> None:
         text = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
-        if text:
-            self.out.moveCursor(QTextCursor.MoveOperation.End)
-            self.out.insertPlainText(text)
-            self.out.moveCursor(QTextCursor.MoveOperation.End)
+        if not text:
+            return
+        self._partial += text
+        lines = self._partial.split("\n")
+        self._partial = lines.pop()
+        for raw in lines:
+            raw = raw.rstrip("\r")                     # CRLF endings; then keep what a progress meter last drew
+            line = raw.split("\r")[-1].rstrip()
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                try:
+                    self.percent = max(-1, min(100, int(parts[1])))
+                except (ValueError, IndexError):
+                    self.percent = -1
+                self.progress = parts[2] if len(parts) > 2 else ""
+            elif line:
+                self.log.append(line)
+        self.changed.emit()
 
     def _error(self, _err) -> None:
         if self.exit_code is None and self.proc.state() == QProcess.ProcessState.NotRunning:
-            self.out.appendPlainText(f"could not run {self.proc.program()}: {self.proc.errorString()}")
+            self.log.append(f"could not run {self.proc.program()}: {self.proc.errorString()}")
             self._finished(-1, QProcess.ExitStatus.CrashExit)
 
     def _finished(self, code: int, status) -> None:
         if self.exit_code is not None:
             return
         self._read()
+        if self._partial.strip():
+            self.log.append(self._partial.rstrip("\r").split("\r")[-1].rstrip())
+            self._partial = ""
         if status == QProcess.ExitStatus.CrashExit and code == 0:
             code = -1
         self.exit_code = code
-        self.status.setText(self.messages.get(code) or self.messages.get(-1) or f"Finished (code {code})")
-        self.close_btn.setEnabled(True)
-        if self.on_done is not None:
-            self.on_done(code)
+        self.finished_at = time.monotonic()
+        self.percent = 100 if code == 0 else -1
+        self.progress = self.message()
+        self.changed.emit()
+        self.done.emit(code)
 
-    @staticmethod
-    def run(parent, title: str, argv: list[str], messages: dict[int, str], on_done=None) -> int | None:
-        d = CommandDialog(parent, title, argv, messages, on_done)
-        d.exec()
-        return d.exit_code
+    def message(self) -> str:
+        code = self.exit_code
+        if code is None:
+            return self.progress
+        return self.messages.get(code) or self.messages.get(-1) or f"Finished (code {code})"
+
+    def status(self) -> str:
+        """One short line for a Settings row: '36% · about 19 min left' while running, the outcome after."""
+        if self.running:
+            parts = [x.strip() for x in (self.progress or "").split("·") if x.strip()]
+            tail = (parts[-1] if parts else "").replace("about ", "")
+            if self.percent >= 0:
+                return f"{self.percent}%" + (f" · {tail}" if tail and "left" in tail else "")
+            return tail or parts[0] if parts else "working…"
+        return ("done · " if self.exit_code == 0 else "") + self.message()
+
+    def stop(self) -> None:
+        """Stop: SIGTERM to the whole session (bash, curl, 7z, rsync…), SIGKILL six seconds later if needed."""
+        if not self.running or not self.stoppable:
+            return
+        self.log.append("-- stopped from the screen")
+        self.messages.setdefault(130, "Stopped.")
+        self.messages.setdefault(143, "Stopped.")
+        self._signal(signal.SIGTERM if hasattr(signal, "SIGTERM") else None)
+        QTimer.singleShot(6000, lambda: self._signal(getattr(signal, "SIGKILL", None), hard=True) if self.running else None)
+
+    def _signal(self, sig, hard: bool = False) -> None:
+        pid = int(self.proc.processId() or 0)
+        if pid and sig is not None and hasattr(os, "killpg"):
+            try:
+                os.killpg(pid, sig)
+                return
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        if hard:
+            self.proc.kill()
+        else:
+            self.proc.terminate()
+
+
+class JobDialog(QDialog):
+    """Watches a Job: its log, a progress bar with speed and time left, Stop, and Close, which leaves the job
+    running in the background (the Settings row keeps showing its progress; a toast says when it is done)."""
+
+    def __init__(self, parent, job: Job):
+        super().__init__(parent)
+        self.job = job
+        self._shown = 0
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(D.px(16), D.px(12), D.px(16), D.px(12))
+        lay.setSpacing(D.px(8))
+        t = QLabel(job.title)
+        t.setObjectName("heading")
+        t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        lay.addWidget(t)
+        self.out = QPlainTextEdit()
+        self.out.setObjectName("cmdlog")
+        self.out.setReadOnly(True)
+        self.out.setMaximumBlockCount(600)
+        self.out.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        QScroller.grabGesture(self.out.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        lay.addWidget(self.out, 1)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(D.px(14))
+        lay.addWidget(self.bar)
+        self.status = QLabel("")
+        self.status.setObjectName("status")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        row = QHBoxLayout()
+        row.setSpacing(D.px(8))
+        self.stop_btn = mk_button("Stop", "danger", self._stop)
+        row.addWidget(self.stop_btn)
+        self.hint = QLabel("Close keeps it running in the background")
+        self.hint.setObjectName("stat")
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.hint, 1)
+        self.close_btn = mk_button("Close", "big", self.accept, width=160)
+        row.addWidget(self.close_btn)
+        lay.addLayout(row)
+        self.setFixedSize(D.px(740), D.px(430))
+        job.changed.connect(self._sync)
+        job.done.connect(lambda _c: self._sync())
+        self._sync()
+
+    def _stop(self) -> None:
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.setText("Stopping…")
+        self.job.stop()
+
+    def _sync(self) -> None:
+        job = self.job
+        log = list(job.log)
+        if len(log) < self._shown:                     # the deque dropped old lines: redraw
+            self._shown = 0
+            self.out.clear()
+        for line in log[self._shown:]:
+            self.out.appendPlainText(line)
+        self._shown = len(log)
+        if job.percent < 0 and job.running:
+            self.bar.setRange(0, 0)                     # busy stripe: no total known
+        else:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(max(0, job.percent))
+        self.status.setText(job.progress if job.running else job.message())
+        self.stop_btn.setVisible(job.stoppable and job.running)
+        self.hint.setVisible(job.running)
+        self.close_btn.setText("Close" if job.running else "Done")
+
+    def done(self, r: int) -> None:
+        try:
+            self.job.changed.disconnect(self._sync)
+        except (RuntimeError, TypeError):
+            pass
+        super().done(r)
 
 
 # --------------------------------------------------------------------------- #
@@ -1313,6 +1443,7 @@ class SettingRow(QPushButton):
         self.val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.val.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         lay.addWidget(self.val)
+        self._label = label
         self._value = value
         self.is_toggle = toggle
         self.set_value(value)
@@ -1321,8 +1452,21 @@ class SettingRow(QPushButton):
 
     def set_value(self, text: str) -> None:
         self._value = text
-        fm = self.val.fontMetrics()
-        self.val.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, max(D.px(120), int(self.width() * 0.5))))
+        self._fit()
+
+    def _fit(self) -> None:
+        """The label keeps its natural width (up to 70 % of the row), the value gets the rest; both elide rather
+        than run under each other or off the row."""
+        avail = max(D.px(80), self.width() - D.px(24) - D.px(8))
+        fl, fv = self.lbl.fontMetrics(), self.val.fontMetrics()
+        vnat = fv.horizontalAdvance(self._value) + 2 if self._value else 0
+        reserve = min(vnat, int(avail * 0.55))          # a short value leaves the whole row to the label
+        lw = min(fl.horizontalAdvance(self._label) + 2, avail - reserve)
+        self.lbl.setFixedWidth(lw)
+        self.lbl.setText(fl.elidedText(self._label, Qt.TextElideMode.ElideRight, lw))
+        vw = max(D.px(30), avail - lw)
+        self.val.setFixedWidth(vw)
+        self.val.setText(fv.elidedText(self._value, Qt.TextElideMode.ElideRight, vw))
 
     def set_on(self, on: bool) -> None:
         self.set_value("ON" if on else "OFF")
@@ -1332,7 +1476,7 @@ class SettingRow(QPushButton):
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        self.set_value(self._value)
+        self._fit()
 
 
 def _scroll_column() -> tuple[QScrollArea, QVBoxLayout]:
@@ -1407,6 +1551,7 @@ class SettingsPage(QWidget):
         self.r_health = add(right, SettingRow("System check", lambda: win.show_page("health"), value="what is wrong, what is left to do"))
         self.r_library = add(right, SettingRow("Library", self._library, value=""))
         self.r_usb = add(right, SettingRow("Import from a USB stick", win.import_usb))
+        self.r_kits = add(right, SettingRow("Download kits and plugins", lambda: win.download_kits()))
         self.r_touch = add(right, SettingRow("Touch screen", self._touch))
         self.r_demos = add(right, SettingRow("Demos and loops", lambda: win.show_page("demos")))
         self.r_monitor = add(right, SettingRow("MIDI monitor", lambda: win.show_page("monitor"), value="what the pads send"))
@@ -1457,6 +1602,23 @@ class SettingsPage(QWidget):
         self.r_touch.set_value("calibrated" if tuple(s.get("touch_matrix") or calibration.IDENTITY) != tuple(calibration.IDENTITY) else "default")
         self.r_about.set_value(f"{self._version} · {ip or host + '.local'}")
         self.refresh_stats()
+        self.refresh_jobs()
+
+    def refresh_jobs(self) -> None:
+        """The update / USB / download rows show the background job's progress, or what is left to fetch."""
+        job = self.win.job
+        rows = {"update": self.r_update, "usb": self.r_usb, "kits": self.r_kits}
+        for kind, row in rows.items():
+            if job is not None and job.kind == kind and (job.running or (job.finished_at and time.monotonic() - job.finished_at < 120)):
+                row.set_value(("▶ " if job.running else "") + job.status())
+                continue
+            if kind == "kits":
+                items = health.missing_downloads(list(self.win.kits))
+                row.set_value(health.describe_downloads(items, short=True) if items else "all here")
+            elif kind == "usb":
+                row.set_value("")
+            elif kind == "update":
+                self.show_update_state(self.win.updates.last)
 
     def refresh_stats(self) -> None:
         self.r_stats.set_value(self.win.sys_text or "—")
@@ -1733,6 +1895,11 @@ class MainWindow(QMainWindow):
         self.looper = loopermod.Looper(self.router, self.click, settings)
         self.tuner = tunermod.Tuner(settings)
         self.engine = EngineManager(settings, self)
+        self.job: Job | None = None                 # the one background maintenance job (download, import, update)
+        self._job_refresh = QTimer(self)
+        self._job_refresh.setSingleShot(True)
+        self._job_refresh.setInterval(400)
+        self._job_refresh.timeout.connect(self._job_tick)
         self.plugin_window = plugin_window.PluginWindow(self.engine, self)   # a plugin's own window, with a way back
         self.plugin_window.prev.connect(lambda: self.step_kit(-1))
         self.plugin_window.next.connect(lambda: self.step_kit(+1))
@@ -2212,11 +2379,12 @@ class MainWindow(QMainWindow):
             self._preset_sent_for = (kit["id"], self.status.pid)
             self.toast(f"{kit['name']}")
 
-    def reload_kits(self) -> None:
+    def reload_kits(self, show: bool = True) -> None:
         self.kits = config.load_kits()
         self.apply_mode(save=False)
         self.toast(f"{len(self.kits)} presets loaded")
-        self.show_page("kits")
+        if show:
+            self.show_page("kits")
 
     def apply_master_fx(self) -> None:
         """Rebuild master.carxp from settings and swap it in (or out) live."""
@@ -2434,6 +2602,86 @@ class MainWindow(QMainWindow):
         self.toast("Checking GitHub…")
         self.updates.check_now()
 
+    # ---- background jobs ---------------------------------------------------
+    def start_job(self, kind: str, title: str, argv: list[str], messages: dict[int, str], on_done=None,
+                  stoppable: bool = True) -> "Job | None":
+        """Run a maintenance command in the background (one at a time). Returns None when another job runs."""
+        if self.job is not None and self.job.running:
+            self.toast("Still busy: " + self.job.title + " - it shows under Settings", 4000)
+            return None
+        job = Job(kind, title, argv, messages, stoppable, self)
+        self.job = job
+        job.changed.connect(self._job_changed)
+        job.done.connect(lambda code: self._job_done(job, code, on_done))
+        self._job_tick()
+        return job
+
+    def run_job(self, kind: str, title: str, argv: list[str], messages: dict[int, str], on_done=None,
+                stoppable: bool = True) -> None:
+        job = self.start_job(kind, title, argv, messages, on_done, stoppable)
+        if job is not None:
+            self.show_job()
+
+    def show_job(self) -> None:
+        if self.job is not None:
+            JobDialog(self, self.job).exec()
+
+    def job_running(self, kind: str | None = None) -> bool:
+        return self.job is not None and self.job.running and (kind is None or self.job.kind == kind)
+
+    def _job_changed(self) -> None:
+        if not self._job_refresh.isActive():
+            self._job_refresh.start()
+
+    def _job_tick(self) -> None:
+        running = self.job_running()
+        self.gear_badge.setStyleSheet(f"background: {'#ffffff' if running else ACCENT}; border-radius: {D.px(6)}px; border: 1px solid {BG};")
+        self.gear_badge.setVisible(running or self._update_toast_pending)
+        if self.pages.currentIndex() == self.page_index["settings"]:
+            self.settings_page.refresh_jobs()
+
+    def _job_done(self, job: "Job", code: int, on_done) -> None:
+        if on_done is not None:
+            try:
+                on_done(code)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("job %s on_done failed: %s", job.kind, exc)
+        self.toast(f"{job.title}: {job.message()}", 6000)
+        self._job_tick()
+
+    def download_kits(self, on_done=None) -> None:
+        """Settings / System check: fetch every free kit and install every vendor plugin a preset still misses."""
+        if self.job_running("kits"):
+            self.show_job()
+            return
+        items = health.missing_downloads(list(self.kits))
+        if not items:
+            self.toast("Every free kit and plugin is already here")
+            return
+        flags = [f for f, _l, _s in items]
+        script = config.APP_DIR.parent / "scripts" / "get-kits.sh"
+        argv = ["env", f"APP_DIR={config.APP_DIR}", f"SRC_DIR={config.APP_DIR.parent}", "bash", str(script)] + flags
+        if config.DEMO or sys.platform.startswith("win"):
+            argv = [sys.executable, "-c", "import time\n"
+                    "print('(demo) would run: get-kits.sh " + " ".join(flags) + "')\n"
+                    "for i in range(0, 101, 20):\n"
+                    "    print('PROGRESS %d Salamander drums: %d of 350 MB · 4.2 MB/s · %d s left' % (i, i * 350 // 100, (100 - i)), flush=True); time.sleep(0.4)\n"
+                    "print('done')"]
+
+        def finished(code: int) -> None:
+            if code == 0:
+                self.reload_kits(show=False)
+            if on_done is not None:
+                on_done(code)
+
+        self.run_job("kits", "Downloading " + health.describe_downloads(items), argv,
+                     {0: "Done: the new kits and plugins are in their lists.",
+                      130: "Stopped. What was downloaded so far resumes next time.",
+                      143: "Stopped. What was downloaded so far resumes next time.",
+                      -1: "Not everything arrived: check the network (Settings → System check) and run it again; "
+                          "partial downloads resume."},
+                     on_done=finished)
+
     def update_or_check(self) -> None:
         last = self.updates.last
         if last and last.get("ok") and last.get("behind"):
@@ -2456,19 +2704,23 @@ class MainWindow(QMainWindow):
         if config.DEMO:
             argv = [sys.executable, "-c", "import time\nprint('(demo) git pull'); time.sleep(0.4)\n"
                                           "print('Already up to date: 0ff78a8 SoundJam (demo)')\nraise SystemExit(3)"]
-        CommandDialog.run(self, "Updating SoundJam", argv,
-                          {0: "Updated. SoundJam restarts in a moment…", 3: "Already up to date.",
-                           -1: "Update failed. Is the network cable in? The log above says why."})
+        self.run_job("update", "Updating SoundJam", argv,
+                     {0: "Updated. SoundJam restarts in a moment…", 3: "Already up to date.",
+                      -1: "Update failed. Is the network up? The log above says why."}, stoppable=False)
 
     def import_usb(self) -> None:
         argv = ["sudo", "-n", "/usr/local/bin/soundjam-usb"]
         if config.DEMO:
             argv = [sys.executable, "-c", "print('(demo) looking for USB sticks...')\nraise SystemExit(4)"]
-        CommandDialog.run(self, "Import from USB stick", argv,
-                          {0: "Copied. New items show up within a minute.",
-                           4: "No USB stick with Drums / Keys / Guitar / Plugins folders found.",
-                           -1: "Import failed - the log above says why."},
-                          on_done=lambda code: self.library.rescan() if code == 0 else None)
+        if self.job_running("usb"):
+            self.show_job()
+            return
+        self.run_job("usb", "Importing from the USB stick", argv,
+                     {0: "Copied. New items show up within a minute.",
+                      4: "No USB stick with Drums / Keys / Guitar / Plugins folders found.",
+                      130: "Stopped. Run it again to copy the rest.", 143: "Stopped. Run it again to copy the rest.",
+                      -1: "Import failed - the log above says why."},
+                     on_done=lambda code: self.library.rescan() if code == 0 else None)
 
     PLUGIN_WINDOW_MINUTES = (2, 5, 15)
 

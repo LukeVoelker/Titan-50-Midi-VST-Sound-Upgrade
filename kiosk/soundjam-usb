@@ -19,21 +19,32 @@ copied=0; found=0; failed=0; mounted_by_us=""
 cleanup() { [ -n "$mounted_by_us" ] && umount "$MNT" 2>/dev/null; return 0; }
 trap cleanup EXIT
 
-sync_dir() {  # <src> <dst> <label> <total files>: rsync in the background, a progress line every few seconds
-    local src="$1" dst="$2" label="$3" total="$4" log="/run/soundjam-usb-rsync.log" pid rc n mb
+sync_dir() {  # <src> <dst> <label> <total files>: rsync in the background; a progress line every few seconds
+    # Lines "PROGRESS <percent|-1> <text>" feed the bar (percent, speed, time left) in SoundJam's dialog and
+    # its Settings row; rsync's own overall progress (--info=progress2, whole scan first) is the source.
+    local src="$1" dst="$2" label="$3" total="$4" log="/run/soundjam-usb-rsync.log" pid rc n line pct speed eta
     # -u + modify-window: a file already in the library is replaced only by a newer one (FAT keeps 2 s mtimes)
-    rsync -rltu --modify-window=2 --no-perms --chown="$KUSER:$KUSER" --exclude 'System Volume Information' \
+    rsync -rltu --modify-window=2 --no-perms --chown="$KUSER:$KUSER" --info=progress2 --no-inc-recursive \
+          --exclude 'System Volume Information' \
           --exclude '.*' --exclude '__MACOSX' --exclude 'Thumbs.db' "$src/" "$dst/" >"$log" 2>&1 &
     pid=$!
+    echo "PROGRESS -1 $label: comparing $total files with the Library..."
     while kill -0 "$pid" 2>/dev/null; do
-        sleep 4
+        sleep 3
         kill -0 "$pid" 2>/dev/null || break
-        n=$(find "$dst" -type f 2>/dev/null | wc -l)
-        mb=$(du -sm "$dst" 2>/dev/null | cut -f1)
-        echo "   $label: $n of $total files in place, ${mb:-0} MB so far..."
+        line=$(tr '\r' '\n' < "$log" 2>/dev/null | grep '%' | tail -n 1)
+        if [ -n "$line" ]; then
+            set -- $line                      # bytes  36%  11.93MB/s  0:04:12  (xfr#1234, to-chk=5000/8603)
+            pct=${2%\%}; speed=${3:-}; eta=${4:-}
+            case "$pct" in ''|*[!0-9]*) pct=-1 ;; esac
+            echo "PROGRESS $pct $label: ${pct}% · ${speed/MB\/s/ MB\/s} · ${eta} left"
+        else
+            n=$(find "$dst" -type f 2>/dev/null | wc -l)
+            echo "PROGRESS -1 $label: $n of $total files in place..."
+        fi
     done
     wait "$pid"; rc=$?
-    [ -s "$log" ] && tail -n 2 "$log"
+    [ -s "$log" ] && tr '\r' '\n' < "$log" | grep -v '%' | grep -v '^$' | tail -n 2
     rm -f "$log"
     return $rc
 }
