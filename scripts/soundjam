@@ -65,9 +65,13 @@ case "${1:-status}" in
             journalctl -b --no-pager -o cat -t soundjam-kiosk -u soundjam-kiosk.service \
               | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit|^  File |^[A-Za-z]*Error' \
               | grep -v -E 'Scheduled restart|Stopped|Started|Deactivated|seatd.sock|Backend .seatd.' | tail -n 40 ;;
-    restart) sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting" ;;
-    stop)   sudo systemctl stop soundjam-kiosk.service ;;
-    start)  sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl start soundjam-kiosk.service ;;
+    restart) sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl restart soundjam-kiosk.service && echo "kiosk restarting on the panel (text console: Ctrl+Alt+F1 shows it)" ;;
+    stop)   sudo systemctl stop soundjam-kiosk.service && echo "kiosk stopped (soundjam start brings it back)" ;;
+    start)  if systemctl is-active --quiet soundjam-kiosk.service; then
+                echo "kiosk is already running on the panel - on a text console press Ctrl+Alt+F1 to see it (soundjam restart to restart it)"
+            else
+                sudo systemctl reset-failed soundjam-kiosk.service 2>/dev/null; sudo systemctl start soundjam-kiosk.service && echo "kiosk starting on the panel (text console: Ctrl+Alt+F1 shows it)"
+            fi ;;
     hw)     as_kuser bash "$APP_DIR/scripts/hw-check.sh" ;;
     chains) PY=python3; [ -x "$APP_DIR/venv/bin/python3" ] && PY="$APP_DIR/venv/bin/python3"
             as_kuser "$PY" "$APP_DIR/scripts/make-chains.py" --out "$KHOME/.config/soundjam/chains" "${@:2}" ;;

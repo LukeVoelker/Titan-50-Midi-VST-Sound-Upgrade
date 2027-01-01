@@ -18,6 +18,9 @@
 #    --no-splash        skip the Plymouth boot splash (SoundJam logo + loading bar)
 #    --skip-apt         do not run apt (re-run config steps only)
 #    --rebuild-sfizz    build sfizz again even though the last attempt with this compiler failed
+#    --keep-passwords   keep Ubuntu's defaults: console login asks for user + password, sudo asks for a password
+#                       (default: the text consoles log the SoundJam user in by themselves and sudo needs no password;
+#                        SSH still asks - the box is a single-user instrument, the keyboard plugged into it is yours)
 #    --smb-password PW  password of the network share \\<host>\SoundJam (default "soundjam"; env SOUNDJAM_SMB_PASSWORD)
 #    --no-share         do not install Samba (no \\<host>\SoundJam folder on the network)
 #    --library DIR      where the SoundJam Library lives (default ~/soundjam-library of the SoundJam user)
@@ -34,6 +37,7 @@ VIDEO_MODE=""
 KERNEL_TUNE=1
 SKIP_APT=0
 REBUILD_SFIZZ=0
+KEEP_PASSWORDS=0
 SPLASH=1
 SMB_PASSWORD="${SOUNDJAM_SMB_PASSWORD:-soundjam}"
 WITH_SHARE=1
@@ -51,6 +55,7 @@ while [ $# -gt 0 ]; do
         --no-splash) SPLASH=0; shift ;;
         --skip-apt) SKIP_APT=1; shift ;;
         --rebuild-sfizz) REBUILD_SFIZZ=1; shift ;;
+        --keep-passwords) KEEP_PASSWORDS=1; shift ;;
         --smb-password) SMB_PASSWORD="$2"; shift 2 ;;
         --no-share) WITH_SHARE=0; shift ;;
         --library) LIBRARY_DIR_OPT="$2"; shift 2 ;;
@@ -429,14 +434,30 @@ fi
 # login prompt on tty1 (getty@tty1 prints /run/soundjam/issue instead of /etc/issue)
 install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
 install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
-mkdir -p /etc/systemd/system/getty@tty1.service.d
-cat > /etc/systemd/system/getty@tty1.service.d/soundjam.conf <<'EOT'
-# SoundJam: getty@tty1 is disabled at boot (the kiosk owns tty1) and only started by soundjam-kiosk-failed;
-# it then shows the crash report written to /run/soundjam/issue above the login prompt.
+# console logins: by default the text consoles (Ctrl+Alt+F2.., and the crash screen on tty1) log the SoundJam
+# user in by themselves and sudo asks no password - a single-user instrument; --keep-passwords keeps Ubuntu's defaults
+AUTOLOGIN=""; [ "$KEEP_PASSWORDS" -eq 0 ] && AUTOLOGIN="--autologin $SOUNDJAM_USER -o '-p -f -- \\\\u'" || AUTOLOGIN="-o '-p -- \\\\u'"
+mkdir -p /etc/systemd/system/getty@.service.d /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@.service.d/soundjam.conf <<EOT
+# SoundJam: console login (setup.sh --keep-passwords restores Ubuntu's prompt)
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty -o '-p -- \\u' --issue-file /run/soundjam/issue - $TERM
+ExecStart=-/sbin/agetty $AUTOLOGIN --noclear - \$TERM
 EOT
+cat > /etc/systemd/system/getty@tty1.service.d/soundjam.conf <<EOT
+# SoundJam: getty@tty1 is disabled at boot (the kiosk owns tty1) and only started by soundjam-kiosk-failed;
+# it then shows the crash report written to /run/soundjam/issue above the prompt.
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty $AUTOLOGIN --issue-file /run/soundjam/issue - \$TERM
+EOT
+if [ "$KEEP_PASSWORDS" -eq 0 ]; then
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam-nopasswd
+    chmod 440 /etc/sudoers.d/soundjam-nopasswd
+    visudo -cf /etc/sudoers.d/soundjam-nopasswd >/dev/null 2>&1 || { rm -f /etc/sudoers.d/soundjam-nopasswd; warn "sudoers entry rejected by visudo - sudo keeps asking for a password"; }
+else
+    rm -f /etc/sudoers.d/soundjam-nopasswd
+fi
 systemctl daemon-reload
 systemctl set-default graphical.target >/dev/null 2>&1 || true
 systemctl enable soundjam-kiosk.service >/dev/null
