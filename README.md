@@ -410,6 +410,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | plugin UI pops over the kiosk | only happens with Settings → Show plugin UI; restart the preset to hide it |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
 | want a shell | Ctrl+Alt+F2 (keyboard) or SSH; `soundjam logs` |
+| `git pull` / `soundjam update` says "Could not resolve host" | no network: `soundjam net` shows addresses; cable in, or `soundjam wifi "Network name" "password"` (kept across reboots) |
 | boot splash sits there for 2 minutes | Ubuntu waiting for an unplugged network cable; setup.sh caps the wait at 15 s (re-run `soundjam update` or `sudo bash setup.sh` on older installs) |
 | after boot a mouse cursor blinks in the middle of the screen every few seconds | the app crashes at start and systemd restarts it; after 6 crashes the screen shows the crash log and a login prompt. Log in there (or SSH), `soundjam errors` shows the traceback, `soundjam update` installs a fix, `soundjam start` tries again |
 | Update says it failed | no network, or a private GitHub repository without a deploy key: `cat /var/log/soundjam-update.log`; `git push nuc main` from the PC works offline from GitHub |

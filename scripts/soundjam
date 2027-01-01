@@ -3,6 +3,9 @@
 #   soundjam status      service + engine state
 #   soundjam logs        follow the kiosk/app log
 #   soundjam errors      the errors since boot (app crash traceback), short enough for a photo
+#   soundjam doctor      one-screen report when the UI does not come up (imports, Qt plugins, off-screen run, crashes)
+#   soundjam net         is it on the network? addresses, gateway, internet
+#   soundjam wifi "Network name" "password"   join a Wi-Fi network (kept across reboots)
 #   soundjam restart     restart the kiosk (UI + engine)
 #   soundjam stop|start  stop / start the kiosk
 #   soundjam hw          hardware check (audio, MIDI, touch, displays)
@@ -36,6 +39,28 @@ case "${1:-status}" in
         pgrep -a -f 'sfizz_jack|drumgizmo|fluidsynth|carla-bridge|carla-rack' | sed 's/^/  engine: /' || echo "  engine: none running"
         ;;
     logs)   journalctl -u soundjam-kiosk.service -f -n 100 ;;
+    doctor) bash "$APP_DIR/scripts/doctor.sh" ;;
+    net)    # is the instrument on the network? (addresses, gateway, name resolution)
+            ip -br addr 2>/dev/null | grep -v '^lo '
+            echo "gateway:  $(ip route show default 2>/dev/null | awk '{print $3; exit}')"
+            if timeout 5 getent hosts github.com >/dev/null 2>&1; then echo "internet: ok"; else echo "internet: NO (github.com does not resolve) - cable in? or: soundjam wifi \"Network name\" \"password\""; fi ;;
+    wifi)   # soundjam wifi "Network name" "password"  - join a Wi-Fi network (netplan + wpa_supplicant, survives reboots)
+            SSID="${2:-}"; PSK="${3:-}"
+            [ -n "$SSID" ] || { echo 'usage: soundjam wifi "Network name" "password"'; exit 1; }
+            WIFI_IF="$(for d in /sys/class/net/*; do [ -d "$d/wireless" ] && basename "$d"; done | head -n1)"
+            [ -n "$WIFI_IF" ] || { echo "no Wi-Fi adapter found (ls /sys/class/net shows: $(ls /sys/class/net | tr '\n' ' '))"; exit 1; }
+            command -v wpa_supplicant >/dev/null 2>&1 || echo "warning: wpa_supplicant is missing - plug a cable in once and run: sudo apt install wpasupplicant"
+            esc() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+            F=/etc/netplan/90-soundjam-wifi.yaml
+            { printf 'network:\n  version: 2\n  wifis:\n    %s:\n      dhcp4: true\n      optional: true\n      access-points:\n        "%s":' "$WIFI_IF" "$(esc "$SSID")"
+              if [ -n "$PSK" ]; then printf '\n          password: "%s"\n' "$(esc "$PSK")"; else printf ' {}\n'; fi
+            } | sudo tee "$F" >/dev/null
+            sudo chmod 600 "$F"
+            sudo netplan apply 2>&1 | grep -v -i 'permissions for' || true
+            printf 'joining %s on %s' "$SSID" "$WIFI_IF"
+            for _ in $(seq 1 25); do ip -4 -br addr show "$WIFI_IF" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' && break; printf '.'; sleep 1; done; echo
+            ip -4 -br addr show "$WIFI_IF" 2>/dev/null | grep -qE '[0-9]+\.' && echo "connected: $(ip -4 -br addr show "$WIFI_IF" | awk '{print $3}')  ($(hostname).local)" \
+                || echo "no address yet: wrong password, or the adapter needs firmware (check: soundjam net, journalctl -u wpa_supplicant@$WIFI_IF -n 20)" ;;
     errors) # what went wrong since boot, short enough for a photo
             journalctl -u soundjam-kiosk.service -b --no-pager -o cat \
               | grep -E -i 'traceback|error|exception|cage|qt\.qpa|wayland|not found|no such|permission|killed|exit' \
@@ -62,5 +87,5 @@ case "${1:-status}" in
             SRC="${SRC_DIR:-$APP_DIR}"
             [ -d "$SRC/.git" ] || { echo "no git checkout at $SRC (set SRC_DIR in /etc/soundjam/kiosk.conf)"; exit 1; }
             (cd "$SRC" && git pull --ff-only) && (cd "$SRC" && sudo ./setup.sh --skip-apt --user "$KUSER") ;;
-    *) sed -n '2,20p' "$0" ;;
+    *) sed -n '2,23p' "$0" ;;
 esac
