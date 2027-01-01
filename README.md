@@ -404,7 +404,8 @@ of the app (the error and where), screen restarts since boot and the last warnin
 whole story full screen, made to be photographed: app tracebacks in full,
 screen and compositor restarts, instrument / effects / plugin-window trouble, audio and MIDI, the audio-layer engine,
 the last update and the sfizz build, memory / disk / USB / heat, and the last warnings (`soundjam errors` prints
-the same text; **Save** writes it to the Library share)
+the same text; **Save** writes it to the Library share; **Clear** (two taps) puts old crashes out of sight, in the
+report and in the System check, until new ones happen)
 and *Fine* - Python modules and tools, the sfizz build, PipeWire outputs and inputs (Titan, interfaces), MIDI inputs,
 presets per library with the free kits that are still to download (**Download kits** fetches them), the Library
 folders and copies still in progress, disk, RAM, temperature, services, network, clock, touch calibration, the looper's

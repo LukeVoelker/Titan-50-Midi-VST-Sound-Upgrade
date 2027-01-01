@@ -596,10 +596,49 @@ def check_network(ctx: dict) -> list[Check]:
     return out
 
 
+CLEAR_MARK = "crashes-cleared"      # in the config dir: crashes older than this are not shown any more
+
+
+def crashes_cleared_at() -> str:
+    """'YYYY-MM-DD HH:MM:SS' of the last Clear, or ''."""
+    try:
+        return (config.CONFIG_DIR / CLEAR_MARK).read_text().strip()
+    except OSError:
+        return ""
+
+
+def clear_crashes() -> str:
+    """Clear old crashes from the report and the System check: a time mark from which the journal is read, and
+    the crash handler's record removed (root owns it: sudo -n, allowed by sudoers; otherwise the mark hides it)."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        (config.CONFIG_DIR / CLEAR_MARK).write_text(stamp)
+    except OSError:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            subprocess.run(["sudo", "-n", "/usr/bin/rm", "-f", "/var/lib/soundjam/last-crash.txt"], capture_output=True, timeout=8)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return stamp
+
+
+def _record_is_old(record_lines: list[str]) -> bool:
+    """The crash handler's record predates the last Clear."""
+    mark = crashes_cleared_at()
+    when = next((ln[6:].strip() for ln in record_lines if ln.startswith("when: ")), "")
+    return bool(mark) and bool(when) and when <= mark
+
+
 def _journal(args: list[str]) -> str:
-    """The system journal as the kiosk user (setup.sh puts it in systemd-journal); sudo -n as a fallback."""
+    """The system journal as the kiosk user (setup.sh puts it in systemd-journal); sudo -n as a fallback.
+    Only since the last Clear, when there was one."""
     if not sys.platform.startswith("linux") or not shutil.which("journalctl"):
         return ""
+    mark = crashes_cleared_at()
+    if mark and "--since" not in args:
+        args = ["--since", mark, *args]
     for argv in (["journalctl", *args], ["sudo", "-n", "journalctl", *args]):
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
@@ -629,6 +668,8 @@ def check_crashes(ctx: dict) -> list[Check]:
                       "soundjam errors in a console; after soundjam update the screen can read it itself")]
     out = []
     rec = _read_tail("/var/lib/soundjam/last-crash.txt", 12)
+    if rec and _record_is_old(rec):
+        rec = []
     if rec:
         when = next((ln[6:] for ln in rec if ln.startswith("when: ")), "?")
         what = next((ln[6:] for ln in rec if ln.startswith("what: ")), "")
@@ -664,7 +705,8 @@ def check_crashes(ctx: dict) -> list[Check]:
     if warns:
         out.append(Check("info", "Crashes", "last warnings", "\n".join(w[:150] for w in warns)))
     if not out:
-        out.append(Check("ok", "Crashes", "no crash, no restart since boot"))
+        mark = crashes_cleared_at()
+        out.append(Check("ok", "Crashes", "no crash, no restart since boot" + (f" (cleared at {mark[11:16]})" if mark[:10] == time.strftime("%Y-%m-%d") else "")))
     return out
 
 
@@ -862,8 +904,13 @@ def crash_report(settings: dict | None = None) -> str:
     except (OSError, subprocess.SubprocessError):
         pass
     last = _read_tail("/var/lib/soundjam/last-crash.txt", 40)
+    if last and _record_is_old(last):
+        last = []
+    mark = crashes_cleared_at()
+    if mark:
+        out.append(f"(crashes before {mark} were cleared)")
     section("0. The last time the screen gave up (crash handler's record, survives reboots)", last,
-            "never: the crash handler has not had to step in")
+            "never: the crash handler has not had to step in" + (" (since the last Clear)" if mark else ""))
     if not app_log and not unit_log:
         out.append("")
         out.append("The journal is not readable by this user yet (soundjam update fixes that; until then: soundjam errors).")

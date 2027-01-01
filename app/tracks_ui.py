@@ -1716,8 +1716,11 @@ class CrashReportDialog(QDialog):
         head.addWidget(self.status_lbl)
         head.addWidget(flat("Refresh", self.run, width=90))
         head.addWidget(flat("Save", self._save, width=80))
+        self.clear_btn = flat("Clear", self._clear, width=80)
+        head.addWidget(self.clear_btn)
         head.addWidget(M.mk_button("Close", "accent", self.accept, width=110))
         lay.addLayout(head)
+        self._clear_armed = False
         from PySide6.QtWidgets import QPlainTextEdit
         self.text = QPlainTextEdit()
         self.text.setObjectName("cmdlog")
@@ -1753,6 +1756,19 @@ class CrashReportDialog(QDialog):
     def _save(self) -> None:
         p = health.save_crash_report(self.win.settings)
         self.win.toast(f"Saved {p.name} in the Library (network share)" if p else "Could not save the report", 5000)
+
+    def _clear(self) -> None:
+        """Two taps: old crashes vanish from the report and the System check (a time mark; the record is removed)."""
+        if not self._clear_armed:
+            self._clear_armed = True
+            self.clear_btn.setText("Sure?")
+            QTimer.singleShot(3000, lambda: (setattr(self, "_clear_armed", False), self.clear_btn.setText("Clear")))
+            return
+        self._clear_armed = False
+        self.clear_btn.setText("Clear")
+        stamp = health.clear_crashes()
+        self.win.toast(f"Old crashes cleared ({stamp[11:16]}); new ones will show again", 4000)
+        self.run()
 
 
 # --------------------------------------------------------------------------- #
