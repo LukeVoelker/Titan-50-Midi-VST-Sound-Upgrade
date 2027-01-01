@@ -444,6 +444,11 @@ class EngineManager(QObject):
     def current_kit(self) -> dict | None:
         return self._kit
 
+    @property
+    def ui_shown(self) -> bool:
+        """True while the running preset was started with its plugin window (Carla presets, show_ui)."""
+        return self._show_ui and self._kit is not None and self.status.state != EngineState.IDLE
+
     def recent_log(self, n: int = 40) -> list[str]:
         return list(self._log)[-n:]
 
@@ -521,7 +526,7 @@ class EngineManager(QObject):
         save_settings(self.settings)
         self.apply_quantum()
         if self._kit is not None:
-            self.start_kit(self._kit, self._show_ui, force=True)
+            self.start_kit(self._kit, force=True)          # never re-opens the plugin window
 
     def apply_quantum(self) -> None:
         if self.settings.get("force_quantum", True):
@@ -785,7 +790,8 @@ class EngineManager(QObject):
                 self._kit = kit
                 self._gen += 1
                 self._set(EngineState.STARTING, "Audio restarted, reloading preset...")
-                self._run_start_locked(kit, self._gen, self._show_ui)
+                self._show_ui = False                      # the plugin window only opens on request
+                self._run_start_locked(kit, self._gen, False)
             else:
                 self._set(EngineState.IDLE, "Audio restarted", kit_id=None, kit_name="", engine="")
 
@@ -806,7 +812,11 @@ class EngineManager(QObject):
                             self._set(EngineState.FAILED, f"{m.role} crashed (code {rc}) - restarting ({n}/3)", pid=None)
                             time.sleep(1.5)
                             if self._kit is kit:
-                                self.start_kit(kit, self._show_ui, force=True)
+                                # Without the plugin window: under the kiosk compositor it covers the whole screen
+                                # and has no close button, and a plugin quitting when its window was closed would
+                                # otherwise pop straight back up.
+                                self._show_ui = False
+                                self.start_kit(kit, force=True)
                             return
                     self._set(EngineState.FAILED, f"{m.role} exited (code {rc}): {tail}", pid=None)
                     return

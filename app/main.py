@@ -757,7 +757,7 @@ class ConfirmDialog(QDialog):
             b.clicked.connect(lambda _=False, k=key: self._pick(k))
             row.addWidget(b)
         lay.addLayout(row)
-        self.setFixedWidth(D.px(520))
+        self.setFixedWidth(max(D.px(520), D.px(48) + len(buttons) * D.px(130) + (len(buttons) - 1) * D.px(10)))
 
     def _pick(self, key: str) -> None:
         self.result_key = key
@@ -1283,7 +1283,7 @@ class SettingsPage(QWidget):
         rl.addStretch(1)
         self.carla_save = flat("Save state", self._save_plugin)
         self.carla_reset = flat("Reset state", self._reset_plugin)
-        self.carla_ui = flat("Plugin UI", self._show_plugin_ui)
+        self.carla_ui = flat("Plugin window…", self.win.open_plugin_window)
         for b in (self.carla_save, self.carla_reset, self.carla_ui):
             b.setVisible(False)
         crow = QHBoxLayout()
@@ -1414,13 +1414,6 @@ class SettingsPage(QWidget):
         if kit:
             self.win.engine.start_kit(kit, force=True)
         self.win.toast(f"Plugin state reset ({n} file{'s' if n != 1 else ''}), reloading" if n else "Nothing to reset")
-
-    def _show_plugin_ui(self) -> None:
-        kit = self.win.engine.current_kit
-        if kit:
-            self.win.engine.start_kit(kit, show_ui=True)
-            self.win.show_page("kits")
-
 
 class BeatLamps(QWidget):
     """One lamp per beat of the bar; the current one lights, beat 1 brighter; a moving fill shows the fraction."""
@@ -1593,6 +1586,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, settings: dict, windowed: bool = False, splash: bool = True):
         super().__init__()
+        self._windowed = windowed
         self.settings = settings
         self.windowed = windowed
         self.setWindowTitle("SoundJam")
@@ -1613,6 +1607,9 @@ class MainWindow(QMainWindow):
         self.looper = loopermod.Looper(self.router, self.click, settings)
         self.tuner = tunermod.Tuner(settings)
         self.engine = EngineManager(settings, self)
+        self._plugin_window_timer = QTimer(self)          # takes the screen back from a plugin window
+        self._plugin_window_timer.setSingleShot(True)
+        self._plugin_window_timer.timeout.connect(self.close_plugin_window)
         self.tracks = tracks_session.TracksSession(settings, self.looper, self.engine, fake=config.DEMO,
                                                    on_change=self.tracks_changed.emit, on_message=self.tracks_message.emit)
         self.tracks_message.connect(lambda text: self.toast(text, 5000))
@@ -2087,6 +2084,9 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def on_engine_status(self, st: EngineStatus) -> None:
         self.status = st
+        if self._plugin_window_timer.isActive() and not self.engine.ui_shown and not st.state.busy:
+            self._plugin_window_timer.stop()
+            QTimer.singleShot(1500, self.raise_window)
         title = st.kit_name or "" if st.state != EngineState.IDLE else ""
         self.visualizer.set_title(title)
         self.keys_visualizer.set_title(title)
@@ -2320,16 +2320,61 @@ class MainWindow(QMainWindow):
                            -1: "Import failed - the log above says why."},
                           on_done=lambda code: self.library.rescan() if code == 0 else None)
 
-    def open_plugin_window(self) -> None:
-        """The plugin's own window (TONE3000 rig builder, Decent Sampler browser) over the kiosk UI."""
+    PLUGIN_WINDOW_MINUTES = (2, 5, 15)
+
+    def open_plugin_window(self, minutes: int | None = None) -> None:
+        """The plugin's own window (TONE3000 rig builder, Decent Sampler browser, a drum plugin's mixer) over the
+        kiosk UI. Under the kiosk compositor it covers the whole screen and has no close button, so it opens for a
+        chosen time only: close_plugin_window() saves the plugin state, restarts the preset without the window and
+        puts SoundJam back on top."""
         kit = self.engine.current_kit
         if kit is None or kit.get("engine") != "carla":
+            self.toast("Load a plugin preset first (TONE3000, Decent Sampler, AVL drums…)")
             return
-        if config.DEMO or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.toast("(demo) the plugin window opens on the device; close it to come back")
-            return
+        if minutes is None:
+            choice = ConfirmDialog.ask(
+                self, "Open the plugin's own window?",
+                "It covers the whole screen, and the touch panel has no way to close it. SoundJam takes the screen "
+                "back by itself after the time you pick, keeping the plugin's settings.",
+                [(f"{m} min", str(m), "big") for m in self.PLUGIN_WINDOW_MINUTES] + [("Cancel", "cancel", "big")])
+            if not choice or choice == "cancel":
+                return
+            minutes = int(choice)
+        minutes = max(1, int(minutes))
         self.engine.start_kit(kit, show_ui=True)
-        self.toast(f"Opening {kit['name']}… close its window to come back; Settings → Save state keeps the rig")
+        self._plugin_window_timer.start(minutes * 60_000)
+        demo = config.DEMO or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        self.toast(("(demo) " if demo else "") + f"Opening {kit['name']}… SoundJam comes back by itself in "
+                   f"{minutes} min and keeps the plugin's settings", 6000)
+
+    def plugin_window_open(self) -> bool:
+        return self._plugin_window_timer.isActive() or self.engine.ui_shown
+
+    def close_plugin_window(self) -> None:
+        """Take the screen back: save the plugin state, restart the preset headless (its window unmaps, the
+        compositor shows the previous window again) and re-map our own window in case anything else is on top."""
+        self._plugin_window_timer.stop()
+        kit = self.engine.current_kit
+        if kit is not None and self.engine.ui_shown:
+            self.engine.save_plugin_state()
+            time.sleep(0.4)                                # let the bridge write its state file
+            self.engine.start_kit(kit, show_ui=False, force=True)
+            self.toast("Plugin window closed, its settings are kept", 4000)
+        QTimer.singleShot(1500, self.raise_window)
+
+    def raise_window(self) -> None:
+        """Put the kiosk window on top again. The kiosk compositor shows the most recently mapped window and has no
+        window switching, so a hide/show (a new surface) is the one thing that always works; plain raise for X11."""
+        if self._windowed:
+            self.raise_()
+            self.activateWindow()
+            return
+        state = self.windowState()
+        self.hide()
+        self.setWindowState(state)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def toggle_tuner(self) -> None:
         """Tuner on: the guitar pane shows the needle, fed from the guitar interface. Off: back to the rig."""

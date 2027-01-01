@@ -175,7 +175,7 @@ copy finishes, a message on the screen says what was added, and deleting a folde
 |---|---|---|
 | `Drums/` | one folder (or `.zip`) per kit: Kontakt / Logic / Pianobook / plain WAV folders | a GM-mapped SFZ drum kit (kick 36, snare 38, hats with pedal choke…) played by sfizz |
 | `Keys/` | one folder (or `.zip`) per instrument: pitched samples, a Decent Sampler library, an SFZ | instrument preset(s) with velocity layers, round robins, release samples |
-| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Plugin UI*), chain them, *Save state* |
+| `Guitar/` | `.nam` captures (pedals, heads, cabinets) and impulse-response `.wav` files | available to TONE3000: open them from its window (Settings → *Plugin window…*), chain them, *Save state* |
 | `Plugins/` | a Linux plugin folder or zip (vendor `install.sh`, or bare `.vst3` / `.clap` / `.lv2` / `.so`) | installed for SoundJam; presets that need it (Omni-84, TONE3000, Decent Sampler) light up |
 
 Zips are unpacked first, including a zip inside a zip (Pianobook downloads often wrap the kit archive with a demo
@@ -336,7 +336,7 @@ Engine specifics:
 | `sfizz` | `.sfz` | `"sfizz": {"preload_size": 8192, "num_voices": 64}` |
 | `drumgizmo` | drumkit `.xml` | midimap auto-detected next to it (`"midimap"` to override); disk streaming on, `"drumgizmo": {"limit": "768M"}` caps RAM; multi-channel kits are summed to stereo (L/R pairs detected by name) |
 | `fluidsynth` | `.sf2` | `"fluidsynth": {"gain": 0.8, "polyphony": 64}`; drums need `force_channel: 10` |
-| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → Save plugin state, or edit the state with the plugin UI: Settings → Show plugin UI on X11) |
+| `carla` | LV2 URI, `.so` (VST2), `.vst3`, `.clap` | `"plugin_format"` if the guess is wrong; `"arch": "win64"` with KXStudio's Wine bridges; plugin state saved as `~/.config/soundjam/carla/<id>/SoundJam_Sampler.carxs` (Settings → *Save state*, or edit it in the plugin's own window: Settings → *Plugin window…*) |
 | `carla` + `"carla_state"` | same | initial plugin state written as `<id>/SoundJam_Sampler.carxs` before the first start: `{"juce_params": {"mode": 2}}` (JUCE plugins, parameters by id), `{"chunk_xml": ...}` (raw state XML) or `{"params": {"0": 2.0}}` (Carla parameter index). Written only when no saved state exists; Settings → Reset plugin state deletes it |
 | `carla-rack` | chain name or `.carxp` | a whole plugin chain; add `"audio_in": "guitar"` to feed it from the interface |
 | `custom` | – | `"command": ["drumkv1_jack", "~/kits/x.drumkv1"]` — any JACK program |
@@ -375,7 +375,7 @@ Key layout (MIDI note numbers; the plugin's docs call note 36 "C1"):
 | Bass | 24-42; transposed down an octave in the preset so it sits under your left hand |
 | Drums (Rhythm Box) | 36-42 kick, 43-48 snare, 49-54 hi-hat, 55-57 clave |
 
-If a preset ever comes up silent: Settings → *Show plugin UI* (X11 session) lets you pick the mode in
+If a preset ever comes up silent: Settings → *Plugin window…* lets you pick the mode in
 the plugin's window, *Save plugin state* keeps it, *Reset plugin state* goes back to the generated one.
 Everything else (echo/reverb master FX, chord display, list view) works as with any other keys sound.
 
@@ -386,14 +386,14 @@ Library's `Plugins/` folder (`soundjam kits --tone3000` by hand). Inside it you 
 amp head → cabinet IR, each with its own EQ, plus a stereo split (the factory rigs *Dual Orange Merge*, *Stereo
 Crunch Verb* are such chains). Your own `.nam` captures and IR `.wav` files live in the Library's `Guitar/` folder;
 open them from the plugin window. The guitar preset *TONE3000 NAM Rig* runs it as an LV2 plugin fed from the guitar
-interface, with the master echo/reverb after it. First time: Settings → *Plugin UI*, build or pick a rig, *Save state*;
+interface, with the master echo/reverb after it. First time: Settings → *Plugin window…*, build or pick a rig, *Save state*;
 from then on it loads that rig headless. Its presets are JUCE value-tree blobs (`T3KH` header, `ChainSnapshot` →
 `ChainBlock` type nam/ir with the model embedded); once one saved plugin state exists on the NUC, presets per pedal
 or rig can be generated from the `.nam` files in `Guitar/`.
 
 **Decent Sampler** (free, VST3/CLAP, plays every Pianobook `.dspreset` library) installs the same way
 (`soundjam kits --decentsampler`). The keys preset *Decent Sampler* needs its window once to open a library
-(*Plugin UI*, then *Save state*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
+(*Plugin window…*, then *Save state*). For headless use drop the library into `Keys/` instead: `.dspreset` libraries are
 converted to SFZ and play on sfizz.
 
 ### Chains (effects + guitar rigs)
@@ -454,7 +454,7 @@ Run it against the simulator: `SOUNDJAM_SIM_STATE=/tmp/s.json SOUNDJAM_SIM_TOOLS
 | "Titan 50 USB audio not found - using …" | the Titan was off at boot; it is re-linked automatically when it appears |
 | no sound but everything green | volume slider / mute; `Out:` button points at the right device; `soundjam hw` |
 | crackles | latency 128/256; `api.alsa.headroom`; USB 3 port instead of a hub |
-| plugin UI pops over the kiosk | only happens with Settings → Show plugin UI; restart the preset to hide it |
+| a plugin's window covers the screen | Settings → *Plugin window…* opens it for 2, 5 or 15 minutes, then SoundJam takes the screen back by itself (the touch panel has no way to close it). Stuck anyway: a short press of the power button shuts down cleanly, or `soundjam restart` over SSH |
 | DrumGizmo kit too loud / clipping | the multi-channel sum is hot: lower the volume slider or set `"audio_out": {"left": ["AmbL","OHL","Snare_top"], "right": ["AmbR","OHR","Snare_top"]}` to pick channels |
 | want a shell | Ctrl+Alt+F2 (keyboard; logged in automatically, `sudo` asks no password - `setup.sh --keep-passwords` restores Ubuntu's prompts) or SSH (password); Ctrl+Alt+F1 returns to SoundJam; `soundjam logs` (the app's output is filed under its login session: `journalctl -t soundjam-kiosk`, not `-u`) |
 | `git pull` / `soundjam update` says "Could not resolve host" | no network: `soundjam net` shows addresses; cable in, or `soundjam wifi "Network name" "password"` (kept across reboots) |

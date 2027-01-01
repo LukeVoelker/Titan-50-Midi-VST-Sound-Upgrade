@@ -290,13 +290,15 @@ class Failures(SimBase):
         os.environ["SIM_CRASH_AFTER"] = "2.0"      # after RUNNING even on Windows, where each sim tool is a slow python spawn
         seen = []
         self.engine.status_changed.connect(lambda st: seen.append((st.state, st.detail)))
-        self.engine.start_kit(kit())
+        self.engine.start_kit(kit(), show_ui=True)         # with its plugin window open
         self.assertTrue(wait_state(self.engine, em.EngineState.RUNNING))
+        self.assertTrue(self.engine.ui_shown)
         first_pid = self.engine.status.pid
         # wait for the crash to be noticed and a new engine to come up
         self.assertTrue(wait_for(lambda: self.engine.status.state == em.EngineState.RUNNING
                                  and self.engine.status.pid != first_pid, timeout=12, engine=self.engine))
         self.assertTrue(any(s == em.EngineState.FAILED and "crashed" in d for s, d in seen))
+        self.assertFalse(self.engine.ui_shown)             # the window never pops back up by itself
 
     def test_crash_budget_exhausted_ends_in_failed(self):
         os.environ["SIM_CRASH_AFTER"] = "2.0"      # well after RUNNING (sim tools are slow on Windows)
