@@ -275,7 +275,7 @@ def local_tone_json(title: str, kind: str, template: str | None = None, gear: st
 
 
 def make_block(kind: str, data: bytes, title: str, *, slim: bool = True, mix: float = 1.0, local_template: Tree | None = None,
-               gear: str = "") -> Tree:
+               gear: str = "", input_gain: float = 0.5) -> Tree:
     """One rig block playing `data` (a .nam file's bytes, or an impulse response WAV for kind "ir")."""
     mid = model_id_for(data)
     tid = tone_id_for(data)
@@ -284,8 +284,8 @@ def make_block(kind: str, data: bytes, title: str, *, slim: bool = True, mix: fl
     if local_template is not None:
         props = {k: v for k, v in local_template.props.items()}
     props.update({"id": new_id(), "type": "ir" if kind == "ir" else "nam", "enabled": True, "normalize": True,
-                  "slimSize": 1.0 if slim else 0.0, "irStereo": False, "inputGain": 0.5, "outputGain": 0.5, "mix": float(mix),
-                  "activeModelId": mid, "toneId": tid})
+                  "slimSize": 1.0 if slim else 0.0, "irStereo": False, "inputGain": float(max(0.0, min(1.0, input_gain))),
+                  "outputGain": 0.5, "mix": float(mix), "activeModelId": mid, "toneId": tid})
     props["toneJson"] = local_tone_json(title, kind, props.get("toneJson") if local_template is not None else None, gear,
                                         data, tid, mid, a2)
     return Tree("ChainBlock", props, [eq_tree(), Tree("ModelCache", {}, [Tree("CachedModel", {"modelId": mid, "data": bytes(data)})])])
@@ -444,7 +444,7 @@ def blocks_from_spec(spec: dict, tpl: StateTemplate | None = None) -> list[Tree]
             raise ValueError(f"{path.name} is empty")
         title = str(b.get("title") or path.stem)
         out.append(make_block(str(b.get("kind", "nam")), data, title, slim=bool(b.get("slim", True)), mix=float(b.get("mix", 1.0)),
-                              local_template=tpl.local_block, gear=str(b.get("gear", ""))))
+                              local_template=tpl.local_block, gear=str(b.get("gear", "")), input_gain=float(b.get("input", 0.5))))
     return out
 
 

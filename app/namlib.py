@@ -335,18 +335,67 @@ def representative(members: list[Capture]) -> Capture:
 
 TONE3000_URI = tone3000.TONE3000_URI
 STAGES = {
-    "comp":   ("Compressor", [r"calf.*Compressor$", r"gx_compressor", r"x42.*darc", r"lsp.*compressor_stereo"],
-               {"calf": {"threshold": 0.25, "ratio": 2.5, "attack": 20.0, "release": 250.0, "makeup": 1.6}}),
-    "ts":     ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_overdrive", r"gx_scream"], {"gxts9": {"drive": 0.35, "level": 0.55, "tone": 0.5}}),
-    "octave": ("Octaver", [r"gx_oc_2", r"octav", r"pitch"], {}),
-    "filter": ("Envelope Filter", [r"gx_switchless_wah", r"gx_?autowah", r"calf.*EnvelopeFilter", r"autowah", r"envelope", r"gx_wah"], {}),
-    "gate":   ("Noise Gate", [r"calf.*Gate$", r"gx_noisegate", r"lsp.*gate_mono"], {}),
-    "amp":    ("Clean Amp", [r"gx_amp#", r"gx_amp_stereo#", r"gx_jcm800pre", r"calf.*Saturator"], {"gx_amp": {"pregain": -6.0, "drive": 0.25, "clevel": 0.0}}),
-    "cab":    ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], {}),
-    "chorus": ("Chorus", [r"gx_chorus_stereo", r"calf.*MultiChorus", r"gx_flanger", r"calf.*Flanger"], {"gx_chorus": {"level": 0.35, "depth": 0.015, "freq": 0.6}}),
-    "delay":  ("Slap Delay", [r"calf.*VintageDelay", r"gx_digital_delay", r"gx_delay_stereo", r"gx_tubedelay"],
-               {"calf": {"amount": 0.16, "feedback": 0.18, "bpm": 120.0, "divide": 8.0, "time_l": 3.0, "time_r": 3.0}}),
+    # role: (title, plugin patterns in order of preference). Calf first where its knob names are known (they are
+    # set by symbol below); the Guitarix amp carries its own cabinet model, so no cabinet follows it.
+    "comp":   ("Compressor", [r"calf.*Compressor$", r"gx_compressor", r"x42.*darc", r"lsp.*compressor_stereo"]),
+    "ts":     ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_overdrive", r"gx_scream"]),
+    "octave": ("Octaver", [r"gx_oc_2", r"octav", r"pitch"]),
+    "filter": ("Envelope Filter", [r"calf.*EnvelopeFilter", r"gx_switchless_wah", r"gx_?autowah", r"autowah", r"envelope", r"gx_wah"]),
+    "gate":   ("Noise Gate", [r"calf.*Gate$", r"gx_noisegate", r"lsp.*gate_mono"]),
+    "amp":    ("Amp", [r"gx_amp#", r"gx_amp_stereo#", r"gx_jcm800pre", r"calf.*Saturator"]),
+    "cab":    ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"]),
+    "chorus": ("Chorus", [r"calf.*MultiChorus", r"gx_chorus_stereo", r"gx_flanger", r"calf.*Flanger"]),
+    "delay":  ("Delay", [r"calf.*VintageDelay", r"gx_digital_delay", r"gx_delay_stereo", r"gx_tubedelay"]),
+    "verb":   ("Reverb", [r"calf.*Reverb$", r"urn:dragonfly:room", r"gx_zita_rev1", r"gx_reverb_stereo"]),
+    "trem":   ("Tremolo", [r"gx_tremolo", r"calf.*Pulsator"]),
 }
+TITLES = {("amp", "clean"): "Clean Amp", ("amp", "edge"): "Edge Amp", ("amp", "crunch"): "Crunch Amp", ("amp", "lead"): "Lead Amp",
+          ("delay", "slap"): "Slap Delay", ("ts", "push"): "TS push", ("ts", "crunch"): "TS crunch", ("ts", "lead"): "TS lead",
+          ("chorus", "warble"): "Warble", ("verb", "hall"): "Hall"}
+# How players set these (knob names are the plugins' LV2 symbols; values in the plugins' own units):
+#   Tube Screamer into an amp at the edge of breakup: low drive, level up - the classic way to push an amp into crunch;
+#   standalone crunch: drive two o'clock, level near unity. Edge-of-breakup amp: gain a third up, mids forward.
+#   Clean funk: a compressor before the envelope filter (fast-ish attack, 3-4:1), a light drive before the filter
+#   "pushes the filter harder"; the filter a resonant low-pass opening with the pick. Slap: ~110 ms single repeat,
+#   one fifth wet. Depth: a short plate / room well under the dry signal, 15-25 ms pre-delay.
+VOICES = {
+    ("comp", "clean"):  {"calf": {"threshold": 0.1, "ratio": 3.0, "attack": 15.0, "release": 180.0, "makeup": 1.6, "mix": 1.0}},
+    ("comp", "funk"):   {"calf": {"threshold": 0.09, "ratio": 4.0, "attack": 10.0, "release": 150.0, "makeup": 1.8, "mix": 1.0}},
+    ("ts", "push"):     {"gxts9": {"fslider2_": 0.3, "fslider0_": -2.0, "fslider1_": 450.0}},
+    ("ts", "crunch"):   {"gxts9": {"fslider2_": 0.6, "fslider0_": 0.0, "fslider1_": 500.0}},
+    ("ts", "lead"):     {"gxts9": {"fslider2_": 0.5, "fslider0_": 1.0, "fslider1_": 520.0}},
+    ("octave", "pog"):  {"gx_oc_2": {"DIRECT": 0.85, "OCTAVE1": 0.55, "OCTAVE2": 0.0}},
+    ("filter", "funk"): {"calf": {"mode": 1.0, "res": 5.0, "lower": 180.0, "upper": 2600.0, "attack": 8.0, "release": 180.0, "mix": 1.0, "gain": 3.0, "response": 0.0}},
+    ("filter", "solo"): {"calf": {"mode": 1.0, "res": 4.0, "lower": 200.0, "upper": 3000.0, "attack": 6.0, "release": 220.0, "mix": 1.0, "gain": 3.5, "response": 0.0}},
+    ("amp", "clean"):   {"gx_amp": {"PreGain": 0.0, "Distortion": 15.0, "Drive": 0.2, "model": 0.0, "t_model": 2.0, "c_model": 6.0, "Presence": 5.5,
+                                    "Bass": 0.5, "Middle": 0.5, "Treble": 0.55, "MasterGain": 0.0, "HIGHGAIN": 0.0}},
+    ("amp", "edge"):    {"gx_amp": {"PreGain": 4.0, "Distortion": 35.0, "Drive": 0.4, "model": 6.0, "t_model": 23.0, "c_model": 6.0, "Presence": 6.0,
+                                    "Bass": 0.5, "Middle": 0.55, "Treble": 0.5, "MasterGain": 0.0, "HIGHGAIN": 0.0}},
+    ("amp", "crunch"):  {"gx_amp": {"PreGain": 8.0, "Distortion": 55.0, "Drive": 0.55, "model": 6.0, "t_model": 4.0, "c_model": 8.0, "Presence": 6.0,
+                                    "Bass": 0.5, "Middle": 0.6, "Treble": 0.55, "MasterGain": 0.0, "HIGHGAIN": 0.0}},
+    ("amp", "lead"):    {"gx_amp": {"PreGain": 10.0, "Distortion": 80.0, "Drive": 0.75, "model": 14.0, "t_model": 4.0, "c_model": 0.0, "Presence": 6.5,
+                                    "Bass": 0.5, "Middle": 0.6, "Treble": 0.5, "MasterGain": 0.0, "HIGHGAIN": 1.0}},
+    ("cab", "twin"):    {"gx_cabinet": {"c_model": 6.0, "CLevel": 1.0}},
+    ("cab", "marshall"): {"gx_cabinet": {"c_model": 8.0, "CLevel": 1.0}},
+    ("cab", "4x12"):    {"gx_cabinet": {"c_model": 0.0, "CLevel": 1.0}},
+    ("chorus", "subtle"): {"calf": {"mod_depth": 2.5, "mod_rate": 0.5, "amount": 0.35, "dry": 1.0, "voices": 2.0, "stereo": 90.0}},
+    ("chorus", "warble"): {"calf": {"mod_depth": 4.0, "mod_rate": 0.9, "amount": 0.5, "dry": 1.0, "voices": 3.0}},
+    ("delay", "slap"):  {"calf": {"timing": 1.0, "ms": 110.0, "feedback": 0.12, "amount": 0.22, "dry": 1.0, "medium": 1.0, "mix_mode": 0.0, "width": 0.0}},
+    ("delay", "long"):  {"calf": {"timing": 1.0, "ms": 380.0, "feedback": 0.32, "amount": 0.28, "dry": 1.0, "medium": 1.0, "mix_mode": 0.0, "width": 0.0}},
+    ("delay", "lofi"):  {"calf": {"timing": 1.0, "ms": 300.0, "feedback": 0.25, "amount": 0.2, "dry": 1.0, "medium": 2.0, "mix_mode": 0.0, "width": 0.0}},
+    ("verb", "room"):   {"calf": {"decay_time": 1.6, "room_size": 1.0, "amount": 0.18, "dry": 1.0, "predelay": 15.0, "hf_damp": 5000.0, "bass_cut": 300.0, "treble_cut": 6000.0}},
+    ("verb", "hall"):   {"calf": {"decay_time": 2.4, "room_size": 2.0, "amount": 0.22, "dry": 1.0, "predelay": 25.0, "hf_damp": 4500.0, "bass_cut": 300.0, "treble_cut": 6000.0}},
+    ("trem", "sine"):   {"gx_tremolo": {"depth": 0.6, "freq": 5.0, "mode": 1.0, "dry_wet": 60.0}},
+}
+# what a captured pedal wants behind it: drives and fuzzes an amp at the edge of breakup, everything else a clean one
+AMP_FOR_FAMILY = {"drive": "edge", "boost": "edge", "fuzz": "edge"}
+# how hard the capture is hit (the block's input gain, 0.5 = as captured): drives and fuzzes harder, like a Strat turned up
+INPUT_FOR_FAMILY = {"drive": 0.62, "boost": 0.58, "fuzz": 0.62, "lofi": 0.55, "amp": 0.55, "rig": 0.52}
+
+
+def split_stage(spec: str) -> tuple[str, str]:
+    role, _, variant = spec.partition(":")
+    return role, variant
 
 
 def pick_uri(patterns: list[str], uris: list[str]) -> str | None:
@@ -358,18 +407,26 @@ def pick_uri(patterns: list[str], uris: list[str]) -> str | None:
     return None
 
 
-def stage_params(role: str, uri: str) -> dict:
-    for key, params in STAGES[role][2].items():
+def stage_params(role: str, uri: str, variant: str = "") -> dict:
+    """The knob settings of a stage for the plugin that was found (matched by a piece of its URI)."""
+    for key, params in VOICES.get((role, variant), {}).items():
         if key in uri:
             return dict(params)
     return {}
+
+
+def stage_title(role: str, variant: str) -> str:
+    return TITLES.get((role, variant), STAGES[role][0])
 
 
 def default_uris() -> list[str]:
     """When lv2ls is not available (tests, the PC): the plugins setup.sh installs."""
     return ["http://guitarix.sourceforge.net/plugins/gx_amp#GUITARIX", "http://guitarix.sourceforge.net/plugins/gx_cabinet#CABINET",
             "http://guitarix.sourceforge.net/plugins/gxts9#ts9sim", "http://guitarix.sourceforge.net/plugins/gx_chorus_stereo#_chorus_stereo",
-            "http://calf.sourceforge.net/plugins/Compressor", "http://calf.sourceforge.net/plugins/VintageDelay", TONE3000_URI]
+            "http://guitarix.sourceforge.net/plugins/gx_tremolo#_tremolo", "http://guitarix.sourceforge.net/plugins/gx_oc_2_#_oc_2_",
+            "http://calf.sourceforge.net/plugins/Compressor", "http://calf.sourceforge.net/plugins/VintageDelay",
+            "http://calf.sourceforge.net/plugins/MultiChorus", "http://calf.sourceforge.net/plugins/Reverb",
+            "http://calf.sourceforge.net/plugins/EnvelopeFilter", TONE3000_URI]
 
 
 def installed_uris() -> list[str]:
@@ -449,9 +506,12 @@ def recipes(caps: list[Capture], small: bool = True) -> list[Recipe]:
         seen_slugs.add(r.slug)
         out.append(r)
 
-    def block(c: Capture, mix: float = 1.0) -> dict:
+    def block(c: Capture, mix: float = 1.0, push: float = 0.0) -> dict:
+        gain = INPUT_FOR_FAMILY.get(c.family, INPUT_FOR_FAMILY.get(c.kind, 0.5))
+        if c.kind == "rig" and re.search(r"pushed|thick|crunch|lead|hot|dirty", c.stem, re.I):
+            gain += 0.04
         return {"kind": "ir" if c.kind in ("cab", "space") else "nam", "file": str(c.path), "slim": slim, "title": c.title, "mix": mix,
-                "gear": c.kind}
+                "gear": c.kind, "input": round(min(0.8, gain + push), 3)}
 
     for key, members in groups(caps).items():
         rep = representative(members)
@@ -461,10 +521,11 @@ def recipes(caps: list[Capture], small: bool = True) -> list[Recipe]:
             add(Recipe(f"{label}", slugify(f"nam-{label}"), rep.family, key, [block(rep)], slot="rig",
                        note="amp and cabinet in one capture"))
         elif kind == "amp":
+            cab = "cab:marshall" if re.search(r"5150|marshall|jcm|plexi|mesa|rectifier|engl|high.?gain", f"{rep.stem} {rep.model}", re.I) else "cab:twin"
             if cab_ir is not None:
                 add(Recipe(f"{label} + cab", slugify(f"nam-{label}-cab"), "amp", key, [block(rep), block(cab_ir)], slot="amp"))
             else:
-                add(Recipe(f"{label} + cab", slugify(f"nam-{label}-cab"), "amp", key, [block(rep)], after=["cab"], slot="amp"))
+                add(Recipe(f"{label} + cab", slugify(f"nam-{label}-cab"), "amp", key, [block(rep)], after=[cab], slot="amp"))
         elif kind == "pedal" and rep.family == "lofi":
             # tape machines, voice recorders, cassette decks: the amp goes in first, the capture colours the result
             if rig_for_pedals is not None:
@@ -472,49 +533,56 @@ def recipes(caps: list[Capture], small: bool = True) -> list[Recipe]:
                            [block(rig_for_pedals), block(rep)], slot="pedal"))
             else:
                 add(Recipe(f"Clean Amp → {label} (lo-fi)", slugify(f"nam-lofi-{label}"), "lofi", key, [block(rep)],
-                           before=["amp", "cab"], slot="pedal"))
+                           before=["amp:clean"], slot="pedal"))
         elif kind == "pedal":
             if rig_for_pedals is not None:
                 add(Recipe(f"{label} → {rig_for_pedals.model}", slugify(f"nam-{label}"), rep.family, key,
                            [block(rep), block(rig_for_pedals)], slot="pedal"))
             else:
-                add(Recipe(f"{label} → Clean Amp", slugify(f"nam-{label}"), rep.family, key, [block(rep)],
-                           after=["amp", "cab"], slot="pedal"))
+                voice = AMP_FOR_FAMILY.get(rep.family, "clean")
+                add(Recipe(f"{label} → {'Edge' if voice == 'edge' else 'Clean'} Amp", slugify(f"nam-{label}"), rep.family, key, [block(rep)],
+                           after=[f"amp:{voice}"], slot="pedal", note="an amp at the edge of breakup: the pedal pushes it" if voice == "edge" else ""))
         # cabinet and room impulses are not presets of their own
 
-    # ---- the Tom Misch board: compressor -> (drive / filter) -> Fender -> cab -> subtle chorus -> slap delay ----
+    # ---- the Tom Misch boards: compressor -> (drive / octave / filter) -> Fender -> cab -> modulation -> delay -> reverb
     fender = _fender(caps)
     drive = next((c for c in caps if c.kind == "pedal" and re.search(r"centaur|klon|king of tone|tube screamer|ts-?8|odr", f"{c.stem} {c.model}", re.I)), None)
-    amp_blocks = [block(fender)] if fender is not None else []
-    after_amp = ["cab"] if (fender is None or fender.kind == "amp") else []
-    if fender is not None and fender.kind == "amp" and cab_ir is not None:
-        amp_blocks.append(block(cab_ir))
-        after_amp = []
-    amp_stage = [] if fender is not None else ["amp"]
-    note = "Strat → light compressor → Fender clean → subtle chorus → slap delay" + ("" if fender else " (no Fender capture in the library: Guitarix amp)")
-    add(Recipe("Misch Clean", "misch-clean", "misch", "misch", list(amp_blocks), before=["comp"] + amp_stage,
-               after=after_amp + ["chorus", "delay"], slot="amp", note=note))
-    if not small and drive is not None and amp_blocks:
-        add(Recipe("Misch Drive", "misch-drive", "misch", "misch", [block(drive)] + amp_blocks, before=["comp"] + amp_stage,
-                   after=after_amp + ["chorus", "delay"], slot="pedal", note=f"{drive.model} capture into the Fender"))
+
+    def fender_blocks(push: float = 0.0) -> list[dict]:
+        out_blocks = [block(fender, push=push)] if fender is not None else []
+        if fender is not None and fender.kind == "amp" and cab_ir is not None:
+            out_blocks.append(block(cab_ir))
+        return out_blocks
+
+    cab_after = ["cab:twin"] if (fender is not None and fender.kind == "amp" and cab_ir is None) else []
+    amp_stage = [] if fender is not None else ["amp:clean"]
+    fender_note = "" if fender else " (no Fender capture in the library: Guitarix amp)"
+    add(Recipe("Misch Clean", "misch-clean", "misch", "misch", fender_blocks(), before=["comp:clean"] + amp_stage,
+               after=cab_after + ["chorus:subtle", "delay:slap", "verb:room"], slot="amp",
+               note="Strat → light compressor → Fender clean → subtle chorus → slap → a little room" + fender_note))
+    if not small and drive is not None and fender is not None:
+        add(Recipe("Misch Drive", "misch-drive", "misch", "misch", [block(drive)] + fender_blocks(0.04), before=["comp:clean"],
+                   after=cab_after + ["chorus:subtle", "delay:slap", "verb:room"], slot="pedal", note=f"{drive.model} capture into the Fender"))
     else:
-        add(Recipe("Misch Drive", "misch-drive", "misch", "misch", list(amp_blocks), before=["comp", "ts"] + amp_stage,
-                   after=after_amp + ["chorus", "delay"], slot="amp", note="gentle Tube Screamer in front"))
-    add(Recipe("Misch Funk", "misch-funk", "misch", "misch", list(amp_blocks), before=["comp", "filter"] + amp_stage,
-               after=after_amp + ["delay"], slot="amp", note="envelope filter reacting to the picking"))
-    # the solo board: compressor -> octave -> drive -> envelope filter -> Fender -> cab -> delay (reverb: the FX page)
-    add(Recipe("Misch Solo", "misch-solo", "misch", "misch", list(amp_blocks), before=["comp", "octave", "ts", "filter"] + amp_stage,
-               after=after_amp + ["delay"], slot="amp", note="octave and drive pushing the filter, as on the solo board"))
-    # warm, warbly rhythm textures: the Fender into a captured tape machine, then chorus and delay
+        add(Recipe("Misch Drive", "misch-drive", "misch", "misch", fender_blocks(0.06), before=["comp:clean", "ts:push"] + amp_stage,
+                   after=cab_after + ["chorus:subtle", "delay:slap", "verb:room"], slot="amp",
+                   note="Tube Screamer low drive, level up: it pushes the Fender into a warm crunch" + fender_note))
+    add(Recipe("Misch Funk", "misch-funk", "misch", "misch", fender_blocks(0.08), before=["comp:funk", "ts:push", "filter:funk"] + amp_stage,
+               after=cab_after + ["delay:slap", "verb:room"], slot="amp",
+               note="compressor, a touch of drive to push the envelope filter, the filter opening with the pick" + fender_note))
+    add(Recipe("Misch Solo", "misch-solo", "misch", "misch", fender_blocks(0.12), before=["comp:funk", "octave:pog", "ts:lead", "filter:solo"] + amp_stage,
+               after=cab_after + ["delay:long", "verb:hall"], slot="amp",
+               note="octave and drive pushing the filter, the Fender driven, a longer delay and a hall" + fender_note))
     lofi = next((c for c in caps if c.kind == "pedal" and c.family == "lofi" and re.search(r"tape|cassette|reel|porta|414", f"{c.stem} {c.model}", re.I)), None) \
         or next((c for c in caps if c.kind == "pedal" and c.family == "lofi"), None)
     if lofi is not None:
         if small or fender is None:
-            add(Recipe("Misch Lo-Fi", "misch-lofi", "misch", "misch", [block(lofi)], before=["comp", "amp", "cab"],
-                       after=["chorus", "delay"], slot="pedal", note=f"the amp into a captured {lofi.model}: Lo-Fi Junky territory"))
+            add(Recipe("Misch Lo-Fi", "misch-lofi", "misch", "misch", [block(lofi)], before=["comp:clean", "amp:clean"],
+                       after=["chorus:warble", "delay:lofi", "verb:room"], slot="pedal",
+                       note=f"the amp into a captured {lofi.model}, warble and old-tape delay after: Lo-Fi Junky territory"))
         else:
-            add(Recipe("Misch Lo-Fi", "misch-lofi", "misch", "misch", list(amp_blocks) + [block(lofi)], before=["comp"],
-                       after=["chorus", "delay"], slot="pedal", note=f"the Fender into a captured {lofi.model}"))
+            add(Recipe("Misch Lo-Fi", "misch-lofi", "misch", "misch", fender_blocks() + [block(lofi)], before=["comp:clean"],
+                       after=["chorus:warble", "delay:lofi", "verb:room"], slot="pedal", note=f"the Fender into a captured {lofi.model}"))
     order = {"misch": 0, "rig": 1, "amp": 2, "lofi": 4}
     out.sort(key=lambda r: (order.get(r.family if r.family in ("misch", "lofi") else r.slot if r.slot in ("rig", "amp") else "pedal", 3), r.name.lower()))
     return out
@@ -556,13 +624,16 @@ def rack_xml(recipe: Recipe, uris: list[str], custom_data: list[tuple[str, str, 
     parts = [HEADER]
     missing: list[str] = []
 
-    def stage(role: str) -> None:
-        title, patterns, _ = STAGES[role]
+    def stage(spec: str) -> None:
+        role, variant = split_stage(spec)
+        title, patterns = STAGES[role]
         uri = pick_uri(patterns, uris)
         if uri is None:
             missing.append(title)
             return
-        parts.append(plugin_xml(uri, title, stage_params(role, uri)))
+        parts.append(plugin_xml(uri, stage_title(role, variant), stage_params(role, uri, variant)))
+        if role == "amp" and "gx_amp" not in uri:               # the Guitarix amp has its cabinet built in; others need one
+            stage("cab:" + ("marshall" if variant in ("crunch", "lead") else "twin"))
 
     for role in recipe.before:
         stage(role)
@@ -692,7 +763,9 @@ def swap_capture(kits_file: Path, kit_id: str, capture: Capture, *, uris: list[s
         blocks = [dict(b) for b in nam.get("blocks") or []]
         slot_kind = "ir" if capture.kind in ("cab", "space") else "nam"
         idx = next((i for i, b in enumerate(blocks) if b.get("kind") == slot_kind), None)
-        new_block = {"kind": slot_kind, "file": str(capture.path), "slim": True, "title": capture.title, "mix": 1.0, "gear": capture.kind}
+        old = blocks[idx] if idx is not None else {}
+        new_block = {"kind": slot_kind, "file": str(capture.path), "slim": True, "title": capture.title, "mix": 1.0, "gear": capture.kind,
+                     "input": old.get("input", INPUT_FOR_FAMILY.get(capture.family, INPUT_FOR_FAMILY.get(capture.kind, 0.5)))}
         if idx is None:
             blocks.insert(0, new_block)
         else:

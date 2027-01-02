@@ -26,30 +26,46 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-# step = (display name, [uri regex, ...], required)
-# mono first: the guitar is one channel, and on a small CPU the stereo amp (two tube models, two cabinet
-# convolutions) costs twice as much for nothing; Carla's rack copies a mono plugin's output to both sides
-AMP = ("Amp", [r"gx_amp#", r"gx_amp_stereo#", r"gx_jcm800pre", r"gxmetal_head", r"calf.*Saturator"], True)
-CAB = ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], False)
-TS = ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_bajatubedriver", r"gx_overdrive", r"gx_scream"], False)
-DIST = ("Distortion", [r"gx_distortion", r"gxmetal_amp", r"gx_scream", r"gx_voodoo"], False)
-CHORUS = ("Chorus", [r"gx_chorus_stereo", r"calf.*MultiChorus", r"gx_flanger", r"calf.*Flanger"], False)
-DELAY = ("Delay", [r"gx_delay_stereo", r"gx_digital_delay", r"gx_tubedelay", r"calf.*VintageDelay", r"gx_echo_stereo"], False)
-REVERB_ROOM = ("Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo", r"urn:dragonfly:hall"], False)
-REVERB_HALL = ("Hall Reverb", [r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1", r"gx_reverb_stereo"], True)
-REVERB_PLATE = ("Plate Reverb", [r"urn:dragonfly:plate", r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1"], True)
-COMP = ("Compressor", [r"gx_compressor", r"calf.*Compressor$", r"x42.*darc", r"lsp.*compressor_stereo", r"zam.*ZamComp"], False)
-EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False)
-TREM = ("Tremolo", [r"gx_tremolo", r"gx_tubetremelo", r"calf.*Pulsator"], False)
-LIMIT = ("Limiter", [r"x42.*dpl", r"calf.*Limiter$", r"lsp.*limiter_stereo", r"zam.*ZaMaximX2"], False)
+# step = (display name, [uri regex, ...], required, {uri piece: {LV2 symbol: value}}) - the settings are applied to
+# whichever plugin the patterns find (matched by a piece of its URI, set by symbol in the project); the Guitarix
+# amp carries its own cabinet model (c_model), so no cabinet follows it - a cabinet step only appears after an amp
+# that has none (a fallback).
+GX_AMP_CLEAN = {"PreGain": 0.0, "Distortion": 15.0, "Drive": 0.2, "model": 0.0, "t_model": 2.0, "c_model": 6.0, "Presence": 5.5,
+                "Bass": 0.5, "Middle": 0.5, "Treble": 0.55, "MasterGain": 0.0, "HIGHGAIN": 0.0}
+GX_AMP_CRUNCH = {"PreGain": 8.0, "Distortion": 55.0, "Drive": 0.55, "model": 6.0, "t_model": 4.0, "c_model": 8.0, "Presence": 6.0,
+                 "Bass": 0.5, "Middle": 0.6, "Treble": 0.55, "MasterGain": 0.0, "HIGHGAIN": 0.0}
+GX_AMP_LEAD = {"PreGain": 10.0, "Distortion": 80.0, "Drive": 0.75, "model": 14.0, "t_model": 4.0, "c_model": 0.0, "Presence": 6.5,
+               "Bass": 0.5, "Middle": 0.6, "Treble": 0.5, "MasterGain": 0.0, "HIGHGAIN": 1.0}
+AMP_PATTERNS = [r"gx_amp#", r"gx_amp_stereo#", r"gx_jcm800pre", r"gxmetal_head", r"calf.*Saturator"]
+AMP = ("Amp", AMP_PATTERNS, True, {"gx_amp": GX_AMP_CLEAN})
+AMP_CRUNCH = ("Amp", AMP_PATTERNS, True, {"gx_amp": GX_AMP_CRUNCH})
+AMP_LEAD = ("Amp", AMP_PATTERNS, True, {"gx_amp": GX_AMP_LEAD})
+CAB = ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], False, {"gx_cabinet": {"c_model": 6.0}})
+CAB_MARSHALL = ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], False, {"gx_cabinet": {"c_model": 8.0}})
+# Tube Screamer as a crunch box: drive at two o'clock, level near unity, tone a touch above noon (Level is in dB, Tone in Hz)
+TS = ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_bajatubedriver", r"gx_overdrive", r"gx_scream"], False,
+      {"gxts9": {"fslider2_": 0.6, "fslider0_": 0.0, "fslider1_": 500.0}})
+DIST = ("Distortion", [r"gx_distortion", r"gxmetal_amp", r"gx_scream", r"gx_voodoo"], False, {})
+CHORUS = ("Chorus", [r"calf.*MultiChorus", r"gx_chorus_stereo", r"gx_flanger", r"calf.*Flanger"], False,
+          {"calf": {"mod_depth": 2.5, "mod_rate": 0.5, "amount": 0.35, "dry": 1.0, "voices": 2.0, "stereo": 90.0}})
+DELAY = ("Delay", [r"calf.*VintageDelay", r"gx_delay_stereo", r"gx_digital_delay", r"gx_tubedelay", r"gx_echo_stereo"], False,
+         {"calf": {"timing": 1.0, "ms": 380.0, "feedback": 0.32, "amount": 0.28, "dry": 1.0, "medium": 1.0, "mix_mode": 0.0, "width": 0.0}})
+REVERB_ROOM = ("Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo", r"urn:dragonfly:hall"], False, {})
+REVERB_HALL = ("Hall Reverb", [r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1", r"gx_reverb_stereo"], True, {})
+REVERB_PLATE = ("Plate Reverb", [r"urn:dragonfly:plate", r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1"], True, {})
+COMP = ("Compressor", [r"gx_compressor", r"calf.*Compressor$", r"x42.*darc", r"lsp.*compressor_stereo", r"zam.*ZamComp"], False, {})
+EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False, {})
+TREM = ("Tremolo", [r"gx_tremolo", r"gx_tubetremelo", r"calf.*Pulsator"], False,
+        {"gx_tremolo": {"depth": 0.6, "freq": 5.0, "mode": 1.0, "dry_wet": 60.0}})
+LIMIT = ("Limiter", [r"x42.*dpl", r"calf.*Limiter$", r"lsp.*limiter_stereo", r"zam.*ZaMaximX2"], False, {})
 TAPE = ("Tape Echo", [r"tapeDelay|tape_delay|tapedelay", r"gx_tubedelay", r"gx_echo_stereo", r"gx_mbecho",
-                      r"calf.*VintageDelay", r"mda.*Delay$", r"zam.*ZamDelay"], True)
+                      r"calf.*VintageDelay", r"mda.*Delay$", r"zam.*ZamDelay"], True, {})
 DDELAY = ("Digital Delay", [r"gx_digital_delay", r"calf.*VintageDelay", r"gx_delay_stereo", r"mda.*Delay$",
-                            r"zam.*ZamDelay", r"lsp.*comp_delay_stereo"], True)
-SPRING = ("Spring Reverb", [r"gx_reverb_stereo", r"gx_zita_rev1", r"urn:dragonfly:room", r"calf.*Reverb$"], True)
-ROOM = ("Room Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo"], True)
-AMBIENCE = ("Ambience", [r"urn:dragonfly:early", r"urn:dragonfly:room", r"calf.*Reverb$"], True)
-SHIMMER = ("Shimmer", [r"gx_shimmizita", r"urn:dragonfly:hall", r"calf.*Reverb$"], True)
+                            r"zam.*ZamDelay", r"lsp.*comp_delay_stereo"], True, {})
+SPRING = ("Spring Reverb", [r"gx_reverb_stereo", r"gx_zita_rev1", r"urn:dragonfly:room", r"calf.*Reverb$"], True, {})
+ROOM = ("Room Reverb", [r"urn:dragonfly:room", r"gx_zita_rev1", r"calf.*Reverb$", r"gx_reverb_stereo"], True, {})
+AMBIENCE = ("Ambience", [r"urn:dragonfly:early", r"urn:dragonfly:room", r"calf.*Reverb$"], True, {})
+SHIMMER = ("Shimmer", [r"gx_shimmizita", r"urn:dragonfly:hall", r"calf.*Reverb$"], True, {})
 
 CHAINS: dict[str, tuple[str, list]] = {
     # effects for drums / keys (insert after the engine with "fx": "<name>")
@@ -62,8 +78,8 @@ CHAINS: dict[str, tuple[str, list]] = {
     # (the FX page adds one when wanted; on a small CPU the reverb pushed these chains past real time: clicks)
     "guitar-clean":         ("Clean Amp", [AMP, CAB]),
     "guitar-clean-chorus":  ("Clean + Chorus", [AMP, CAB, CHORUS]),
-    "guitar-crunch":        ("Crunch", [TS, AMP, CAB]),
-    "guitar-lead":          ("Lead + Delay", [DIST, AMP, CAB, DELAY]),
+    "guitar-crunch":        ("Crunch", [TS, AMP_CRUNCH, CAB_MARSHALL]),
+    "guitar-lead":          ("Lead + Delay", [DIST, AMP_LEAD, CAB_MARSHALL, DELAY]),
     "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM]),
     "bass-di":              ("Bass DI + Comp", [COMP, EQ, LIMIT]),
     # master FX menu (the FX button lists every fx-* chain that could be built)
@@ -103,10 +119,25 @@ PLUGIN = """
   </Info>
   <Data>
    <Active>Yes</Active>
-   <ControlChannel>1</ControlChannel>
+   <ControlChannel>1</ControlChannel>{params}
   </Data>
  </Plugin>
 """
+PARAM = """
+   <Parameter>
+    <Index>{index}</Index>
+    <Name>{symbol}</Name>
+    <Symbol>{symbol}</Symbol>
+    <Value>{value}</Value>
+   </Parameter>"""
+
+
+def params_xml(settings: dict, uri: str) -> str:
+    """The knob settings for the plugin found (matched by a piece of its URI); Carla sets LV2 parameters by symbol."""
+    for key, values in (settings or {}).items():
+        if key in uri:
+            return "".join(PARAM.format(index=i, symbol=escape(sym), value=val) for i, (sym, val) in enumerate(values.items()))
+    return ""
 FOOTER = "</CARLA-PROJECT>\n"
 
 
@@ -135,15 +166,22 @@ def build_chain(key: str, uris: list[str]) -> tuple[str | None, list[str], list[
     title, steps = CHAINS[key]
     body = []
     used, notes = [], []
-    for name, patterns, required in steps:
+    amp_has_cabinet = False
+    for step in steps:
+        name, patterns, required = step[0], step[1], step[2]
+        settings = step[3] if len(step) > 3 else {}
+        if name == "Cabinet" and amp_has_cabinet:
+            continue                                   # the Guitarix amp's own cabinet already speaks
         uri = pick(patterns, uris)
         if uri is None:
             notes.append(f"{name}: no plugin found")
             if required:
                 return None, used, notes
             continue
+        if name == "Amp" and "gx_amp" in uri:
+            amp_has_cabinet = True
         used.append(f"{name} ({uri.rsplit('/', 1)[-1][:40]})")
-        body.append(PLUGIN.format(comment=escape(name), name=escape(name), uri=escape(uri)))
+        body.append(PLUGIN.format(comment=escape(name), name=escape(name), uri=escape(uri), params=params_xml(settings, uri)))
     if not body:
         return None, used, notes
     return HEADER + "".join(body) + FOOTER, used, notes

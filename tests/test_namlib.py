@@ -90,13 +90,16 @@ class Classification(unittest.TestCase):
         self.assertIn("Misch Solo", rs)
         self.assertIn("Misch Lo-Fi", rs)
         clean = rs["Misch Clean"]
-        self.assertEqual(clean.before, ["comp"])
-        self.assertEqual(clean.after, ["cab", "chorus", "delay"], "a head capture gets the cabinet, then chorus and slap")
+        self.assertEqual(clean.before, ["comp:clean"])
+        self.assertEqual(clean.after, ["cab:twin", "chorus:subtle", "delay:slap", "verb:room"], "a head capture gets a Twin cab, then chorus, slap, a room")
         self.assertEqual([b["title"][:18] for b in clean.blocks], ["Fender Twin Reverb"])
-        self.assertEqual(rs["Misch Solo"].before, ["comp", "octave", "ts", "filter"])
-        self.assertEqual(rs["Boss SD-1 → Clean Amp"].after, ["amp", "cab"])
+        self.assertEqual(rs["Misch Solo"].before, ["comp:funk", "octave:pog", "ts:lead", "filter:solo"])
+        self.assertGreater(rs["Misch Solo"].blocks[0]["input"], clean.blocks[0]["input"], "the solo board drives the Fender harder")
+        sd1 = rs["Boss SD-1 → Edge Amp"]
+        self.assertEqual(sd1.after, ["amp:edge"], "a drive capture into an amp at the edge of breakup; the Guitarix amp has its own cabinet")
+        self.assertEqual(sd1.blocks[0]["input"], 0.62, "drives are hit harder")
         self.assertFalse(rs["Rig: Bright"].is_rack, "a whole rig plays alone")
-        self.assertEqual(rs["Clean Amp → Tascam Porta (lo-fi)"].before, ["amp", "cab"])
+        self.assertEqual(rs["Clean Amp → Tascam Porta (lo-fi)"].before, ["amp:clean"])
         self.assertTrue(all(sum(1 for b in r.blocks if b["kind"] == "nam") <= 1 for r in rs.values()), "one neural capture per preset")
         self.assertNotIn("cab", [r.slot for r in rs.values() if r.name.startswith("cab")], "impulses are not presets")
 
@@ -129,7 +132,18 @@ class Writing(unittest.TestCase):
         names = [p.findtext("Info/Name") for p in root.findall("Plugin")]
         self.assertEqual(names[0], "Compressor")
         self.assertTrue(names[1].startswith("TONE3000"))
-        self.assertEqual(names[2:], ["Cabinet", "Chorus", "Slap Delay"])
+        self.assertEqual(names[2:], ["Cabinet", "Chorus", "Slap Delay", "Reverb"])
+        comp = {p.findtext("Symbol"): p.findtext("Value") for p in root.findall("Plugin")[0].findall("Data/Parameter")}
+        self.assertEqual((comp["ratio"], comp["threshold"]), ("3.0", "0.1"), "knobs are set by symbol")
+        funk = next(r for r in namlib.recipes(caps, small=True) if r.name == "Misch Funk")
+        fx, _ = namlib.rack_xml(funk, namlib.default_uris(), custom)
+        froot = ET.fromstring(fx)
+        self.assertEqual([p.findtext("Info/Name") for p in froot.findall("Plugin")][:3], ["Compressor", "TS push", "Envelope Filter"])
+        sd1 = next(r for r in namlib.recipes(caps, small=True) if r.name.startswith("Boss SD-1"))
+        sx, _ = namlib.rack_xml(sd1, namlib.default_uris(), custom)
+        amp = [p for p in ET.fromstring(sx).findall("Plugin") if p.findtext("Info/Name") == "Edge Amp"][0]
+        knobs = {p.findtext("Symbol"): p.findtext("Value") for p in amp.findall("Data/Parameter")}
+        self.assertEqual(knobs["PreGain"], "4.0")
         cd = root.findall("Plugin")[1].find("Data/CustomData")
         self.assertEqual(cd.findtext("Key"), t3k.STATE_KEY_DEFAULT)
         blob = base64.b64decode(cd.findtext("Value"))
@@ -138,7 +152,8 @@ class Writing(unittest.TestCase):
         self.assertIn("Fender Twin Reverb", blocks[0]["name"])
         self.assertEqual(blocks[0]["kind"], "amp")
         solo = next(r for r in namlib.recipes(caps, small=True) if r.name == "Misch Solo")
-        _xml, missing = namlib.rack_xml(solo, namlib.default_uris(), custom)
+        fewer = [u for u in namlib.default_uris() if "oc_2" not in u and "EnvelopeFilter" not in u]
+        _xml, missing = namlib.rack_xml(solo, fewer, custom)
         self.assertEqual(missing, ["Octaver", "Envelope Filter"], "stages whose plugin is not installed are said, not faked")
 
     def test_sync_writes_presets_and_keeps_the_users_own(self):

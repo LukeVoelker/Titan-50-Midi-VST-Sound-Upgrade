@@ -62,11 +62,14 @@ class MakeChains(unittest.TestCase):
         plugins = root.findall("Plugin")
         self.assertEqual([p.find("Info/Type").text for p in plugins], ["LV2"] * len(plugins))
         uris = [p.find("Info/URI").text for p in plugins]
-        self.assertEqual(len(uris), 3)                         # TS -> amp -> cab: lean, no reverb inside the chain
+        self.assertEqual(len(uris), 2)                         # TS -> amp: the Guitarix amp carries its own cabinet
         self.assertIn("gxts9", uris[0])
         self.assertIn("gx_amp#", uris[1])                      # the mono amp: one channel, half the CPU
         self.assertNotIn("stereo", uris[1])
-        self.assertIn("gx_cabinet", uris[2])
+        knobs = {p.findtext("Symbol"): p.findtext("Value") for p in plugins[1].findall("Data/Parameter")}
+        self.assertEqual((knobs["Distortion"], knobs["t_model"], knobs["c_model"]), ("55.0", "4.0", "8.0"), "crunch: gain up, JCM tonestack, Marshall cab")
+        ts = {p.findtext("Symbol"): p.findtext("Value") for p in plugins[0].findall("Data/Parameter")}
+        self.assertEqual(ts["fslider2_"], "0.6", "drive at two o'clock")
         self.assertIsNotNone(root.find("EngineSettings"))
         for p in plugins:
             self.assertEqual(p.find("Data/Active").text, "Yes")
@@ -95,7 +98,7 @@ class MakeChains(unittest.TestCase):
         out = tempfile.mkdtemp(prefix="soundjam-chains-")
         run(URIS_FULL, out)
         blocks = ChainVisualizer.blocks_from_carxp(os.path.join(out, "guitar-lead.carxp"))
-        self.assertEqual(blocks, ["Distortion", "Amp", "Cabinet", "Delay"])   # lean: reverb comes from the FX page
+        self.assertEqual(blocks, ["Distortion", "Amp", "Delay"])   # lean: the amp's own cabinet, reverb from the FX page
 
 
 if __name__ == "__main__":
