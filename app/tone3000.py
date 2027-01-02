@@ -30,10 +30,15 @@ from pathlib import Path
 
 log = logging.getLogger("soundjam.tone3000")
 
-MAGIC = b"T3KH"
+MAGIC = b"T3KH"                                     # a .t3kpreset: header tree + body tree
+STATE_MAGIC = b"T3KB"                               # the plugin's own state blob: the body tree alone (v0.0.14 binary)
 TONE3000_URI = "https://www.tone3000.com/plugin"
 STATE_TYPE_CHUNK = "http://lv2plug.in/ns/ext/atom#Chunk"
-STATE_KEY_DEFAULT = "urn:juce:stateBinary"          # JUCE's LV2 wrapper keeps the plugin state under this key
+STATE_TYPE_STRING = "http://lv2plug.in/ns/ext/atom#String"
+# This JUCE build keeps the plugin state under <plugin URI>:StateString as a base64 string (the binary carries
+# "StateString" and builds "<uri>:<name>" keys the way its TTL's plug: prefix shows; no urn:juce:* keys exist in it).
+STATE_KEY_DEFAULT = TONE3000_URI + ":StateString"
+STATE_FORMAT = 2                                    # bumps regenerate every generated state (carla_state digest)
 # a block's six-band EQ and the rig's 28 global parameters, as the factory rigs carry them
 EQ_BANDS = (("lowshelf", 100.0, 0.7099999785423279), ("bell", 250.0, 1.0), ("bell", 650.0, 1.0), ("bell", 1600.0, 1.0),
             ("bell", 3500.0, 1.0), ("highshelf", 8000.0, 0.7099999785423279))
@@ -289,8 +294,9 @@ def build_body(name: str, blocks: list[Tree], template: Tree | None = None) -> T
 class StateTemplate:
     """How this plugin build keeps its state, learned from a rig the user saved from the plugin window: the LV2
     property's type and key, the whole blob (the T3KPreset tree inside it is replaced), the rig (its parameters),
-    and a block that plays a local file when the saved rig has one (its conventions are copied)."""
-    custom_type: str = STATE_TYPE_CHUNK
+    and a block that plays a local file when the saved rig has one (its conventions are copied). Without a saved
+    rig: what the v0.0.14 binary shows - key <uri>:StateString, an atom String holding base64 of "T3KB" + tree."""
+    custom_type: str = STATE_TYPE_STRING
     custom_key: str = STATE_KEY_DEFAULT
     wrapper: bytes | None = None
     body: Tree | None = None
@@ -406,7 +412,7 @@ def replace_body(blob: bytes, body: Tree) -> bytes:
 
 def state_blob(body: Tree, tpl: StateTemplate | None = None) -> bytes:
     tpl = tpl or StateTemplate()
-    return replace_body(tpl.wrapper, body) if tpl.wrapper else write_tree(body)
+    return replace_body(tpl.wrapper, body) if tpl.wrapper else STATE_MAGIC + write_tree(body)
 
 
 def blocks_from_spec(spec: dict, tpl: StateTemplate | None = None) -> list[Tree]:
@@ -430,6 +436,8 @@ def custom_data_for_spec(spec: dict, tpl: StateTemplate | None = None) -> list[t
     tpl = tpl or learn_template()
     body = build_body(str(spec.get("name") or "SoundJam rig"), blocks_from_spec(spec, tpl), tpl.body)
     blob = state_blob(body, tpl)
+    if not tpl.wrapper:
+        log.info("TONE3000 rig '%s': no saved rig to copy the state format from - using the binary's own (%s)", spec.get("name"), STATE_KEY_DEFAULT)
     return [(tpl.custom_type, tpl.custom_key, base64.b64encode(blob).decode("ascii"))]
 
 

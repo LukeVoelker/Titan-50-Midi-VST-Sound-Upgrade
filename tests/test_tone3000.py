@@ -147,6 +147,19 @@ class BuildingRigs(unittest.TestCase):
         self.assertEqual([len(l.children) for l in snap.children], [5, 5], "five slots a lane, empty ones are inserts")
         self.assertEqual(len(again.child("Params").children), 28)
 
+    def test_state_without_a_saved_rig_is_the_binarys_own_format(self):
+        custom = t3k.custom_data_for_spec({"name": "Built", "blocks": [{"kind": "nam", "file": str(self.nam), "title": "My Drive"}]}, t3k.StateTemplate())
+        ctype, key, value = custom[0]
+        self.assertEqual((ctype, key), (t3k.STATE_TYPE_STRING, "https://www.tone3000.com/plugin:StateString"))
+        blob = base64.b64decode(value)
+        self.assertTrue(blob.startswith(b"T3KB"), "the plugin's state container, not the preset file's T3KH")
+        tree, end = t3k.read_tree(blob, 4)
+        self.assertEqual((tree.name, end), ("T3KPreset", len(blob)))
+        self.assertEqual([b["name"] for b in t3k.chain_from_bytes(blob)], ["My Drive"])
+        again = t3k.replace_body(blob, t3k.build_body("second", []))
+        self.assertTrue(again.startswith(b"T3KB"))
+        self.assertEqual(t3k.find_tree(again, "T3KPreset").props["name"], "second")
+
     def test_replace_body_inside_any_wrapper(self):
         old = t3k.build_body("old", [])
         new = t3k.build_body("new", [t3k.make_block("nam", self.nam.read_bytes(), "My Drive")])

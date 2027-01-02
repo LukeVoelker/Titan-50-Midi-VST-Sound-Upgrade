@@ -144,6 +144,9 @@ def carxs_text(plugin_type: str, binary: str, name: str, label: str = "", chunk:
 def spec_digest(spec: dict) -> str:
     """The spec, plus the size and time of every file a TONE3000 rig plays (a replaced capture regenerates)."""
     extra = []
+    if spec.get("tone3000"):
+        import tone3000
+        extra.append(("format", tone3000.STATE_FORMAT))      # a new state format regenerates every generated rig
     for b in ((spec.get("tone3000") or {}).get("blocks") or []):
         try:
             st = Path(str(b.get("file", ""))).expanduser().stat()
