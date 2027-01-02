@@ -68,8 +68,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "master_fx": "off",                 # global effects chain name (fx-*.carxp) or "off"
     # ---- startup -----------------------------------------------------------
     "startup_sound": "auto",            # "auto" = first of ~/.config/soundjam/startup.* or app/assets/startup.*, "" = none
-    "startup_sound_volume": 0.5,             # 0..1 linear; half is plenty at start-up
-    "startup_sound_stop_when_ready": True,   # fade out the song once the first preset is playing
+    "startup_sound_volume": 0.2,             # 0..1 linear (0.5 was "way too loud")
+    "startup_sound_stop_on_show": True,      # the song ends the moment the start page is on the screen
+    "startup_sound_stop_when_ready": True,   # ...or (stop_on_show false) once the first preset is playing
     "startup_sound_stop_on_tap": False,      # ...or only when you tap a preset yourself
     # Capture devices for presets with "audio_in" (guitar chains)
     "source_patterns": {
@@ -187,6 +188,8 @@ def load_settings() -> dict[str, Any]:
     merged = deep_merge(DEFAULT_SETTINGS, data)
     if merged["latency_frames"] not in LATENCY_CHOICES:
         merged["latency_frames"] = 128
+    if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
+        merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     return merged
 
 

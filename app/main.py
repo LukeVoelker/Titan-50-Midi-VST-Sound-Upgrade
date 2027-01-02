@@ -2779,6 +2779,8 @@ class MainWindow(QMainWindow):
         if adopted:
             log.info("startup sound: already playing from the kiosk launcher (pid %d)", adopted)
             return
+        if self.settings.get("startup_sound_stop_on_show", True):
+            return                                       # it would be stopped within a second anyway
 
         def run() -> None:
             target = None
@@ -2817,6 +2819,8 @@ class MainWindow(QMainWindow):
         return pid
 
     def stop_startup_sound(self) -> None:
+        if not getattr(self, "_jingle_pid", 0):
+            self._adopt_jingle()                         # the launcher's player, even before startup() ran
         proc = self._jingle
         self._jingle = None
         if proc is not None and proc.poll() is None:
@@ -3921,13 +3925,16 @@ def main() -> int:
     win.apply_cursor()
 
     def end_presplash() -> None:
-        """The launcher's splash picture (presplash.py) has done its job once our window is on screen."""
+        """The launcher's splash picture (presplash.py) has done its job once our window is on screen; so has
+        the intro song (startup_sound_stop_on_show)."""
         raw = os.environ.get("SOUNDJAM_PRESPLASH_PID", "")
         if raw.isdigit() and hasattr(signal, "SIGTERM"):
             try:
                 os.kill(int(raw), signal.SIGTERM)
             except OSError:
                 pass
+        if win.settings.get("startup_sound_stop_on_show", True):
+            win.stop_startup_sound()
     QTimer.singleShot(400, end_presplash)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     if hasattr(signal, "SIGTERM"):

@@ -39,8 +39,9 @@ done
 # (SOUNDJAM_JINGLE_PID) instead of starting its own, and stops it when the first preset is ready.
 JINGLE="$XDG_CONFIG_HOME/soundjam/startup.flac"
 JINGLE_VOL="$(python3 -c 'import json,sys
-try: v = float(json.load(open(sys.argv[1])).get("startup_sound_volume", 0.5))
-except Exception: v = 0.5
+try: v = float(json.load(open(sys.argv[1])).get("startup_sound_volume", 0.2))
+except Exception: v = 0.2
+v = 0.2 if v == 0.5 else v   # the old default, too loud
 print("%.2f" % max(0.0, min(1.0, v)))' "$XDG_CONFIG_HOME/soundjam/settings.json" 2>/dev/null || echo 0.50)"
 if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
     pw-play --volume "$JINGLE_VOL" "$JINGLE" >/dev/null 2>&1 &
