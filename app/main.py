@@ -2071,7 +2071,7 @@ class SettingsPage(QWidget):
         self.r_lat_drums = add(left, SettingRow("Drums block size", lambda: self._pick_type_latency("drums")))
         self.r_lat_keys = add(left, SettingRow("Keys block size", lambda: self._pick_type_latency("keys")))
         self.r_lat_guitar = add(left, SettingRow("Guitar block size", lambda: self._pick_type_latency("guitar")))
-        self.r_lat_auto = add(left, SettingRow("Bigger blocks by itself when a preset cannot keep up", lambda: self._flip("latency_auto", self.r_lat_auto), toggle=True))
+        self.r_lat_auto = add(left, SettingRow("Raise the samples (128 → 256) of a preset that cannot keep up", lambda: self._flip("latency_auto", self.r_lat_auto), toggle=True))
         self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
         self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
         self.r_vis = add(left, SettingRow("Kit and keyboard picture", lambda: (self._flip("show_visualizer", self.r_vis), win.apply_visualizer()), toggle=True))
