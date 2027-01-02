@@ -99,6 +99,15 @@ class DrumVisualizer(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
+    # ---- page life: the 30 Hz tick runs only while the kit is on screen ------
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._timer.start()
+
+    def hideEvent(self, e) -> None:
+        self._timer.stop()
+        super().hideEvent(e)
+
     # ---- configuration -----------------------------------------------------
     def set_title(self, text: str) -> None:
         """The kit name, shown above the kit."""
@@ -397,6 +406,14 @@ class KeyboardVisualizer(QWidget):
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._timer.start()
+
+    def hideEvent(self, e) -> None:
+        self._timer.stop()                      # hidden pages cost nothing: no 30 Hz tick behind another page
+        super().hideEvent(e)
 
     def set_title(self, text: str) -> None:
         """The preset name, shown above the keys (the top bar has no room for it)."""

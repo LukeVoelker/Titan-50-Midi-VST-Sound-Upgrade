@@ -71,6 +71,10 @@ def clear_layout(lay) -> None:
         item = lay.takeAt(0)
         w = item.widget()
         if w is not None:
+            # out of the tree at once: a widget only scheduled for deletion stays a visible child until the event
+            # loop gets to it (painted at its old place for a moment, counted by findChildren)
+            w.hide()
+            w.setParent(None)
             w.deleteLater()
         elif item.layout() is not None:
             clear_layout(item.layout())
@@ -85,6 +89,15 @@ def frameless(dialog: QDialog, w: int, h: int) -> None:
 # --------------------------------------------------------------------------- #
 # touch keyboard
 # --------------------------------------------------------------------------- #
+def run_dialog(dialog: QDialog) -> int:
+    """exec() a dialog that nobody reads afterwards, then let Qt delete it. A dialog parented to the window stayed
+    alive, hidden, after every opening: its widgets, timers and signal connections piled up over an evening."""
+    try:
+        return dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
 class TextDialog(QDialog):
     """An on-screen keyboard: letters (⇧ for one capital), and behind "#+=" the symbols a Wi-Fi password needs."""
     ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -534,7 +547,7 @@ class TrackDialog(QDialog):
         t = self.s.song.get(self.tid)
         if t is None:
             return
-        ChainDialog(self, self.win, f"{t.name}: effects", t.fx, lambda items, save=True: self.s.set_track(self.tid, save=save, fx=items)).exec()
+        run_dialog(ChainDialog(self, self.win, f"{t.name}: effects", t.fx, lambda items, save=True: self.s.set_track(self.tid, save=save, fx=items)))
 
     def _rename(self) -> None:
         name = TextDialog.ask(self, "Track name", self.t.name)
@@ -1375,7 +1388,7 @@ class MixDialog(QDialog):
     def open_track(self, tid: str) -> None:
         if self.s.song is None or self.s.song.get(tid) is None:
             return
-        TrackDialog(self.win, self.win, self.s, tid).exec()
+        run_dialog(TrackDialog(self.win, self.win, self.s, tid))
         self.refresh_layers()
 
     def flip_track(self, tid: str, btn, key: str) -> None:
@@ -1400,7 +1413,7 @@ class MixDialog(QDialog):
 
     def _master(self) -> None:
         if self.s.song is not None:
-            MasterDialog(self.win, self.win, self.s).exec()
+            run_dialog(MasterDialog(self.win, self.win, self.s))
 
     def _buses(self) -> None:
         if self.s.song is None:
@@ -1414,7 +1427,7 @@ class MixDialog(QDialog):
             name = self.s.song.buses[key]["name"]
             n = sum(1 for t in self.s.song.tracks if t.bus == key)
             b = M.mk_button(f"{name}   ({n} track{'s' if n != 1 else ''})", "flat",
-                            lambda _=False, k=key: (d.accept(), BusDialog(self.win, self.win, self.s, k).exec(), self.refresh_layers()))
+                            lambda _=False, k=key: (d.accept(), run_dialog(BusDialog(self.win, self.win, self.s, k)), self.refresh_layers()))
             b.setFixedHeight(px(44))
             lay.addWidget(b)
         lay.addWidget(M.mk_button("Cancel", None, d.reject))
@@ -1560,22 +1573,22 @@ class TakePage(QWidget):
 
     # ---- the small buttons -------------------------------------------------
     def _options(self) -> None:
-        OptionsDialog(self.win, self).exec()
+        run_dialog(OptionsDialog(self.win, self))
         self.refresh()
 
     def _mix(self) -> None:
         if self.s.song is None:
             return
-        MixDialog(self.win, self).exec()
+        run_dialog(MixDialog(self.win, self))
         self.refresh()
 
     def _master(self) -> None:
         if self.s.song is None:
             return
-        MasterDialog(self.win, self.win, self.s).exec()
+        run_dialog(MasterDialog(self.win, self.win, self.s))
 
     def _source(self) -> None:
-        SourceDialog(self.win, self.s).exec()
+        run_dialog(SourceDialog(self.win, self.s))
         self.refresh()
 
     def _new(self) -> None:
@@ -1597,7 +1610,7 @@ class TakePage(QWidget):
             return
         if self.lp.state.running:
             self.lp.stop()
-        ExportDialog(self.win, self.s, [self.s.song]).exec()
+        run_dialog(ExportDialog(self.win, self.s, [self.s.song]))
 
     # ---- display -----------------------------------------------------------
     def _set_go(self, text: str, state: str) -> None:
@@ -1917,14 +1930,14 @@ class DemosPage(QWidget):
         if not song.tracks:
             self.win.toast("Nothing recorded in this piece")
             return
-        ExportDialog(self.win, self.s, [song]).exec()
+        run_dialog(ExportDialog(self.win, self.s, [song]))
 
     def _export_all(self) -> None:
         songs = [sg for sg in self.s.songs() if sg.tracks]
         if not songs:
             self.win.toast("Nothing recorded yet")
             return
-        ExportDialog(self.win, self.s, songs).exec()
+        run_dialog(ExportDialog(self.win, self.s, songs))
 
 
 class CrashReportDialog(QDialog):

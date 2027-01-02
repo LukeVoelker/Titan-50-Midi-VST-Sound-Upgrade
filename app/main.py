@@ -1071,6 +1071,15 @@ class KitBrowser(QWidget):
 # confirmation dialog
 # --------------------------------------------------------------------------- #
 
+def run_dialog(dialog: QDialog) -> int:
+    """exec() a dialog nobody reads afterwards, then let Qt delete it: a dialog parented to the window otherwise
+    stays alive, hidden, after every opening (widgets, timers and connections piling up over an evening)."""
+    try:
+        return dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
 class ConfirmDialog(QDialog):
     def __init__(self, title: str, message: str, buttons: list[tuple[str, str, str | None]], parent=None):
         super().__init__(parent)
@@ -3424,7 +3433,7 @@ class MainWindow(QMainWindow):
         """Settings → Wi-Fi: the networks in range, a password typed on the screen, the join with its outcome."""
         if self.pages.currentIndex() != self.page_index["settings"]:
             self.show_page("settings")
-        WifiDialog(self).exec()
+        run_dialog(WifiDialog(self))
         self.read_wifi()
 
     def join_wifi(self, ssid: str, password: str, show: bool = True) -> None:
@@ -3738,7 +3747,7 @@ class MainWindow(QMainWindow):
 
     def show_job(self) -> None:
         if self.job is not None:
-            JobDialog(self, self.job).exec()
+            run_dialog(JobDialog(self, self.job))
 
     def job_running(self, kind: str | None = None) -> bool:
         return self.job is not None and self.job.running and (kind is None or self.job.kind == kind)

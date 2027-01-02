@@ -154,19 +154,13 @@ class SimBase(unittest.TestCase):
         self.engine = em.EngineManager(self.settings)
         self.engine.GRACE_TERM = 1.5
         self.spawned: list[int] = []
-        self.engine.status_changed.connect(self._track)
-
-    def _track(self, st):
-        if st.pid and st.pid not in self.spawned:
-            self.spawned.append(st.pid)
+        # The tracker is a closure over a list, never a method of the test: a test case is not a QObject, so Qt
+        # could not drop a bound-method connection when the test went away, and a status queued from a worker
+        # thread landed in a dead test (an access violation that took the whole run down).
+        spawned = self.spawned
+        self.engine.status_changed.connect(lambda st: spawned.append(st.pid) if st.pid and st.pid not in spawned else None)
 
     def tearDown(self):
-        # A test case is not a QObject: Qt cannot drop this connection when the test goes away, and the manager's
-        # threads may still report while they wind down - a status emitted into a dead test crashed the run.
-        try:
-            self.engine.status_changed.disconnect(self._track)
-        except (RuntimeError, TypeError):
-            pass
         self.engine.shutdown()
         # nothing we started may survive
         deadline = time.monotonic() + 3
@@ -536,7 +530,10 @@ class ChainsAndGuitar(SimBase):
             self.assertIn(("SoundJam_Sampler:left", "titan:playback_FL"), pwsim.describe_links(STATE))
             # turn the master FX on: an fx process appears, engine keeps its pid, dry link disappears
             self.engine.set_master_fx("fx-hall")
-            self.assertTrue(wait_for(lambda: ("Carla:audio-out1", "titan:playback_FL") in pwsim.describe_links(STATE),
+            # the dry link goes away right after the path through the effects exists (same linking pass, a moment
+            # later): wait for both, not for the first alone
+            self.assertTrue(wait_for(lambda: ("Carla:audio-out1", "titan:playback_FL") in pwsim.describe_links(STATE)
+                                     and ("SoundJam_Sampler:left", "titan:playback_FL") not in pwsim.describe_links(STATE),
                                      timeout=12, engine=self.engine), self.engine.status.detail)
             links = pwsim.describe_links(STATE)
             self.assertIn(("SoundJam_Sampler:left", "Carla:audio-in1"), links)
