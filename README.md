@@ -642,6 +642,26 @@ in kits.json): without its window the plugin has nothing to play and may crash, 
 libraries. Drop the library into `Keys/` instead: `.dspreset` libraries are
 converted to SFZ and play on sfizz.
 
+### NAM captures make presets by themselves
+
+Drop `.nam` files (captured pedals, amp heads, whole mic'd rigs) and impulse-response `.wav` files into the Library's
+`Guitar/` folder, in any sub-folder, by USB stick or over the share. The library scan (`app/namlib.py`) reads each
+file's metadata, groups the files by piece of gear (a pedal captured at ten knob settings is one preset playing
+the middle setting) and writes the presets into the Guitar list; the panel's **Capture** button swaps any other
+file of the same kind into a preset. What a preset is depends on the computer: on a small CPU (the first NUC) one
+neural capture per preset and nothing else neural - a captured pedal goes into SoundJam's clean Guitarix amp and
+cabinet, a captured head gets the Guitarix cabinet, a whole-rig capture plays alone, a tape machine or voice
+recorder sits after the amp; a bigger CPU chains captures inside one TONE3000 rig (pedal capture into the best
+clean rig capture, head plus a cabinet IR from the folder). The **Misch** board comes with it: *Misch Clean*
+(compressor → Fender capture → cab → subtle chorus → slap delay), *Misch Drive* (a gentle Tube Screamer in front),
+*Misch Funk* (envelope filter), *Misch Solo* (compressor → octave → drive → envelope filter → Fender → cab → delay)
+and *Misch Lo-Fi* (the amp into a captured tape machine, then chorus and delay); reverb comes from the FX page.
+The captures run inside the TONE3000 plugin: SoundJam builds its rig state (`tone3000.py`, the same value-tree
+format as the factory rigs) and keeps it as the plugin's LV2 state, wrapped the way the plugin itself saved a rig
+from its window - so open the TONE3000 window once and press Back before expecting generated presets to load.
+A single-capture preset is a carla-single preset with a generated state; a preset with pedals around the capture
+is a rack project under `~/.config/soundjam/chains/nam/`. The shared report carries the saved rigs.
+
 ### Chains (effects + guitar rigs)
 
 `scripts/make-chains.py` (run by setup, or `soundjam chains`) writes Carla rack projects to

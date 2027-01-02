@@ -665,6 +665,12 @@ class ChainVisualizer(QWidget):
         self.ui_btn.setFixedHeight(36)
         self.ui_btn.hide()
         lay.addWidget(self.ui_btn)
+        self.capture_btn = QPushButton("Capture")             # generated NAM presets: swap the captured gear
+        self.capture_btn.setProperty("kind", "small")
+        self.capture_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.capture_btn.setFixedHeight(36)
+        self.capture_btn.hide()
+        lay.addWidget(self.capture_btn)
         self.tuner_btn = QPushButton("Tuner")
         self.tuner_btn.setProperty("kind", "small")
         self.tuner_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -704,6 +710,14 @@ class ChainVisualizer(QWidget):
             self.ui_btn.show()
         else:
             self.ui_btn.hide()
+        self.update()
+
+    def set_capture_button(self, label: str | None) -> None:
+        if label:
+            self.capture_btn.setText(label)
+            self.capture_btn.show()
+        else:
+            self.capture_btn.hide()
         self.update()
 
     @staticmethod

@@ -15,6 +15,9 @@ describe its initial state in kits.json:
         "chunk_b64": "....",                  or a raw state chunk, base64 (as Carla saves it)
         "params": {"0": 2.0},                 Carla parameter index -> value (VST3: index only)
         "options": "0x3f8"                    Carla plugin options (default keeps chunks + MIDI CC)
+        "tone3000": {"name": ..., "blocks": [{"kind": "nam"|"ir", "file": ..., "slim": true, "title": ...}]}
+                                              a TONE3000 rig built from the Library's files (tone3000.py), kept as
+                                              LV2 state entries (CustomData) the way the plugin saves itself
     }
 
 The files are written when none exist yet, or when the existing one was generated
@@ -103,7 +106,8 @@ def _options(spec: dict) -> int:
 
 
 def carxs_text(plugin_type: str, binary: str, name: str, label: str = "", chunk: bytes | None = None,
-               params: dict | None = None, options: int = DEFAULT_OPTIONS, marker: str = "") -> str:
+               params: dict | None = None, options: int = DEFAULT_OPTIONS, marker: str = "",
+               custom_data: list[tuple[str, str, str]] | None = None) -> str:
     """A CARLA-PRESET document as Carla's own 'Save plugin state' writes it (Carla 2.x)."""
     ptype = PLUGIN_TYPES.get(str(plugin_type).lower(), str(plugin_type).upper())
     out = ["<?xml version='1.0' encoding='UTF-8'?>", "<!DOCTYPE CARLA-PRESET>"]
@@ -126,6 +130,9 @@ def carxs_text(plugin_type: str, binary: str, name: str, label: str = "", chunk:
         if pname:
             out.append(f"   <Name>{escape(pname)}</Name>")
         out += [f"   <Value>{_num(pval)}</Value>", "  </Parameter>"]
+    for ctype, key, value in custom_data or []:
+        out += ["", "  <CustomData>", f"   <Type>{escape(ctype)}</Type>", f"   <Key>{escape(key)}</Key>",
+                f"   <Value>{escape(value)}</Value>", "  </CustomData>"]
     if chunk:
         b64 = base64.b64encode(chunk).decode("ascii")
         lines = [b64[i:i + 120] for i in range(0, len(b64), 120)]
@@ -135,7 +142,15 @@ def carxs_text(plugin_type: str, binary: str, name: str, label: str = "", chunk:
 
 
 def spec_digest(spec: dict) -> str:
-    return hashlib.sha1(json.dumps(spec, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    """The spec, plus the size and time of every file a TONE3000 rig plays (a replaced capture regenerates)."""
+    extra = []
+    for b in ((spec.get("tone3000") or {}).get("blocks") or []):
+        try:
+            st = Path(str(b.get("file", ""))).expanduser().stat()
+            extra.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            extra.append((0, 0))
+    return hashlib.sha1(json.dumps([spec, extra], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
 def state_file_names(kit: dict, client_name: str) -> list[str]:
@@ -176,12 +191,20 @@ def ensure_state_files(kit: dict, state_dir: Path, client_name: str, binary: str
             return []                                   # already up to date
     chunk = chunk_bytes(spec)
     params = spec.get("params") or {}
-    if chunk is None and not params:
+    custom: list[tuple[str, str, str]] = []
+    if spec.get("tone3000"):
+        import tone3000
+        try:
+            custom = tone3000.custom_data_for_spec(spec["tone3000"])
+        except (OSError, ValueError) as exc:
+            log.error("TONE3000 rig for %s could not be built: %s", kit.get("name"), exc)
+            return []
+    if chunk is None and not params and not custom:
         log.warning("carla_state for %s has neither params nor a chunk", kit.get("name"))
         return []
     text = carxs_text(plugin_type, binary, str(spec.get("name") or kit.get("name") or "plugin"),
                       label=str(spec.get("label") or ""), chunk=chunk, params=params,
-                      options=_options(spec), marker=f"{MARKER} {digest}")
+                      options=_options(spec), marker=f"{MARKER} {digest}", custom_data=custom)
     written = []
     state_dir.mkdir(parents=True, exist_ok=True)
     for p in targets:

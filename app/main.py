@@ -53,6 +53,7 @@ import prewarm  # noqa: E402
 import recovery  # noqa: E402
 import reports  # noqa: E402
 import tracks_session  # noqa: E402
+import namlib  # noqa: E402
 import tone3000  # noqa: E402
 import tuner as tunermod  # noqa: E402
 import updates  # noqa: E402
@@ -2631,6 +2632,7 @@ class MainWindow(QMainWindow):
         self.keys_visualizer = KeyboardVisualizer()
         self.chain_visualizer = ChainVisualizer()
         self.chain_visualizer.ui_btn.clicked.connect(self.open_plugin_window)
+        self.chain_visualizer.capture_btn.clicked.connect(self.pick_capture)
         self.chain_visualizer.tuner_btn.clicked.connect(self.toggle_tuner)
         self.tuner_view = TunerView(self)
         self.vis_stack.addWidget(self.visualizer)
@@ -3256,6 +3258,7 @@ class MainWindow(QMainWindow):
             else:
                 self.chain_visualizer.set_status(f"{kit['name']} is playing · tap a pedal chain or rig", False)
             self.chain_visualizer.set_plugin_button(None)
+            self.chain_visualizer.set_capture_button(None)
             return
         blocks: list = []
         note = ""
@@ -3280,10 +3283,49 @@ class MainWindow(QMainWindow):
         self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src, note)
         short = kit["name"].split(" NAM")[0].split(":")[0][:14]
         self.chain_visualizer.set_plugin_button(f"Open {short} window" if engine == "carla" else None)
+        if kit.get("generated") == namlib.GENERATED:
+            title = namlib.current_title(kit)
+            self.chain_visualizer.set_capture_button("Capture: " + (title[:26] + "…" if len(title) > 27 else title) if title else "Capture…")
+            if not note and (kit.get("nam") or {}).get("note"):
+                note = str(kit["nam"]["note"])
+                self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src, note)
+        else:
+            self.chain_visualizer.set_capture_button(None)
         if st.state == EngineState.RUNNING:
             self.chain_visualizer.set_status(st.warning or f"Playing {st.detail}", not st.warning)
         else:
             self.chain_visualizer.set_status(st.detail, False)
+
+    def pick_capture(self) -> None:
+        """Generated NAM presets: put another file from the Library's Guitar folder into the preset's capture slot
+        (the same kind of gear: pedals for a pedal preset, amps and rigs for an amp one) and reload it."""
+        kit = self.engine.current_kit
+        if kit is None or kit.get("generated") != namlib.GENERATED:
+            return
+        caps = namlib.scan(library.library_dir(self.settings) / "Guitar")
+        choices = namlib.choices_for(kit, caps)
+        if not choices:
+            self.toast("No captures of that kind in the Library's Guitar folder", 5000)
+            return
+        current = next((b.get("file") for b in (kit.get("nam") or {}).get("blocks") or [] if b.get("kind") == "nam"), None)
+        opts = [((c.title[:44] + "…" if len(c.title) > 45 else c.title), str(c.path)) for c in choices]
+        key = ListDialog.pick(self, f"Capture for {kit['name']}", opts, str(current) if current else None)
+        if key is None or key == str(current):
+            return
+        cap = next((c for c in choices if str(c.path) == key), None)
+        if cap is None:
+            return
+        entry = namlib.swap_capture(config.KITS_FILE, kit["id"], cap)
+        if entry is None:
+            self.toast("Could not change the capture (the preset is not in kits.json)", 5000)
+            return
+        self.kits = config.load_kits()
+        new_kit = next((k for k in self.kits if k["id"] == kit["id"]), None)
+        if new_kit is None:
+            return
+        self.toast(f"{kit['name']}: now {cap.title}", 5000)
+        self.select_kit(new_kit, user_tap=False)
+        self.engine.start_kit(new_kit, force=True)          # the rack file / state changed under the same name
 
     @Slot(str)
     def on_midi_status(self, text: str) -> None:

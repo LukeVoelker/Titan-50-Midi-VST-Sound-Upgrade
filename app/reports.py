@@ -377,6 +377,20 @@ def build_parts(settings: dict | None = None, kind: str = "manual", note: str = 
         parts.append(("journal-prev.txt", _whole_journal(["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "4000"], "journal-prev", PART_LIMIT // 2)))
         parts.append(("kernel.txt", _whole_journal(["-k", "-b", "--no-pager", "-o", "short-iso", "-n", "1500"], "kernel", PART_LIMIT // 3)))
         parts.append(("user-journal.txt", _tail_chars(_journalctl(["--user", "-b", "--no-pager", "-o", "short-iso", "-n", "3000"], timeout=20), PART_LIMIT // 2)))
+        try:                                                   # the rigs saved from the plugin window: how this build
+            states = sorted(config.CARLA_STATE_DIR.glob("*/*.carxs"), key=lambda p: p.stat().st_mtime, reverse=True)   # keeps its state
+        except OSError:
+            states = []
+        budget = 6_000_000
+        for p in states[:6]:
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "SoundJam-generated" in text[:600] or "tone3000" not in text[:4000].lower() or len(text) > budget:
+                continue
+            parts.append((f"state-{p.parent.name}-{p.name}", text))
+            budget -= len(text)
         kits = _read(config.KITS_FILE, 200_000)
         if kits:
             parts.append(("kits.json", kits))

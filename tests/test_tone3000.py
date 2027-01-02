@@ -124,5 +124,91 @@ class FactoryPresets(unittest.TestCase):
         self.assertIn("right", [b["lane"] for b in stereo])
 
 
+class BuildingRigs(unittest.TestCase):
+    """Rigs built from files: the blocks, the mono body, and the plugin's state wrapper learned from a saved rig."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="soundjam-t3k-"))
+        self.nam = self.tmp / "My Drive.nam"
+        self.nam.write_text(json.dumps({"version": "0.7.0", "metadata": {"gear_type": "pedal", "name": "My Drive"}, "weights": [0.0] * 20}), encoding="utf-8")
+
+    def test_block_and_body_read_back(self):
+        blk = t3k.make_block("nam", self.nam.read_bytes(), "My Drive")
+        self.assertEqual(blk.props["type"], "nam")
+        self.assertEqual(blk.props["slimSize"], 1.0, "Lite by default")
+        self.assertEqual(blk.props["toneId"], 0)
+        self.assertEqual(blk.child("ModelCache").children[0].props["modelId"], blk.props["activeModelId"])
+        body = t3k.build_body("Test rig", [blk])
+        again, _ = t3k.read_tree(t3k.write_tree(body))
+        blocks = t3k.chain_blocks(again)
+        self.assertEqual([(b["kind"], b["name"], b["lane"]) for b in blocks], [("pedal", "My Drive", "main")])
+        snap = again.child("ChainSnapshot")
+        self.assertEqual(snap.props, {"stereoEnabled": False})
+        self.assertEqual([len(l.children) for l in snap.children], [5, 5], "five slots a lane, empty ones are inserts")
+        self.assertEqual(len(again.child("Params").children), 28)
+
+    def test_replace_body_inside_any_wrapper(self):
+        old = t3k.build_body("old", [])
+        new = t3k.build_body("new", [t3k.make_block("nam", self.nam.read_bytes(), "My Drive")])
+        raw = t3k.write_tree(old)
+        self.assertEqual(t3k.replace_body(raw, new), t3k.write_tree(new))
+        as_child = t3k.write_tree(t3k.Tree("State", {"version": 2}, [t3k.Tree("Other", {"x": 1}), old]))
+        out = t3k.replace_body(as_child, new)
+        tree, end = t3k.read_tree(out)
+        self.assertEqual(end, len(out))
+        self.assertEqual(tree.name, "State")
+        self.assertEqual(tree.child("T3KPreset").props["name"], "new")
+        as_blob = t3k.write_tree(t3k.Tree("Wrap", {"blob": raw, "n": 1}))
+        out = t3k.replace_body(as_blob, new)
+        tree, end = t3k.read_tree(out)
+        self.assertEqual(end, len(out), "the binary property's length was rewritten")
+        self.assertEqual(t3k.find_tree(tree.props["blob"], "T3KPreset").props["name"], "new")
+        spliced = t3k.replace_body(b"junk" + raw + b"tail", new)
+        self.assertTrue(spliced.startswith(b"junk") and spliced.endswith(b"tail"))
+        self.assertEqual(t3k.find_tree(spliced, "T3KPreset").props["name"], "new")
+
+    def test_template_learned_from_a_saved_state_file(self):
+        local = t3k.make_block("nam", b'{"version":"0.7.0","metadata":{"name":"Saved local"}}', "Saved local")
+        local.props["toneId"] = -1
+        saved = t3k.Tree("PluginState", {"v": 1}, [t3k.build_body("saved rig", [local])])
+        blob = t3k.write_tree(saved)
+        carxs = self.tmp / "TONE3000.carxs"
+        carxs.write_text("<?xml version='1.0'?><CARLA-PRESET VERSION='2.0'><Info><Type>LV2</Type></Info><Data>"
+                         "<CustomData><Type>http://lv2plug.in/ns/ext/atom#Chunk</Type><Key>urn:juce:stateBinary</Key>"
+                         f"<Value>{base64.b64encode(blob).decode()}</Value></CustomData></Data></CARLA-PRESET>", encoding="utf-8")
+        tpl = t3k.learn_from_carxs(carxs)
+        self.assertIsNotNone(tpl)
+        self.assertEqual(tpl.custom_key, "urn:juce:stateBinary")
+        self.assertEqual(tpl.wrapper, blob)
+        self.assertIsNotNone(tpl.local_block)
+        self.assertEqual(tpl.local_block.props["toneId"], -1)
+        custom = t3k.custom_data_for_spec({"name": "Built", "blocks": [{"kind": "nam", "file": str(self.nam), "title": "My Drive"}]}, tpl)
+        ctype, key, value = custom[0]
+        self.assertEqual((ctype, key), ("http://lv2plug.in/ns/ext/atom#Chunk", "urn:juce:stateBinary"))
+        out = base64.b64decode(value)
+        tree, end = t3k.read_tree(out)
+        self.assertEqual((tree.name, end), ("PluginState", len(out)), "the saved state's wrapper, kept")
+        blocks = t3k.chain_from_bytes(out)
+        self.assertEqual([b["name"] for b in blocks], ["My Drive"])
+        self.assertEqual(t3k.find_tree(out, "ChainBlock").props["toneId"], -1, "the saved rig's convention for a local file is copied")
+        state_dir = self.tmp / "states"
+        (state_dir / "kit-a").mkdir(parents=True)
+        (state_dir / "kit-a" / "SoundJam_Sampler.carxs").write_text(carxs.read_text(encoding="utf-8"), encoding="utf-8")
+        (state_dir / "kit-b").mkdir()
+        (state_dir / "kit-b" / "SoundJam_Sampler.carxs").write_text("<!-- SoundJam-generated abc -->" + carxs.read_text(encoding="utf-8"), encoding="utf-8")
+        learned = t3k.learn_template(state_dir)
+        self.assertEqual(learned.source, str(state_dir / "kit-a" / "SoundJam_Sampler.carxs"), "a generated file is never the template")
+
+    @unittest.skipUnless(FACTORY.is_dir(), "TONE3000 factory presets not on this machine")
+    def test_factory_rig_as_template_keeps_its_parameters(self):
+        body = t3k.read_preset((FACTORY / "Marshall Bluesbreaker.t3kpreset").read_bytes())[1]
+        built = t3k.build_body("from factory", [t3k.make_block("nam", self.nam.read_bytes(), "My Drive")], body)
+        params = {p.props["id"]: p.props["value"] for p in built.child("Params").children}
+        self.assertEqual(len(params), 28)
+        self.assertEqual(params["outputBalance"], 0.5600000023841858)
+        data = t3k.write_preset(built)
+        self.assertEqual(t3k.chain_blocks(t3k.read_preset(data)[1])[0]["name"], "My Drive")
+
+
 if __name__ == "__main__":
     unittest.main()

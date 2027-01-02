@@ -136,5 +136,31 @@ class ThroughBuildCommand(unittest.TestCase):
                                  "Omni-84 Rhythm Box": 3})
 
 
+class Tone3000Spec(unittest.TestCase):
+    def test_rig_spec_becomes_lv2_state_entries(self):
+        import base64
+        import json
+        import tempfile
+        import tone3000 as t3k
+        import carla_state
+        tmp = Path(tempfile.mkdtemp(prefix="soundjam-cs-"))
+        nam = tmp / "Amp.nam"
+        nam.write_text(json.dumps({"version": "0.7.0", "metadata": {"gear_type": "amp", "name": "Amp"}, "weights": [0.0] * 8}), encoding="utf-8")
+        kit = {"id": "nam-amp", "name": "Amp rig", "engine": "carla", "plugin_format": "lv2", "path": t3k.TONE3000_URI,
+               "carla_state": {"name": "TONE3000", "tone3000": {"name": "Amp rig", "blocks": [{"kind": "nam", "file": str(nam), "title": "Amp"}]}}}
+        written = carla_state.ensure_state_files(kit, tmp / "state", "SoundJam_Sampler", t3k.TONE3000_URI, "lv2")
+        self.assertEqual(sorted(p.name for p in written), ["SoundJam_Sampler.carxs", "TONE3000.carxs"])
+        text = written[0].read_text(encoding="utf-8")
+        self.assertIn("<CustomData>", text)
+        self.assertIn("<Key>urn:juce:stateBinary</Key>", text)
+        self.assertIn("SoundJam-generated", text[:600])
+        self.assertEqual([b["name"] for b in t3k.chain_from_carxs(written[0])], ["Amp"])
+        self.assertEqual(carla_state.ensure_state_files(kit, tmp / "state", "SoundJam_Sampler", t3k.TONE3000_URI, "lv2"), [], "up to date")
+        nam.write_text(nam.read_text(encoding="utf-8") + " ", encoding="utf-8")        # the capture changed: regenerated
+        import os
+        os.utime(nam, (os.path.getmtime(nam) + 5, os.path.getmtime(nam) + 5))
+        self.assertEqual(len(carla_state.ensure_state_files(kit, tmp / "state", "SoundJam_Sampler", t3k.TONE3000_URI, "lv2")), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

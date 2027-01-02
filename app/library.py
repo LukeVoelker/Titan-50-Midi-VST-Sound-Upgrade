@@ -329,9 +329,8 @@ def sample_fingerprint(folder: Path) -> str:
 def import_entry(e: Entry, *, kits_file: Path, log_fn=log.info, run=subprocess.run) -> dict:
     """Do whatever the entry's folder asks for. Returns {"result": ok|extracted|empty|error, "summary": ...}."""
     if e.kind == "Guitar":
-        nam = sum(1 for _ in e.path.rglob("*.nam"))
-        irs = sum(1 for p in e.path.rglob("*") if p.suffix.lower() in (".wav", ".aif", ".aiff", ".flac"))
-        return {"result": "ok", "summary": f"Guitar: {nam} NAM captures, {irs} IRs ready for TONE3000", "nam": nam, "irs": irs}
+        import namlib
+        return namlib.sync(Path(kits_file), e.path, log_fn=log_fn)
     if e.kind == "Plugins":
         argv = ["bash", str(SCRIPTS_DIR / "get-kits.sh"), "--vendor", str(e.path)]
         env = {**os.environ, "APP_DIR": str(config.APP_DIR.parent)}
@@ -433,7 +432,11 @@ def sync(root: Path, *, kits_file: Path | None = None, state_file: Path | None =
         results.append({"key": e.key, **res})
     for key in [k for k in state if k not in entries]:
         kind, _, name = key.partition("/")
-        removed = remove_presets_under(kits_file, root / kind / name) if kind in ("Drums", "Keys") else []
+        if kind == "Guitar":
+            import namlib
+            removed = ["generated"] * namlib.remove_generated(Path(kits_file))
+        else:
+            removed = remove_presets_under(kits_file, root / kind / name) if kind in ("Drums", "Keys") else []
         del state[key]
         if removed:
             results.append({"key": key, "result": "removed",
