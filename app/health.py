@@ -915,8 +915,48 @@ def check_tuning(ctx: dict) -> list[Check]:
     return [Check("ok", "Audio", "dropout guards in place (card awake, IRQ priorities, quiet console, slim boot, Wi-Fi awake)")]
 
 
+def cpu_info(text: str | None = None) -> dict:
+    """Model name, core count and AVX2 from /proc/cpuinfo (or the given text): what this computer can carry."""
+    if text is None:
+        try:
+            text = Path("/proc/cpuinfo").read_text()
+        except OSError:
+            return {"model": "", "cores": 0, "avx2": True}
+    model, cores, flags = "", 0, ""
+    for ln in text.splitlines():
+        if ln.startswith("model name") and not model:
+            model = ln.split(":", 1)[1]
+        elif ln.startswith("processor"):
+            cores += 1
+        elif ln.startswith("flags") and not flags:
+            flags = ln.split(":", 1)[1]
+    model = model.split("@")[0].replace("(R)", "").replace("(TM)", "").replace(" CPU", "")
+    return {"model": " ".join(model.split()), "cores": cores, "avx2": " avx2 " in f" {flags} "}
+
+
+def check_cpu(ctx: dict) -> list[Check]:
+    """What the processor can carry. A small, old CPU (two cores, no AVX2) runs neural amp captures slowly: one Lite
+    capture and a short cab IR, no oversampling, mono, 256 samples. Plus the running preset's own CPU use."""
+    out: list[Check] = []
+    info = cpu_info()
+    if info["model"]:
+        small = info["cores"] <= 2 or not info["avx2"]
+        out.append(Check("info" if small else "ok", "Audio",
+                         f"CPU: {info['model']} ({info['cores']} core{'s' if info['cores'] != 1 else ''}{'' if info['avx2'] else ', no AVX2'})",
+                         "small: a guitar rig fits as one Lite neural capture + a short cab IR, no oversampling, mono, 256 samples; "
+                         "SoundJam's own chains and effects are light" if small else ""))
+    eng = ctx.get("engine")
+    pct = float(getattr(eng, "cpu_pct", 0.0) or 0.0) if eng is not None else 0.0
+    if pct:
+        heavy = pct >= 85
+        out.append(Check("warn" if heavy else "ok", "Audio", f"the preset uses {pct:.0f} % of a core",
+                         "too heavy for this computer: its sound falls behind (delay grows, then resets)" if heavy else "",
+                         "lighter captures, no oversampling, fewer blocks in the rig" if heavy else ""))
+    return out
+
+
 PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
-          check_network, check_tracks, check_looper, check_crashes, check_recovery, check_tuning]
+          check_network, check_tracks, check_looper, check_crashes, check_recovery, check_tuning, check_cpu]
 
 
 def run_checks(ctx: dict | None = None) -> list[Check]:

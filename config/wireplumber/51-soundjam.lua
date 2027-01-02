@@ -20,12 +20,22 @@ table.insert(alsa_monitor.rules, {
 table.insert(alsa_monitor.rules, {
   matches = {
     { { "node.name", "matches", "alsa_output.usb-*" } },
-    { { "node.name", "matches", "alsa_input.usb-*" } },
   },
   apply_properties = {
     ["api.alsa.headroom"] = 128,
     ["api.alsa.period-size"] = 128,
     ["api.alsa.period-num"] = 4,
+  },
+})
+
+-- the capture side keeps the device's whole ring buffer (four periods overran on a late wake-up = chopping)
+table.insert(alsa_monitor.rules, {
+  matches = {
+    { { "node.name", "matches", "alsa_input.usb-*" } },
+  },
+  apply_properties = {
+    ["api.alsa.headroom"] = 128,
+    ["api.alsa.period-size"] = 128,
   },
 })
 

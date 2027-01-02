@@ -2118,7 +2118,9 @@ class SettingsPage(QWidget):
         self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")
         self.r_kbdrums.set_value("simple layout · every octave" if s.get("keyboard_drums", "simple") == "simple" else "GM notes as sent")
         frames = int(s.get("latency_frames", 128))
-        self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
+        eff = self.win.engine.effective_latency()
+        self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms"
+                                 + (f" · this preset {eff}" if eff != frames else ""))
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
         self.r_vis.set_on(s.get("show_visualizer", True))
@@ -2540,6 +2542,8 @@ class MainWindow(QMainWindow):
         reports.EXTRA_PROVIDERS.append(lambda: {               # the shared report carries the app's own memory too
             "Engine log (last 200 lines)": "\n".join(self.engine.recent_log(200)),
             "Engine status now": f"{self.status.state.name}: {self.status.detail or ''} {self.status.warning or ''}".strip(),
+            "Engine CPU (one core = 100 %) and block size": f"{self.engine.cpu_pct:.0f} % · {self.engine.effective_latency()} samples "
+                                                            f"(global {self.settings.get('latency_frames', 128)}, per preset {self.settings.get('latency_by_kit') or {}})",
             "Recovery log (last 30)": "\n".join(recovery.recent(30)),
             "Safe mode": recovery.describe_safe_mode(self.safe_mode) if self.safe_mode else "off",
             "Touch / input": self.touch_note or "touch screen seen" if not self.windowed else "windowed",

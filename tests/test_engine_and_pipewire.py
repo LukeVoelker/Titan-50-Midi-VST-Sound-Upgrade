@@ -295,6 +295,99 @@ class KitsFile(unittest.TestCase):
         config.save_settings(s)
 
 
+class PerPresetLatency(unittest.TestCase):
+    """A preset's own block-size floor, the global setting and a remembered step-up; every guitar preset at 256+."""
+
+    def test_floor_global_and_step_ups(self):
+        from engine_manager import effective_latency, build_command
+        import config
+        s = config.load_settings()
+        s["latency_frames"], s["latency_by_kit"] = 128, {}
+        rig = {"name": "Clean Amp", "engine": "custom", "command": ["sleep", "1"], "latency": 256}
+        drums = {"name": "Drums", "engine": "fluidsynth"}
+        self.assertEqual(effective_latency(rig, s), 256, "the preset's floor")
+        self.assertEqual(effective_latency(drums, s), 128)
+        s["latency_frames"] = 512
+        self.assertEqual(effective_latency(rig, s), 512, "the global setting when it is higher")
+        s["latency_frames"] = 128
+        s["latency_by_kit"] = {"Clean Amp": 512}
+        self.assertEqual(effective_latency(rig, s), 512, "a step-up remembered for this preset")
+        self.assertEqual(effective_latency(drums, s), 128, "drums keep the global setting")
+        self.assertEqual(effective_latency({"name": "x", "latency": 300}, s), 512, "snapped up to a real block size")
+        argv, env, cwd = build_command(rig, s)
+        self.assertEqual(env["PIPEWIRE_LATENCY"], "512/48000")
+
+    def test_guitar_presets_declare_256_and_settings_keep_only_real_sizes(self):
+        import json
+        import config
+        data = json.loads((config.APP_DIR / "kits.json").read_text(encoding="utf-8"))
+        kits = [k for v in data.values() if isinstance(v, list) for k in v if isinstance(k, dict)]   # "kits" + "guitar"
+        guitar = [k for k in kits if k.get("audio_in") == "guitar"]
+        self.assertTrue(guitar)
+        self.assertTrue(all(int(k.get("latency", 0)) >= 256 for k in guitar), "amp simulators: 256 or more on a small CPU")
+        s = config.load_settings()
+        s["latency_by_kit"] = {"A": 512, "B": 300, "C": "bad"}
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["latency_by_kit"], {"A": 512})
+        s["latency_by_kit"] = {}
+        config.save_settings(s)
+
+
+class CpuWatch(unittest.TestCase):
+    """A preset above 85 % of a core for half a minute: said once, noted, and the block size steps up for that
+    preset only; a light preset is left alone; Settings -> Latency forgets the step-ups."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self):
+        from engine_manager import EngineManager, EngineState
+        import config
+        settings = config.load_settings()
+        settings["latency_frames"], settings["latency_by_kit"] = 128, {}
+        em = EngineManager(settings)
+        em._kit = {"name": "NAM Rig", "engine": "carla", "audio_in": "guitar", "latency": 256}
+        em.status.state = EngineState.RUNNING
+        em._run_since = 900.0                             # the test clock: monotonic seconds, well past the start grace
+        em._last_latency_bump = 0.0
+        return em, settings
+
+    def run_load(self, em, per_two_seconds: float, ticks: int, now: float = 1000.0):
+        secs = [0.0]
+        em.cpu_sampler = lambda: secs[0]
+        em._watch_cpu(now)
+        for _ in range(ticks):
+            now += 2.0
+            secs[0] += per_two_seconds
+            em._watch_cpu(now)
+        return now
+
+    def test_heavy_rig_steps_up_once_for_that_preset(self):
+        em, settings = self.make()
+        self.run_load(em, 1.9, 20)                        # 40 s at 95 %
+        self.assertGreater(em.cpu_pct, 90)
+        self.assertIn("too heavy", em.status.warning or "")
+        self.assertEqual(settings["latency_by_kit"]["NAM Rig"], 512, "256 is the rig's floor: one step, for this preset")
+        self.assertEqual(em.effective_latency(), 512)
+        self.assertEqual(em.effective_latency({"name": "Drums", "engine": "fluidsynth"}), 128)
+        warned = em.status.warning
+        self.run_load(em, 1.9, 20, now=1100.0)
+        self.assertEqual(em.status.warning, warned, "said once")
+        em._kit = None                                    # no engine to restart in a unit test
+        em.set_latency(128)
+        self.assertEqual(settings["latency_by_kit"], {}, "Settings -> Latency forgets the step-ups")
+
+    def test_light_rig_is_left_alone(self):
+        em, settings = self.make()
+        self.run_load(em, 0.6, 30)                        # 60 s at 30 %
+        self.assertLess(em.cpu_pct, 40)
+        self.assertFalse(em.status.warning)
+        self.assertEqual(settings["latency_by_kit"], {})
+
+
 if __name__ == "__main__":
     unittest.main()
 

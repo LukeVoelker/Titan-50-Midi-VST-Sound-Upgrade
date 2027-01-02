@@ -48,11 +48,13 @@ PRESET_TYPES = ("drums", "keys", "guitar")
 CHAINS_DIR = CONFIG_DIR / "chains"
 BUNDLED_CHAINS_DIR = APP_DIR.parent / "presets" / "chains"
 
-LATENCY_CHOICES = (64, 128, 256)
+LATENCY_CHOICES = (64, 128, 256, 512, 1024)
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     # ---- audio -----------------------------------------------------------
-    "latency_frames": 128,          # 64 / 128 / 256 (see LATENCY_CHOICES)
+    "latency_frames": 128,          # 64 ... 1024 (see LATENCY_CHOICES); a preset's own "latency" floor and latency_by_kit raise it
+    "latency_by_kit": {},           # preset name -> block size it was stepped up to by itself (dropouts, a rig too heavy for
+                                    # this CPU); Settings -> Latency clears it
     "sample_rate": 48000,
     "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
     "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
@@ -191,6 +193,14 @@ def load_settings() -> dict[str, Any]:
     merged = deep_merge(DEFAULT_SETTINGS, data)
     if merged["latency_frames"] not in LATENCY_CHOICES:
         merged["latency_frames"] = 128
+    by_kit: dict[str, int] = {}
+    for k, v in (merged.get("latency_by_kit") or {}).items() if isinstance(merged.get("latency_by_kit"), dict) else []:
+        try:
+            if int(v) in LATENCY_CHOICES:
+                by_kit[str(k)] = int(v)
+        except (TypeError, ValueError):
+            pass
+    merged["latency_by_kit"] = by_kit
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less

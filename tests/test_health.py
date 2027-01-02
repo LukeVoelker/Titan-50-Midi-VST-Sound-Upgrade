@@ -61,5 +61,24 @@ class CrashReport(unittest.TestCase):
         self.assertTrue(text.startswith("SoundJam crash report"))
 
 
+class CpuClass(unittest.TestCase):
+    def test_cpu_info_reads_a_small_cpu(self):
+        text = ("processor\t: 0\nmodel name\t: Intel(R) Celeron(R) CPU  N2830  @ 2.16GHz\nflags\t\t: fpu vme sse4_2 movbe popcnt\n\n"
+                "processor\t: 1\nmodel name\t: Intel(R) Celeron(R) CPU  N2830  @ 2.16GHz\nflags\t\t: fpu vme sse4_2 movbe popcnt\n")
+        self.assertEqual(health.cpu_info(text), {"model": "Intel Celeron N2830", "cores": 2, "avx2": False})
+        big = health.cpu_info("processor\t: 0\nmodel name\t: AMD Ryzen 7 5800X 8-Core Processor\nflags\t\t: fpu avx2 fma\n")
+        self.assertEqual((big["cores"], big["avx2"]), (1, True))
+        self.assertEqual(health.cpu_info("")["model"], "")
+
+    def test_check_cpu_reports_the_preset_load(self):
+        eng = type("E", (), {"cpu_pct": 92.0})()
+        rows = [c for c in health.check_cpu({"engine": eng}) if "preset uses" in c.title]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].status, "warn")
+        self.assertIn("92 %", rows[0].title)
+        eng.cpu_pct = 0.0
+        self.assertFalse([c for c in health.check_cpu({"engine": eng}) if "preset uses" in c.title])
+
+
 if __name__ == "__main__":
     unittest.main()

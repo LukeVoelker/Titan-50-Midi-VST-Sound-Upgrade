@@ -196,8 +196,27 @@ def find_drumgizmo_midimap(kit_xml: Path) -> Path | None:
     return (gm or maps)[0]
 
 
-def base_env(settings: dict, show_ui: bool = False) -> dict:
-    latency = int(settings.get("latency_frames", 128))
+def effective_latency(kit: dict | None, settings: dict) -> int:
+    """The block size a preset runs at: the global Settings -> Latency, raised to the preset's own floor ("latency"
+    in kits.json - amp simulators and neural captures need 256 on a small CPU) and to what it was stepped up to by
+    itself (latency_by_kit: dropouts, or a rig too heavy for this computer). Always one of LATENCY_CHOICES."""
+    from config import LATENCY_CHOICES
+    frames = int(settings.get("latency_frames", 128))
+    if kit:
+        try:
+            frames = max(frames, int(kit.get("latency") or 0))
+        except (TypeError, ValueError):
+            pass
+        frames = max(frames, int((settings.get("latency_by_kit") or {}).get(str(kit.get("name", "")), 0) or 0))
+    return next((c for c in sorted(LATENCY_CHOICES) if c >= frames), max(LATENCY_CHOICES))
+
+
+ENGINE_NICE = -5       # engines run this much below the UI's own priority (the service is at -5): a plugin's helper
+                       # threads (convolution tails, model loading) come before screen drawing and polling
+
+
+def base_env(settings: dict, show_ui: bool = False, latency: int | None = None) -> dict:
+    latency = int(latency or settings.get("latency_frames", 128))
     rate = int(settings.get("sample_rate", 48000))
     env = dict(os.environ)
     env["PIPEWIRE_LATENCY"] = f"{latency}/{rate}"
@@ -235,7 +254,7 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
     engine = kit["engine"]
     extra = [str(expand_path(a)) for a in kit.get("extra_args", [])]
     path = resolve_glob(expand_path(kit.get("path")))
-    env = base_env(settings, show_ui)
+    env = base_env(settings, show_ui, effective_latency(kit, settings))
     for k, v in (kit.get("env") or {}).items():
         env[str(k)] = str(expand_path(v))
     cwd: str | None = None
@@ -358,7 +377,7 @@ def build_fx_command(kit: dict, settings: dict) -> tuple[list[str], dict, str | 
         if chain is None:
             raise KitError(f"fx chain '{fx}' not found (run scripts/make-chains.py)")
         path = str(chain)
-    env = base_env(settings)
+    env = base_env(settings, latency=effective_latency(kit, settings))
     # Live control of the running rack: a fixed OSC port in a private Carla config (Carla reads
     # $XDG_CONFIG_HOME/falkTX/Carla2.conf), and a client name of our own so the OSC paths are known.
     env["CARLA_CLIENT_NAME"] = FX_CLIENT_NAME
@@ -542,6 +561,13 @@ class EngineManager(QObject):
         self._log: deque[str] = deque(maxlen=400)
         self._health_lock = threading.Lock()
         self._tick = 0
+        self._forced_quantum: int | None = None
+        self.cpu_pct = 0.0                # the engine processes' CPU use, % of one core (the CPU watch)
+        self.cpu_sampler = self._cpu_seconds   # replaceable (tests): cumulative CPU seconds of the engine processes
+        self._cpu_last: tuple[float, float] | None = None
+        self._cpu_heavy_since: float | None = None
+        self._cpu_warned = False
+        self._usb_checked = 0.0
         self._restart_times: deque[float] = deque(maxlen=5)
         self._crashes = 0                 # deaths in a row of the current preset's engine (forgotten after 2 good minutes)
         self._run_since: float | None = None
@@ -655,17 +681,48 @@ class EngineManager(QObject):
                          daemon=True).start()
 
     def set_latency(self, frames: int) -> None:
+        """Settings -> Latency: the global block size; the per-preset step-ups are forgotten (the user took over)."""
         self.settings["latency_frames"] = int(frames)
+        self.settings["latency_by_kit"] = {}
         save_settings(self.settings)
         self.apply_quantum()
         if self._kit is not None:
             self.start_kit(self._kit, force=True)          # never re-opens the plugin window
 
+    def effective_latency(self, kit: dict | None = None) -> int:
+        return effective_latency(kit if kit is not None else self._kit, self.settings)
+
     def apply_quantum(self) -> None:
+        """Pin the graph to the running preset's block size (the global one with no preset)."""
         if self.settings.get("force_quantum", True):
-            pw.set_force_quantum(int(self.settings.get("latency_frames", 128)))
+            frames = self.effective_latency()
+            pw.set_force_quantum(frames)
+            self._forced_quantum = frames
         else:
             pw.set_force_quantum(None)
+            self._forced_quantum = None
+
+    def _bump_latency(self, frames: int, why: str, warning: str) -> None:
+        """Step the block size up for the running preset only (remembered per preset in latency_by_kit): drums and
+        keys keep their tight timing. With no preset the global setting moves."""
+        from config import LATENCY_CHOICES
+        if frames not in LATENCY_CHOICES:
+            return
+        recovery.note("audio", why)
+        kit = self._kit
+        if kit is not None:
+            by = dict(self.settings.get("latency_by_kit") or {})
+            by[str(kit.get("name", ""))] = int(frames)
+            self.settings["latency_by_kit"] = by
+        else:
+            self.settings["latency_frames"] = int(frames)
+        save_settings(self.settings)
+        self._xrun_hist.clear()
+        self._set(warning=warning)
+        if kit is not None and self.status.state == EngineState.RUNNING and self._procs:
+            self.start_kit(kit, force=True)
+        else:
+            self.apply_quantum()
 
     def set_audio_output(self, selection: str) -> None:
         """'titan' | 'analog' | explicit node.name"""
@@ -738,6 +795,8 @@ class EngineManager(QObject):
         self._stop_all_sync()
         if gen != self._gen:
             return
+        self.cpu_pct, self._cpu_last, self._cpu_heavy_since, self._cpu_warned = 0.0, None, None, False
+        self.apply_quantum()                               # this preset's block size (its own floor, its step-ups)
         try:
             argv, env, cwd = build_command(kit, self.settings, show_ui)
             fx_cmd = build_fx_command(kit, self.settings)
@@ -796,6 +855,9 @@ class EngineManager(QObject):
                         env=env, cwd=cwd, text=True, bufsize=1)
         if os.name == "posix":
             popen_kw["start_new_session"] = True
+            if not DEMO and shutil.which("nice"):
+                # below the UI's own priority (limits.d gives the audio group nice -19; refused, nice just runs it)
+                resolved = ["nice", "-n", str(ENGINE_NICE), *resolved]
         proc = subprocess.Popen(resolved, **popen_kw)
         managed = Managed(role, proc, needs_midi_in=needs_midi_in, needs_audio_in=needs_audio_in, needs_audio_out=True)
         with self._proc_lock:
@@ -1030,6 +1092,8 @@ class EngineManager(QObject):
                     detail = re.sub(r"trying again in \d+ s", f"trying again in {int(due - now)} s", self.status.detail or "")
                     if detail != self.status.detail:
                         self._set(detail=detail)
+            if st == EngineState.RUNNING:
+                self._watch_cpu(now)
             # every third tick (~6 s): verify links and refresh the sink list; every tick for the first 20 s of a
             # preset (a MIDI or audio port that shows up late is wired within 2 s, not 6); dropouts counted
             fresh = self._run_since is not None and now - self._run_since < 20
@@ -1070,11 +1134,62 @@ class EngineManager(QObject):
             bigger = next((c for c in sorted(LATENCY_CHOICES) if c > frames), None)
             if bigger:
                 self._last_latency_bump = now
-                recovery.note("audio", f"{recent} dropouts in 10 min at {frames} samples: latency raised to {bigger} "
-                              f"(Settings -> Latency puts it back; worst: {', '.join(f'{k} {v}' for k, v in sorted(self.xrun_nodes.items(), key=lambda kv: -kv[1])[:3])})")
-                self._xrun_hist.clear()
-                self._set(warning=f"{recent} dropouts: latency raised to {bigger} samples")
-                self.set_latency(bigger)
+                self._bump_latency(bigger, f"{recent} dropouts in 10 min at {frames} samples: block size raised to {bigger} for this preset "
+                                   f"(Settings -> Latency puts it back; worst: {', '.join(f'{k} {v}' for k, v in sorted(self.xrun_nodes.items(), key=lambda kv: -kv[1])[:3])})",
+                                   f"{recent} dropouts: block size raised to {bigger} samples for this preset")
+
+    # ---- the CPU watch: a rig too heavy for this computer ---------------------------------------------------
+    CPU_HEAVY = 85.0                      # % of one core, sustained half a minute, before a preset counts as too heavy
+
+    def _cpu_seconds(self) -> float | None:
+        """Cumulative CPU time of every engine process (/proc, Linux); None when unknown."""
+        if DEMO or not sys.platform.startswith("linux"):
+            return None
+        with self._proc_lock:
+            pids = [m.proc.pid for m in self._procs]
+        if not pids:
+            return None
+        ticks = 0
+        for pid in pids:
+            try:
+                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                ticks += int(fields[11]) + int(fields[12])          # utime + stime
+            except (OSError, IndexError, ValueError):
+                return None
+        return ticks / float(os.sysconf("SC_CLK_TCK") or 100)
+
+    def _watch_cpu(self, now: float) -> None:
+        """Once per tick: the engine's CPU use. Above CPU_HEAVY % of one core for half a minute the preset is too
+        heavy for this computer - its background parts (convolution tails, neural captures) fall behind, so the
+        sound arrives later and later until it resets. Said once in the status line and the recovery log, and the
+        block size steps up once for this preset (more slack per block); beyond that only a lighter rig helps."""
+        secs = self.cpu_sampler()
+        if secs is None or self._run_since is None or now - self._run_since < 20:
+            self._cpu_last, self._cpu_heavy_since = None, None
+            return
+        if self._cpu_last is not None and now > self._cpu_last[0]:
+            pct = max(0.0, 100.0 * (secs - self._cpu_last[1]) / (now - self._cpu_last[0]))
+            self.cpu_pct = pct
+            if pct < self.CPU_HEAVY:
+                self._cpu_heavy_since = None
+            elif self._cpu_heavy_since is None:
+                self._cpu_heavy_since = now
+            elif now - self._cpu_heavy_since >= 30 and not self._cpu_warned:
+                from config import LATENCY_CHOICES
+                self._cpu_warned = True
+                name = (self._kit or {}).get("name", "the preset")
+                frames = self.effective_latency()
+                msg = f"{name} needs {pct:.0f} % of a core: too heavy for this computer"
+                advice = "Lite captures, no oversampling, mono, fewer blocks, a short cab IR"
+                bigger = next((c for c in sorted(LATENCY_CHOICES) if c > frames), None)
+                if bigger and self.settings.get("latency_auto", True) and now - self._last_latency_bump > 600:
+                    self._last_latency_bump = now
+                    self._bump_latency(bigger, f"{msg} at {frames} samples: block size raised to {bigger} for this preset ({advice})",
+                                       f"{msg} - block size raised to {bigger}; {advice}")
+                else:
+                    recovery.note("audio", f"{msg} at {frames} samples ({advice})")
+                    self._set(warning=f"{msg} - {advice}")
+        self._cpu_last = (now, secs)
 
     def _relink_safe(self, refresh_sinks: bool = False) -> None:
         try:
@@ -1131,7 +1246,10 @@ class EngineManager(QObject):
             self._input_err = err
         elif self._input_card is not None and now - self._input_seen > 15:
             reasons.append("its stream disappeared")
-        usb = self._recent_usb_errors()
+        usb: list[str] = []
+        if now - self._usb_checked >= 30:                  # journalctl is a process and a read: not every 2 s on a small CPU
+            self._usb_checked = now
+            usb = self._recent_usb_errors()
         if usb:
             reasons.append("USB errors: " + usb[-1][:90])
         if not reasons or self._input_card is None or self._replug_busy:

@@ -247,7 +247,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
   **Record**, **⚙ Settings**, and the power button (shutdown / reboot with confirmation). The lit tab is the page
   on screen; while a take runs, the Loop or Record tab shows ● or ▶ from any page.
 * Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
-  by default), latency 64 / 128 / 256 samples, master effects, load the last preset at start, kit picture, mouse pointer,
+  by default), latency 64 to 1024 samples (a heavy preset has its own floor), master effects, load the last preset at start, kit picture, mouse pointer,
   plugin windows (see below), **Restart audio** (panic: restarts PipeWire
   and reloads the preset); on the right software update, **System check**, Library (rescan, network path), **Import
   from a USB stick**, **Download free kits and plugins** (everything a preset still misses: Salamander, DRSKit,
@@ -653,6 +653,27 @@ Use them as `"fx": "<name>"` on any preset or as `"path"` of a `carla-rack` guit
 To design your own rig: on any Linux desktop run `carla-rack`, add/tweak plugins, save as
 `my-rig.carxp`, copy it to `~/chains/` on the NUC and reference it. Headless `carla-rack -n`
 loads it at boot with all parameters.
+
+## A small CPU: what a guitar rig can be
+
+The NUC's processor is an Intel Celeron N2830: two cores from 2014, no AVX2. Neural amp captures (NAM, the
+TONE3000 rig) are small neural networks computed for every sample; the plugin's fast path needs AVX2, so here each
+capture costs most of a core. One capture plays. A second one (a pedal capture in front of the amp), a long cab IR,
+a reverb block or oversampling pushes the plugin past real time, and the parts it computes in the background
+(convolution tails run on their own thread) fall behind: the sound arrives later and later until it resets. That
+is the growing guitar delay; the chopping of the Clean Amp chain at 2.7 ms blocks comes out of the same budget.
+
+What SoundJam does about it: guitar presets run at 256 samples (5.3 ms blocks: `"latency": 256` in kits.json, the
+Settings → Latency row shows "this preset 256"); the engine watches its own CPU use and, above 85 % of a core for
+half a minute, says so in the status line, notes it in the recovery log and steps the block size up once for that
+preset only (`latency_by_kit`: drums and keys keep the global setting, Settings → Latency clears it); engines run
+at a higher priority than the screen (`nice -5` below the UI); the guitar interface's capture side keeps its whole
+ring buffer. The System check names the CPU and the running preset's CPU use; the shared report carries the engine
+threads with their priorities and the TONE3000 plugin's parameter list.
+
+What to set inside the TONE3000 rig on this computer: NAM A2 size Lite (its default), oversampling off, Mono (not
+Stereo or Dual Mono), one amp capture plus a short cab IR, no reverb block (SoundJam's master reverb is far
+cheaper), unused blocks powered off. Pedal-type effects are cheap in SoundJam's own chains (Crunch, Lead + Delay).
 
 ## Latency
 

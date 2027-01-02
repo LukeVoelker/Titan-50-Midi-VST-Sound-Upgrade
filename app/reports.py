@@ -312,6 +312,11 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
         section("PipeWire: nodes, block sizes, latencies, links (pw-dump)", pipewire_topology(_cmd(["pw-dump"], 15)))
         section("PipeWire: load per node (pw-top: QUANT = block, BUSY = time per block, B/Q over 1 = too slow, ERR = dropouts)",
                 _cmd(["pw-top", "-b", "-n", "3"], 12))
+        section("Engine processes: threads, priority (NI / CLS / RTPRIO) and CPU",
+                _cmd(["ps", "-L", "-o", "pid,tid,ni,cls,rtprio,pcpu,comm", "-C", "carla-single,carla-rack,fluidsynth,sfizz_jack,drumgizmo"], 6))
+        if (Path.home() / ".lv2" / "TONE3000.lv2").exists() and shutil.which("lv2info"):
+            section("TONE3000 plugin: ports and parameters (lv2info)",
+                    _tail_chars(_cmd(["lv2info", "https://www.tone3000.com/plugin"], 25), 16_000))
         section("Threads: class FF/RR = realtime (the samplers' audio threads must be), by CPU",
                 _cmd(["ps", "-eLo", "pid,tid,cls,rtprio,ni,pcpu,psr,comm", "--sort=-pcpu"], 8)[:20_000])
         section("CPU: model, cores, clock now, load", "\n".join(x for x in (
