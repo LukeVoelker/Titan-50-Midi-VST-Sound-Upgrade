@@ -338,12 +338,12 @@ class SameDeviceOut(unittest.TestCase):
         settings["audio_output"] = "analog"
         em = EngineManager(settings)
         sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
+        self.assertEqual(sink.id, 10, "off by default: the guitar goes where everything else goes")
+        settings["guitar_out_interface"] = True
+        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
         self.assertEqual(sink.id, 30, "the interface's own output: one clock")
         sink, note = em._resolve_sink(g, {})
         self.assertEqual(sink.id, 10, "a drum kit: the chosen output")
-        settings["guitar_out_same_device"] = False
-        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
-        self.assertEqual(sink.id, 10)
 
 
 class Prewarm(unittest.TestCase):

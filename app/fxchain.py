@@ -36,14 +36,33 @@ ECHO_TYPES = [("off", "Off"), ("tape", "Tape Echo"), ("digital", "Digital Delay"
               ("slapback", "Slapback"), ("pingpong", "Ping-Pong")]
 REVERB_TYPES = [("off", "Off"), ("spring", "Spring"), ("room", "Room"), ("plate", "Plate"),
                 ("hall", "Hall"), ("cathedral", "Cathedral"), ("ambience", "Ambience")]
+# EQ: a type is a starting point for the three knobs (low shelf 120 Hz, bell 1 kHz, high shelf 6 kHz)
+EQ_TYPES = [("off", "Off"), ("flat", "Flat"), ("warm", "Warm"), ("bright", "Bright"), ("scoop", "Scoop"), ("radio", "Radio")]
+EQ_PRESETS = {"flat": (0, 0, 0), "warm": (3, -1, -2), "bright": (-1, 0, 4), "scoop": (2, -5, 2), "radio": (-8, 4, -6)}
+# Compressor: the type sets ratio / attack / release / knee; the knobs set threshold and make-up gain
+COMP_TYPES = [("off", "Off"), ("glue", "Glue"), ("punch", "Punch"), ("squash", "Squash"), ("limiter", "Limiter")]
+COMP_PRESETS = {  # ratio, attack ms, release ms, knee (Calf: 1..8), peak detection
+    "glue": (2.0, 30.0, 250.0, 4.0, 0), "punch": (4.0, 10.0, 120.0, 2.8, 0),
+    "squash": (8.0, 3.0, 80.0, 2.0, 0), "limiter": (20.0, 0.5, 60.0, 1.0, 1),
+}
 
 DEFAULT_MASTER = {
+    "eq": "off", "eq_low": 0, "eq_mid": 0, "eq_high": 0, "eq_mute": False,
+    "comp": "off", "comp_threshold": -18, "comp_makeup": 3, "comp_mute": False,
     "echo": "off", "echo_time_ms": 380, "echo_feedback": 35, "echo_mix": 25, "echo_mute": False,
     "reverb": "off", "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 25, "reverb_mute": False,
 }
 
 CALF_DELAY = r"calf\.sourceforge\.net/plugins/VintageDelay$"
 CALF_REVERB = r"calf\.sourceforge\.net/plugins/Reverb$"
+CALF_EQ5 = r"calf\.sourceforge\.net/plugins/Equalizer5Band$"
+CALF_COMP = r"calf\.sourceforge\.net/plugins/Compressor$"
+X42_EQ = r"gareus\.org/oss/lv2/fil4#stereo$"
+X42_COMP = r"gareus\.org/oss/lv2/darc#stereo$"
+ZAM_EQ = r"urn:zamaudio:ZamEQ2$"
+ZAM_COMP = r"urn:zamaudio:ZamCompX2$"
+LSP_EQ = r"lsp-plug\.in/plugins/lv2/para_equalizer_x8_stereo$"
+LSP_COMP = r"lsp-plug\.in/plugins/lv2/compressor_stereo$"
 DF_HALL, DF_ROOM, DF_PLATE, DF_EARLY = r"urn:dragonfly:hall", r"urn:dragonfly:room", r"urn:dragonfly:plate", r"urn:dragonfly:early"
 GX_DELAY = r"gx_digital_delay|gx_delay_stereo|gx_tubedelay|gx_echo_stereo"
 GX_REVERB = r"gx_zita_rev1|gx_reverb_stereo"
@@ -94,6 +113,61 @@ def pick(patterns: list[str], uris: list[str]) -> str | None:
 # --------------------------------------------------------------------------- #
 # slot -> (uri, name, {symbol: value})
 # --------------------------------------------------------------------------- #
+
+def _db(v: float) -> float:
+    return round(10.0 ** (float(v) / 20.0), 4)
+
+
+def eq_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
+    kind = str(m.get("eq", "off"))
+    if kind == "off":
+        return None
+    low = clamp(float(m.get("eq_low", 0)), -12, 12)
+    mid = clamp(float(m.get("eq_mid", 0)), -12, 12)
+    high = clamp(float(m.get("eq_high", 0)), -12, 12)
+    label = "EQ " + EQ_LABEL.get(kind, kind)
+    uri = pick([CALF_EQ5], uris)
+    if uri:   # Calf's levels are linear gains
+        return uri, label, {"ls_active": 1, "ls_level": _db(low), "ls_freq": 120, "p1_active": 1, "p1_level": _db(mid),
+                            "p1_freq": 1000, "p1_q": 1.0, "p2_active": 0, "p3_active": 0, "hs_active": 1, "hs_level": _db(high),
+                            "hs_freq": 6000, "level_in": 1.0, "level_out": 1.0}
+    uri = pick([X42_EQ], uris)
+    if uri:   # x42-eq: gains in dB
+        return uri, label, {"LSen": 1, "LSfreq": 120, "LSgain": round(low, 1), "sec1": 1, "freq1": 1000, "gain1": round(mid, 1), "q1": 1.0,
+                            "sec2": 0, "sec3": 0, "sec4": 0, "HSen": 1, "HSfreq": 6000, "HSgain": round(high, 1), "enable": 1}
+    uri = pick([ZAM_EQ], uris)
+    if uri:
+        return uri, label, {"boostdbl": round(low, 1), "freql": 120, "boostdb1": round(mid, 1), "freq1": 1000, "q1": 1.0,
+                            "boostdb2": 0, "boostdbh": round(high, 1), "freqh": 6000, "master": 0}
+    uri = pick([LSP_EQ], uris)
+    if uri:
+        return uri, label, {}
+    return None
+
+
+def comp_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
+    kind = str(m.get("comp", "off"))
+    if kind == "off" or kind not in COMP_PRESETS:
+        return None
+    ratio, attack, release, knee, peak = COMP_PRESETS[kind]
+    thr = clamp(float(m.get("comp_threshold", -18)), -40, 0)
+    makeup = clamp(float(m.get("comp_makeup", 3)), 0, 12)
+    label = "Comp " + COMP_LABEL.get(kind, kind)
+    uri = pick([CALF_COMP], uris)
+    if uri:   # Calf: threshold and make-up are linear gains
+        return uri, label, {"threshold": _db(thr), "ratio": ratio, "attack": attack, "release": release, "makeup": _db(makeup),
+                            "knee": knee, "detection": peak, "stereo_link": 1, "mix": 1.0}
+    uri = pick([X42_COMP], uris)
+    if uri:
+        return uri, label, {"threshold": round(thr, 1), "ratio": ratio, "attack": attack, "release": release, "gain": round(makeup, 1)}
+    uri = pick([ZAM_COMP], uris)
+    if uri:
+        return uri, label, {"thr": round(thr, 1), "rat": ratio, "att": attack, "rel": release, "knee": round(knee * 2, 1), "mak": round(makeup, 1)}
+    uri = pick([LSP_COMP], uris)
+    if uri:
+        return uri, label, {}
+    return None
+
 
 def echo_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
     kind = str(m.get("echo", "off"))
@@ -182,6 +256,10 @@ def reverb_plugin(m: dict, uris: list[str]) -> tuple[str, str, dict] | None:
 
 ECHO_LABEL = dict(ECHO_TYPES)
 REVERB_LABEL = dict(REVERB_TYPES)
+EQ_LABEL = dict(EQ_TYPES)
+COMP_LABEL = dict(COMP_TYPES)
+SLOTS = (("eq", eq_plugin, EQ_TYPES), ("comp", comp_plugin, COMP_TYPES), ("echo", echo_plugin, ECHO_TYPES),
+         ("reverb", reverb_plugin, REVERB_TYPES))          # the chain's order: EQ -> compressor -> echo -> reverb
 
 
 # --------------------------------------------------------------------------- #
@@ -224,7 +302,7 @@ def master_settings(settings: dict) -> dict:
 
 def master_is_on(settings: dict) -> bool:
     m = master_settings(settings)
-    return m.get("echo", "off") != "off" or m.get("reverb", "off") != "off"
+    return any(m.get(key, "off") != "off" for key, _fn, _types in SLOTS)
 
 
 # --------------------------------------------------------------------------- #
@@ -271,7 +349,7 @@ def all_chain_uris(m: dict, uris: list[str] | None = None) -> list[str]:
     later has its parameter table ready and its knobs go live at once instead of reloading the chain."""
     installed = installed_uris() if uris is None else uris
     found: list[str] = []
-    for slot, types in (("echo", ECHO_TYPES), ("reverb", REVERB_TYPES)):
+    for slot, _fn, types in SLOTS:
         for key, _label in types:
             if key == "off":
                 continue
@@ -330,6 +408,10 @@ def describe_master(settings: dict) -> str:
     """Short label for the FX button: 'Tape + Hall', 'Hall', 'off'."""
     m = master_settings(settings)
     parts = []
+    if m.get("eq", "off") != "off":
+        parts.append("EQ" + (" (muted)" if m.get("eq_mute") else ""))
+    if m.get("comp", "off") != "off":
+        parts.append(COMP_LABEL.get(m["comp"], m["comp"]) + (" (muted)" if m.get("comp_mute") else ""))
     if m.get("echo", "off") != "off":
         parts.append(ECHO_LABEL.get(m["echo"], m["echo"]).replace(" Echo", "").replace(" Delay", "")
                      + (" (muted)" if m.get("echo_mute") else ""))
@@ -344,7 +426,7 @@ def stages(m: dict, uris: list[str] | None = None) -> tuple[list[tuple[str, str,
     uris = installed_uris() if uris is None else uris
     out = []
     notes = []
-    for slot, key in ((echo_plugin, "echo"), (reverb_plugin, "reverb")):
+    for key, slot, _types in SLOTS:
         res = slot(m, uris)
         if res is None:
             kind = m.get(key, "off")

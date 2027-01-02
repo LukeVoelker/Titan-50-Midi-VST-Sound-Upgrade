@@ -195,8 +195,10 @@ def check_audio(ctx: dict) -> list[Check]:
     for n in usb_in[:2]:
         twin = [sk for sk in sinks if sk.device_key and sk.device_key == n.device_key]
         if twin:
-            out.append(Check("ok", "Audio", f"{n.display_name}: in and out on one clock", f"guitar presets play through {twin[0].display_name}"
-                             if (ctx.get("settings") or {}).get("guitar_out_same_device", True) else "Guitar out through the interface is OFF in Settings"))
+            on = (ctx.get("settings") or {}).get("guitar_out_interface", False)
+            out.append(Check("ok" if on else "info", "Audio", f"{n.display_name} has its own output",
+                             f"guitar presets play through it ({twin[0].display_name})" if on
+                             else "guitar presets play through the chosen output; if you listen through the interface, turn on Settings -> Guitar out through the interface (one clock, no drift)"))
         else:
             out.append(Check("info", "Audio", f"{n.display_name}: input only", "its clock and the NUC's card run apart: the guitar's delay can drift until a dropout resets it",
                              "an interface with its own output (plugged to the mixer) avoids it; the app replugs a stalled interface by itself"))

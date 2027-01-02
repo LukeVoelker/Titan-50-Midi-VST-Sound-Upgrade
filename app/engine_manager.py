@@ -555,6 +555,7 @@ class EngineManager(QObject):
         self._input_err = 0                      # its dropout counter at the last look
         self._replugs: deque[float] = deque(maxlen=8)
         self._replug_busy = False
+        self._started = time.monotonic()
         self.xruns_10min = 0              # dropouts in the last ten minutes (System check, crash report)
         self.xrun_nodes: dict[str, int] = {}
         self._last_latency_bump = 0.0
@@ -1112,8 +1113,10 @@ class EngineManager(QObject):
         the USB device is still there, USB errors in the kernel log, its dropout counter racing) the interface
         gets a software USB replug - what pulling the cable does by hand - and the links are made again."""
         kit = self._kit or {}
-        if not kit.get("audio_in") or DEMO or not sys.platform.startswith("linux"):
+        if not kit.get("audio_in") or DEMO or not sys.platform.startswith("linux") or not self.settings.get("input_watchdog", True):
             return
+        if now - self._started < 60 or (self._replugs and now - self._replugs[-1] < 40):
+            return                                        # the start (the touch panel's own replug) and our own replugs are noise
         src, _note = self._resolve_source(graph, str(kit["audio_in"]))
         reasons: list[str] = []
         if src is not None:
@@ -1146,8 +1149,11 @@ class EngineManager(QObject):
             r = subprocess.run(["journalctl", "-k", "--since", "-25s", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return []
+        # real trouble only: failed transfers and protocol errors; a plain "reset ... USB device" or an info line from
+        # snd_usb_audio also follows every replug, ours included, and must not start the next one
         return [ln for ln in r.stdout.splitlines()
-                if re.search(r"snd_usb_audio|snd-usb-audio|cannot submit urb|urb status|usb .*: reset (high|full|super)-speed|error -71|error -110|frame .* too late", ln)]
+                if re.search(r"cannot submit urb|urb status -|error -71|error -110|error -32\b|frame \d+ .*too late|"
+                             r"snd_usb_audio.*(?:failed|error|invalid|timeout)|usb_set_interface failed|clock source .* not valid", ln, re.I)]
 
     def _replug_input(self, card: int) -> None:
         self._replug_busy = True
@@ -1187,7 +1193,7 @@ class EngineManager(QObject):
     # ---- linking -----------------------------------------------------------
     def _resolve_sink(self, graph: pw.Graph, kit: dict | None = None) -> tuple[pw.Node | None, str]:
         kit = kit if kit is not None else (self._kit or {})
-        if kit.get("audio_in") and self.settings.get("guitar_out_same_device", True):
+        if kit.get("audio_in") and self.settings.get("guitar_out_interface", False):
             # The guitar comes in through a USB interface: when that interface has an output, play through it.
             # One clock for in and out - no drift between the interface and the NUC's card (which showed as a
             # latency that grew until a dropout reset it) and the shortest path there is.

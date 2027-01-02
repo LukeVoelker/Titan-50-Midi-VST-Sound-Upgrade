@@ -1397,16 +1397,23 @@ class MuteButton(QPushButton):
 
 
 class FXPage(QWidget):
+    """Master effects in the order they run: EQ -> Compressor -> Echo -> Reverb. Every slot has a type, a mute
+    (a bypass: the dry signal passes) and two or three knobs that work live on the running rack; a type change
+    reloads the chain (gapless)."""
+
+    SLOT_KEYS = ("eq", "comp", "echo", "reverb")
+    TITLES = {"eq": "EQ", "comp": "COMP", "echo": "ECHO", "reverb": "REVERB"}
+
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
         self.setObjectName("page")
         self._loading = False
         root = QVBoxLayout(self)
-        root.setContentsMargins(D.px(10), D.px(8), D.px(10), D.px(8))
-        root.setSpacing(D.px(8))
+        root.setContentsMargins(D.px(10), D.px(6), D.px(10), D.px(6))
+        root.setSpacing(D.px(6))
         head = QHBoxLayout()
-        title = QLabel("Master FX  ·  echo → reverb")
+        title = QLabel("Master FX  ·  EQ → Comp → Echo → Reverb")
         title.setObjectName("heading")
         head.addWidget(title)
         head.addStretch(1)
@@ -1417,43 +1424,36 @@ class FXPage(QWidget):
         head.addWidget(self.note, 1)
         root.addLayout(head)
 
-        cols = QHBoxLayout()
-        cols.setSpacing(D.px(10))
-        echo_panel, el = self._panel("ECHO")
-        self.echo_type = QComboBox()
-        self.echo_type.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        for key, label in fxchain.ECHO_TYPES:
-            self.echo_type.addItem(label, key)
-        self.echo_type.currentIndexChanged.connect(lambda _i: self._changed())
-        el.addWidget(self.echo_type)
-        self.echo_time = FXSlider("Time", 40, 1500, 10, lambda v: f"{int(v)} ms", self._changed)
-        self.echo_fb = FXSlider("Feedback", 0, 120, 1, lambda v: ("forever" if int(v) == 100 else f"wash {int(v)} %" if v > 100 else f"{int(v)} %"), self._changed)
-        self.echo_mix = FXSlider("Mix", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
-        for s in (self.echo_time, self.echo_fb, self.echo_mix):
-            el.addWidget(s)
-        el.addStretch(1)
-        cols.addWidget(echo_panel, 1)
-        rev_panel, rl = self._panel("REVERB")
-        self.rev_type = QComboBox()
-        self.rev_type.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        for key, label in fxchain.REVERB_TYPES:
-            self.rev_type.addItem(label, key)
-        self.rev_type.currentIndexChanged.connect(lambda _i: self._changed())
-        rl.addWidget(self.rev_type)
-        self.rev_decay = FXSlider("Decay", 0.2, 10.0, 0.1, lambda v: f"{v:.1f} s", self._changed)
-        self.rev_size = FXSlider("Size", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
-        self.rev_mix = FXSlider("Mix", 0, 100, 1, lambda v: f"{int(v)} %", self._changed)
-        for s in (self.rev_decay, self.rev_size, self.rev_mix):
-            rl.addWidget(s)
-        rl.addStretch(1)
-        cols.addWidget(rev_panel, 1)
-        root.addLayout(cols, 1)
+        self.types: dict[str, QComboBox] = {}
+        self.mutes: dict[str, MuteButton] = {}
+        self.knobs: dict[str, dict[str, FXSlider]] = {}
+        pct = lambda v: f"{int(v)} %"                                              # noqa: E731
+        db = lambda v: f"{int(v):+d} dB"                                           # noqa: E731
+        grid = QGridLayout()
+        grid.setSpacing(D.px(8))
+        grid.addWidget(self._slot("eq", fxchain.EQ_TYPES, [
+            ("eq_low", "Low", -12, 12, 1, db), ("eq_mid", "Mid", -12, 12, 1, db), ("eq_high", "High", -12, 12, 1, db)]), 0, 0)
+        grid.addWidget(self._slot("comp", fxchain.COMP_TYPES, [
+            ("comp_threshold", "Threshold", -40, 0, 1, lambda v: f"{int(v)} dB"), ("comp_makeup", "Make-up", 0, 12, 1, lambda v: f"+{int(v)} dB")]), 0, 1)
+        grid.addWidget(self._slot("echo", fxchain.ECHO_TYPES, [
+            ("echo_time_ms", "Time", 40, 1500, 10, lambda v: f"{int(v)} ms"),
+            ("echo_feedback", "Feedback", 0, 120, 1, lambda v: ("forever" if int(v) == 100 else f"wash {int(v)} %" if v > 100 else f"{int(v)} %")),
+            ("echo_mix", "Mix", 0, 100, 1, pct)]), 1, 0)
+        grid.addWidget(self._slot("reverb", fxchain.REVERB_TYPES, [
+            ("reverb_decay", "Decay", 0.2, 10.0, 0.1, lambda v: f"{v:.1f} s"), ("reverb_size", "Size", 0, 100, 1, pct),
+            ("reverb_mix", "Mix", 0, 100, 1, pct)]), 1, 1)
+        root.addLayout(grid, 1)
+        # the names the rest of the app (and the tests) know
+        self.echo_type, self.rev_type = self.types["echo"], self.types["reverb"]
+        self.echo_mute, self.rev_mute = self.mutes["echo"], self.mutes["reverb"]
+        self.echo_time, self.echo_fb, self.echo_mix = (self.knobs["echo"][k] for k in ("echo_time_ms", "echo_feedback", "echo_mix"))
+        self.rev_decay, self.rev_size, self.rev_mix = (self.knobs["reverb"][k] for k in ("reverb_decay", "reverb_size", "reverb_mix"))
 
         foot = QHBoxLayout()
         foot.setSpacing(D.px(8))
-        foot.addWidget(mk_button("‹ Back", None, lambda: win.show_page("kits"), width=110))
-        foot.addWidget(mk_button("Both off", None, self._all_off, width=120))
-        self.hint = QLabel("Knobs work live; changing a type reloads the chain")
+        foot.addWidget(mk_button("‹ Back", None, lambda: win.show_page("kits"), width=100))
+        foot.addWidget(mk_button("All off", None, self._all_off, width=100))
+        self.hint = QLabel("Knobs work live · a type reloads the chain · the speaker mutes one effect")
         self.hint.setObjectName("stat")
         self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1469,28 +1469,38 @@ class FXPage(QWidget):
         self._live_timer.setInterval(40)
         self._live_timer.timeout.connect(self._live)
         self._running: list[tuple[str, str, dict, bool]] | None = None    # the chain the rack was started with
-        self._mutes = {"echo": False, "reverb": False}
+        self._mutes = {k: False for k in self.SLOT_KEYS}
 
-    def _panel(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+    def _slot(self, key: str, types: list[tuple[str, str]], specs: list) -> QFrame:
+        """One effect: title, mute and type on the first line, its knobs below."""
         panel = QFrame()
         panel.setObjectName("panel")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(D.px(12), D.px(8), D.px(12), D.px(8))
-        lay.setSpacing(D.px(6))
+        lay.setContentsMargins(D.px(10), D.px(6), D.px(10), D.px(6))
+        lay.setSpacing(D.px(4))
         head = QHBoxLayout()
-        head.setSpacing(D.px(8))
-        h = QLabel(title)
+        head.setSpacing(D.px(6))
+        h = QLabel(self.TITLES[key])
         h.setObjectName("heading")
+        h.setFixedWidth(D.px(72))
         head.addWidget(h)
-        mute = MuteButton(lambda: self._toggle_mute(title))
+        mute = MuteButton(lambda _=False, k=key: self._toggle_mute(k))
         head.addWidget(mute)
-        head.addStretch(1)
+        combo = QComboBox()
+        combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for k, label in types:
+            combo.addItem(label, k)
+        combo.currentIndexChanged.connect(lambda _i, k=key: self._type_changed(k))
+        head.addWidget(combo, 1)
         lay.addLayout(head)
-        if title == "ECHO":
-            self.echo_mute = mute
-        else:
-            self.rev_mute = mute
-        return panel, lay
+        knobs: dict[str, FXSlider] = {}
+        for skey, label, lo, hi, step, fmt in specs:
+            sl = FXSlider(label, lo, hi, step, fmt, self._changed)
+            knobs[skey] = sl
+            lay.addWidget(sl)
+        lay.addStretch(1)
+        self.types[key], self.mutes[key], self.knobs[key] = combo, mute, knobs
+        return panel
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
@@ -1499,17 +1509,12 @@ class FXPage(QWidget):
     def load(self) -> None:
         m = fxchain.master_settings(self.win.settings)
         self._loading = True
-        self.echo_type.setCurrentIndex(max(0, self.echo_type.findData(m["echo"])))
-        self.rev_type.setCurrentIndex(max(0, self.rev_type.findData(m["reverb"])))
-        self.echo_time.set_value(m["echo_time_ms"])
-        self.echo_fb.set_value(m["echo_feedback"])
-        self.echo_mix.set_value(m["echo_mix"])
-        self.rev_decay.set_value(m["reverb_decay"])
-        self.rev_size.set_value(m["reverb_size"])
-        self.rev_mix.set_value(m["reverb_mix"])
-        self._mutes = {"echo": bool(m.get("echo_mute")), "reverb": bool(m.get("reverb_mute"))}
-        self.echo_mute.set_muted(self._mutes["echo"])
-        self.rev_mute.set_muted(self._mutes["reverb"])
+        for key in self.SLOT_KEYS:
+            self.types[key].setCurrentIndex(max(0, self.types[key].findData(m.get(key, "off"))))
+            for skey, sl in self.knobs[key].items():
+                sl.set_value(m.get(skey, fxchain.DEFAULT_MASTER.get(skey, 0)))
+            self._mutes[key] = bool(m.get(key + "_mute"))
+            self.mutes[key].set_muted(self._mutes[key])
         if self._running is None:
             self._running = fxchain.stages(m)[0] if fxchain.master_is_on(self.win.settings) else []
         # Carla's parameter numbering per plugin comes from lv2info: fetched once for every type of every slot,
@@ -1530,33 +1535,47 @@ class FXPage(QWidget):
         m = m or self.current()
         threading.Thread(target=lambda: fxchain.warm_param_indices(fxchain.all_chain_uris(m)), name="lv2info", daemon=True).start()
 
+    def _type_changed(self, key: str) -> None:
+        if self._loading:
+            return
+        if key == "eq":                                  # an EQ type is a starting point for the three knobs
+            preset = fxchain.EQ_PRESETS.get(self.types["eq"].currentData())
+            if preset:
+                self._loading = True
+                for skey, v in zip(("eq_low", "eq_mid", "eq_high"), preset):
+                    self.knobs["eq"][skey].set_value(v)
+                self._loading = False
+        self._changed()
+
     def _changed(self) -> None:
         if self._loading:
             return
         self._live_timer.start()
         self._debounce.start()
 
-    def _toggle_mute(self, title: str) -> None:
-        key = "echo" if title == "ECHO" else "reverb"
+    def _toggle_mute(self, key: str) -> None:
+        key = {"ECHO": "echo", "REVERB": "reverb", "EQ": "eq", "COMP": "comp"}.get(key, key)
         self._mutes[key] = not self._mutes[key]
-        (self.echo_mute if key == "echo" else self.rev_mute).set_muted(self._mutes[key])
+        self.mutes[key].set_muted(self._mutes[key])
         self._changed()
 
     def _all_off(self) -> None:
-        self.echo_type.setCurrentIndex(0)
-        self.rev_type.setCurrentIndex(0)
+        self._loading = True
+        for key in self.SLOT_KEYS:
+            self.types[key].setCurrentIndex(0)
+        self._loading = False
         self._debounce.stop()
         self.apply()
 
     def current(self) -> dict:
-        return {
-            "echo": self.echo_type.currentData(), "echo_time_ms": int(self.echo_time.value()),
-            "echo_feedback": int(self.echo_fb.value()), "echo_mix": int(self.echo_mix.value()),
-            "echo_mute": bool(self._mutes["echo"]),
-            "reverb": self.rev_type.currentData(), "reverb_decay": round(self.rev_decay.value(), 1),
-            "reverb_size": int(self.rev_size.value()), "reverb_mix": int(self.rev_mix.value()),
-            "reverb_mute": bool(self._mutes["reverb"]),
-        }
+        out: dict = {}
+        for key in self.SLOT_KEYS:
+            out[key] = self.types[key].currentData()
+            out[key + "_mute"] = bool(self._mutes[key])
+            for skey, sl in self.knobs[key].items():
+                v = sl.value()
+                out[skey] = round(v, 1) if skey == "reverb_decay" else int(v)
+        return out
 
     def _live(self) -> bool:
         """Send what changed to the running rack: parameter values and mute (bypass). Only when the chain's
@@ -2045,7 +2064,7 @@ class SettingsPage(QWidget):
 
         left = column("Sound and instrument")
         self.r_output = add(left, SettingRow("Audio output", self._pick_sink))
-        self.r_gtr_out = add(left, SettingRow("Guitar out through the interface", lambda: self._flip("guitar_out_same_device", self.r_gtr_out), toggle=True))
+        self.r_gtr_out = add(left, SettingRow("Guitar out through the interface", lambda: self._flip("guitar_out_interface", self.r_gtr_out), toggle=True))
         self.r_replug = add(left, SettingRow("Replug the audio interface", lambda: win.toast(win.engine.replug_input(), 5000), value="USB, by software"))
         self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
         self.r_kbdrums = add(left, SettingRow("Keyboard plays drums", self._pick_keyboard_drums))
@@ -2103,7 +2122,7 @@ class SettingsPage(QWidget):
         self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
-        self.r_gtr_out.set_on(bool(s.get("guitar_out_same_device", True)))
+        self.r_gtr_out.set_on(bool(s.get("guitar_out_interface", False)))
         self.r_vis.set_on(s.get("show_visualizer", True))
         self.r_cursor.set_on(s.get("hide_cursor", True))
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"

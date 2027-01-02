@@ -465,10 +465,10 @@ handover.
 
 ## The guitar interface: one clock, and a replug by itself
 
-A guitar preset takes the guitar in through the USB interface and, when that interface has an output of its own,
-plays through it too (Settings → *Guitar out through the interface*, on by default): one clock for in and out. Two
-clocks (the interface's and the NUC's sound card's) run apart, which showed as a guitar delay that grew over minutes
-until a dropout reset it. When the interface stops delivering (its stream in error or gone, USB errors in the
+A guitar preset takes the guitar in through the USB interface and plays through the chosen output like everything
+else. If you listen through the interface's own output instead, turn on Settings → *Guitar out through the
+interface*: one clock for in and out. Two clocks (the interface's and the NUC's sound card's) run apart, which
+showed as a guitar delay that grew over minutes until a dropout reset it. When the interface stops delivering (its stream in error or gone, USB errors in the
 kernel log, its dropout counter racing) the app re-plugs it over USB by software, the way a cable pull does
 (`kiosk/soundjam-usbreset`, at most three times in ten minutes), and links it again; Settings → *Replug the audio
 interface* does it on demand. The System check says whether the interface has its own output.

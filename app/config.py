@@ -79,7 +79,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "titan": r"simmons|titan",
     },
     "volume_step": 0.05,
-    "guitar_out_same_device": True,     # guitar presets play through the interface's own output when it has one: one clock, no drift
+    "guitar_out_interface": False,      # guitar presets play through the interface's own output (one clock, no drift) - only when
+                                        # that output is what you listen to; off, the sound goes where everything else goes
     # ---- MIDI ------------------------------------------------------------
     # Every hardware MIDI input matching this regex is merged (Titan 50, a
     # keyboard, both). "." = everything except loopback/virtual ports.
