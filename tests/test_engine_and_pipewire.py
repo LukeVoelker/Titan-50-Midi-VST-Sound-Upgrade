@@ -295,6 +295,78 @@ class KitsFile(unittest.TestCase):
         config.save_settings(s)
 
 
+class OutputModes(unittest.TestCase):
+    """auto: the jack when something is plugged in, else the screen's speakers; both: the combined output; hdmi."""
+
+    @staticmethod
+    def node(i, name, cls, **extra):
+        props = {"node.name": name, "media.class": cls, **extra}
+        return {"id": i, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": props}}
+
+    @staticmethod
+    def device(i, available):
+        routes = [{"index": 0, "direction": "Output", "name": "analog-output-headphones", "description": "Headphones", "available": available},
+                  {"index": 1, "direction": "Input", "name": "analog-input-mic", "description": "Microphone", "available": "no"}]
+        return {"id": i, "type": "PipeWire:Interface:Device", "info": {"props": {"device.name": "alsa_card.pci-0000_00_1b.0"},
+                                                                       "params": {"EnumRoute": routes, "Route": [routes[0]]}}}
+
+    def graph(self, jack="yes", hdmi=True, both=False):
+        import pipewire as pw
+        objs = [self.device(5, jack),
+                self.node(10, "alsa_output.pci-0000_00_1b.0.analog-stereo", "Audio/Sink", **{"device.id": 5, "node.description": "Built-in Audio Analog Stereo"})]
+        if hdmi:
+            objs.append(self.node(11, "alsa_output.pci-0000_00_03.0.hdmi-stereo", "Audio/Sink", **{"node.description": "HDMI / DisplayPort"}))
+        if both:
+            objs.append(self.node(12, "soundjam_both", "Audio/Sink", **{"node.description": "Jack + screen speakers"}))
+        return pw._parse_dump(objs)
+
+    def manager(self, output):
+        from engine_manager import EngineManager
+        import config
+        s = config.load_settings()
+        s["audio_output"] = output
+        return EngineManager(s)
+
+    def test_routes_and_jack_sense_are_read(self):
+        import pipewire as pw
+        g = self.graph("no")
+        analog = g.nodes[10]
+        self.assertEqual([r["name"] for r in g.output_routes(analog)], ["analog-output-headphones"])
+        self.assertTrue(g.output_routes(analog)[0]["active"])
+        self.assertEqual(g.jack_state(analog), "unplugged")
+        self.assertEqual(self.graph("yes").jack_state(analog), "plugged")
+        self.assertEqual(self.graph("unknown").jack_state(analog), "unknown")
+        self.assertIn("jack: unplugged", pw.routes_text(g))
+
+    def test_auto_follows_the_jack(self):
+        em = self.manager("auto")
+        self.assertEqual(em._resolve_sink(self.graph("yes"), {})[0].id, 10, "plugged: the jack")
+        self.assertEqual(em._resolve_sink(self.graph("no"), {})[0].id, 11, "nothing in the jack: the screen's speakers")
+        self.assertEqual(em._resolve_sink(self.graph("unknown"), {})[0].id, 10, "no jack sense: the jack")
+        self.assertEqual(em._resolve_sink(self.graph("no", hdmi=False), {})[0].id, 10, "no screen audio: the jack")
+
+    def test_both_hdmi_and_analog_modes(self):
+        self.assertEqual(self.manager("both")._resolve_sink(self.graph(both=True), {})[0].id, 12)
+        sink, note = self.manager("both")._resolve_sink(self.graph(), {})
+        self.assertEqual(sink.id, 10)
+        self.assertIn("not there yet", note)
+        self.assertEqual(self.manager("hdmi")._resolve_sink(self.graph(), {})[0].id, 11)
+        self.assertEqual(self.manager("analog")._resolve_sink(self.graph("no"), {})[0].id, 10, "analog never drifts to HDMI")
+
+    def test_old_default_becomes_auto_once(self):
+        import config
+        s = config.load_settings()
+        s["audio_output"], s["audio_output_auto_once"] = "analog", False
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["audio_output"], "auto")
+        s = config.load_settings()
+        s["audio_output"] = "analog"                      # chosen on purpose now: stays
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["audio_output"], "analog")
+        s["audio_output"] = "auto"
+        config.save_settings(s)
+
+
 class PerPresetLatency(unittest.TestCase):
     """A preset's own block-size floor, the global setting and a remembered step-up; every guitar preset at 256+."""
 

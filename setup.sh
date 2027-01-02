@@ -602,6 +602,8 @@ as_user mkdir -p "$HOME_DIR/.config/pipewire/pipewire.conf.d" "$HOME_DIR/.config
                  "$HOME_DIR/drumkits" "$HOME_DIR/instruments" "$HOME_DIR/chains"
 install -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" -m 644 "$SRC_DIR/config/pipewire/99-soundjam.conf" \
         "$HOME_DIR/.config/pipewire/pipewire.conf.d/99-soundjam.conf"
+install -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" -m 644 "$SRC_DIR/config/pipewire/30-soundjam-both.conf" \
+        "$HOME_DIR/.config/pipewire/pipewire.conf.d/30-soundjam-both.conf"     # jack + screen speakers together
 WP_VER="$(wireplumber --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1 || echo 0.4)"
 if [ "${WP_VER%%.*}" -ge 1 ] || [ "${WP_VER#*.}" -ge 5 ] 2>/dev/null; then
     as_user mkdir -p "$HOME_DIR/.config/wireplumber/wireplumber.conf.d"

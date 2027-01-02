@@ -318,6 +318,13 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
         section("Crash leftovers: core dumps, apport files (root helper)", _cmd(["sudo", "-n", CRASHINFO, "dumps"], 40) if os.path.exists(CRASHINFO)
                 else "helper not installed yet (soundjam update installs it)")
         section("Audio: wpctl status", _cmd(["wpctl", "status"], 10))
+        try:
+            import pipewire as _pw
+            section("Audio: outputs, their routes and jack sense (pw-dump devices)", _pw.routes_text(_pw.dump()))
+        except Exception as exc:  # noqa: BLE001
+            section("Audio: outputs, their routes and jack sense", f"not available: {exc}")
+        section("Audio: mixer controls of the NUC's cards (amixer)", "\n".join(
+            f"--- card {c} ---\n" + _cmd(["amixer", "-c", str(c), "scontents"], 6) for c in range(0, 3)))
         section("PipeWire: forced settings (pw-metadata)", _cmd(["pw-metadata", "-n", "settings", "0"], 6))
         section("PipeWire: nodes, block sizes, latencies, links (pw-dump)", pipewire_topology(_cmd(["pw-dump"], 15)))
         section("PipeWire: load per node (pw-top: QUANT = block, BUSY = time per block, B/Q over 1 = too slow, ERR = dropouts)",

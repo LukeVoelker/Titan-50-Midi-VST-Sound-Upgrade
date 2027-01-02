@@ -178,6 +178,10 @@ def check_audio(ctx: dict) -> list[Check]:
         d = g.default_sink()
         out.append(Check("ok", "Audio", f"output: {d.display_name if d else sinks[0].display_name}",
                          f"{len(sinks)} outputs: " + ", ".join(s.display_name for s in sinks[:4])))
+    routes = pw.routes_text(g)
+    if routes:
+        mode = (ctx.get("settings") or {}).get("audio_output", "auto")
+        out.append(Check("ok", "Audio", f"output mode: {mode} (Settings -> Audio output)", routes[:400]))
     titan = [n for n in g.nodes.values() if "titan" in n.name.lower() or "simmons" in n.name.lower()]
     if titan:
         out.append(Check("ok", "Audio", "Titan 50 USB audio connected"))

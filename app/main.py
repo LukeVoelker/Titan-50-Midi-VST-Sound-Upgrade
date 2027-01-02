@@ -2108,14 +2108,17 @@ class SettingsPage(QWidget):
 
     # ---- values ------------------------------------------------------------
     def _sink_entries(self) -> list[tuple[str, str]]:
-        entries = [("analog", "NUC 3.5 mm / HDMI (auto)"), ("titan", "Titan 50 USB (auto)")]
+        entries = [("auto", "Jack when plugged, else screen speakers"), ("analog", "NUC 3.5 mm jack"),
+                   ("hdmi", "Screen speakers (HDMI)"), ("both", "Jack + screen speakers together"), ("titan", "Titan 50 USB")]
         for _id, name, desc in self.win.engine.known_sinks()[:4]:
+            if name == "soundjam_both" or "pci-" in name:
+                continue                                   # the modes above cover the NUC's own outputs
             entries.append((name, (desc or name)[:34]))
         return entries
 
     def refresh(self) -> None:
         s = self.win.settings
-        current = s.get("audio_output", "analog")
+        current = s.get("audio_output", "auto")
         self.r_output.set_value(dict(self._sink_entries()).get(current, str(current)))
         exact = s.get("midi_input_exact") or ""
         self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")

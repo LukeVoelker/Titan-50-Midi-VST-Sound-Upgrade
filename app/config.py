@@ -100,13 +100,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
     # Fixed on the NUC's 3.5 mm jack ("analog"); "titan" or an explicit PipeWire
     # node.name are still accepted in settings.json for other setups.
-    "audio_output": "analog",
+    "audio_output": "auto",
+    "audio_output_auto_once": False,    # the old default "analog" becomes "auto" once (the NUC's screen has speakers)
     "sink_patterns": {
         # Regular expressions (case-insensitive) against node.name / description /
         # nick; a list is tried in order.
         "titan": r"simmons|titan",
-        "analog": [r"alsa_output\.pci-.*analog", r"alsa_output\.pci-", r"alsa_output\.(?!usb)"],
+        "analog": [r"alsa_output\.pci-.*analog", r"alsa_output\.pci-(?!.*hdmi)", r"alsa_output\.(?!usb)(?!.*hdmi)"],
+        "hdmi": [r"alsa_output\.pci-.*hdmi", r"alsa_output\..*hdmi"],          # the screen's speakers
+        "both": [r"^soundjam_both$"],                                        # config/pipewire/30-soundjam-both.conf
     },
+    # audio_output: "auto" = the jack when something is plugged into it, else the screen's speakers over HDMI;
+    # "analog" = the 3.5 mm jack; "hdmi" = the screen; "both" = jack + screen together; "titan"; or a node name
     "fallback_to_default_sink": True,   # if the preferred sink is absent, use the default one
     "master_fx": "off",                 # global effects chain name (fx-*.carxp) or "off"
     # ---- startup -----------------------------------------------------------
@@ -250,6 +255,9 @@ def load_settings() -> dict[str, Any]:
         except (TypeError, ValueError):
             by_type[kind] = "auto"
     merged["latency_by_type"] = by_type
+    if merged.get("audio_output") == "analog" and not merged.get("audio_output_auto_once"):
+        merged["audio_output"] = "auto"                     # saved from the old default, never chosen: jack when plugged, else screen
+    merged["audio_output_auto_once"] = True
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less

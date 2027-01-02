@@ -129,6 +129,7 @@ class Graph:
     links: list[Link] = field(default_factory=list)
     client_pids: dict[int, int] = field(default_factory=dict)   # client id -> pid
     default_sink_name: str | None = None
+    routes: dict[int, list[dict]] = field(default_factory=dict)  # device id -> its routes (ports): name, direction, available, active
 
     # -- queries ------------------------------------------------------------
     def nodes_for_pids(self, pids: Iterable[int]) -> list[Node]:
@@ -166,6 +167,25 @@ class Graph:
             if any(rx.search(s or "") for s in (n.name, n.description, n.nick)):
                 return n
         return None
+
+    def output_routes(self, sink: Node | None) -> list[dict]:
+        """The output routes (ports) of the device behind a sink: headphones, line out, speaker, HDMI... with what
+        the hardware reports about them (available yes / no / unknown = jack sense) and which one is active."""
+        if sink is None or sink.device_id is None:
+            return []
+        return [r for r in self.routes.get(sink.device_id, []) if str(r.get("direction", "")).lower().startswith("out")]
+
+    def jack_state(self, sink: Node | None) -> str:
+        """'plugged' / 'unplugged' / 'unknown': is something in the analog jack (headphones / line-out route)?"""
+        for r in self.output_routes(sink):
+            name = f"{r.get('name', '')} {r.get('description', '')}".lower()
+            if "headphone" in name or "lineout" in name or "line-out" in name or "line out" in name:
+                av = str(r.get("available", "unknown")).lower()
+                if av == "yes":
+                    return "plugged"
+                if av == "no":
+                    return "unplugged"
+        return "unknown"
 
     def input_device_sinks(self) -> list[Node]:
         """The outputs built into USB input interfaces: the guitar interface's headphone jack, the Behringer's
@@ -287,6 +307,18 @@ def _parse_dump(objects: list[dict]) -> Graph:
                 device_id=dev,
                 driver=bool(props.get("node.driver", False)),
             )
+        elif typ == "PipeWire:Interface:Device":
+            params = info.get("params") or {}
+            active = {str(r.get("name")) for r in (params.get("Route") or []) if isinstance(r, dict)}
+            routes = []
+            for r in (params.get("EnumRoute") or []):
+                if not isinstance(r, dict):
+                    continue
+                routes.append({"name": str(r.get("name", "")), "description": str(r.get("description", "")),
+                               "direction": str(r.get("direction", "")), "available": str(r.get("available", "unknown")),
+                               "active": str(r.get("name")) in active})
+            if routes:
+                g.routes[int(oid)] = routes
         elif typ == "PipeWire:Interface:Port":
             direction = str(info.get("direction") or props.get("port.direction") or "")
             direction = "in" if direction.startswith("in") else "out"
@@ -393,6 +425,20 @@ def unlink(link_id: int) -> None:
 # --------------------------------------------------------------------------- #
 
 _demo_volume = {"vol": 0.7, "muted": False}
+
+
+def routes_text(graph: Graph) -> str:
+    """One line per output route of the NUC's own outputs, for the System check and the report: what the hardware
+    says about the jacks (the analog jack's sense, HDMI's presence) and which route each sink uses."""
+    lines = []
+    for n in sorted(graph.sinks(), key=lambda n: n.name):
+        rs = graph.output_routes(n)
+        if not rs:
+            lines.append(f"{n.display_name} ({n.name}): no route information")
+            continue
+        parts = [f"{r['description'] or r['name']}: {'active, ' if r['active'] else ''}{r['available']}" for r in rs]
+        lines.append(f"{n.display_name} ({n.name}): " + "; ".join(parts) + f"   jack: {graph.jack_state(n)}")
+    return "\n".join(lines)
 
 
 def set_default_sink(node_id: int) -> None:

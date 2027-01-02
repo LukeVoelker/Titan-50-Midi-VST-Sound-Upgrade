@@ -42,7 +42,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
   (a Settings row with the network and signal, a chooser, the password on the screen) and signal bars at the top right.
 * **Tuner** in the guitar pane (x42 Tuna through jalv, fed from the guitar interface).
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
-* Output is fixed on the NUC's 3.5 mm jack (changeable in `settings.json` or Settings if you ever need the Titan's USB audio).
+* Output: Settings → *Audio output* - **auto** (the 3.5 mm jack when something is plugged into it, else the screen's speakers over HDMI; the jack's own sense decides, checked every few seconds), **NUC 3.5 mm jack**, **Screen speakers (HDMI)**, **Jack + screen speakers together** (a combined PipeWire output, `config/pipewire/30-soundjam-both.conf`, one block of extra delay on that output), or the Titan 50's USB audio. The System check lists the outputs with their jack sense.
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
   (synthesised with sfizz oscillators, or your own samples via `soundjam sfz <folder>`).
 * **Boot splash** with the SoundJam logo and a loading bar (Plymouth at boot, in-app while audio starts),

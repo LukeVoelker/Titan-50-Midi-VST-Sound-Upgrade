@@ -1356,12 +1356,39 @@ class EngineManager(QObject):
         interfaces - the guitar interface's headphone jack, the Behringer's line out - sit inside the box with
         nothing plugged in, so the app never picks one by itself, never falls back to one and never honours a
         saved choice of one; Settings -> Audio output "titan" is the one deliberate exception."""
-        pref = str(self.settings.get("audio_output", "analog"))
+        pref = str(self.settings.get("audio_output", "auto"))
         patterns = self.settings.get("sink_patterns", {})
-        pattern = patterns.get(pref)
         playable = graph.playable_sinks()
         playable_ids = {n.id for n in playable}
         sink = None
+        note = ""
+
+        def first(key: str) -> pw.Node | None:
+            pats = patterns.get(key) or []
+            for pat in (pats if isinstance(pats, list) else [pats]):
+                hit = graph.find_sink(pat, playable)
+                if hit is not None:
+                    return hit
+            return None
+
+        if pref == "auto":
+            # the jack when something is plugged into it (the analog route's jack sense), else the screen's speakers
+            analog, hdmi = first("analog"), first("hdmi")
+            state = graph.jack_state(analog)
+            choice = hdmi if (state == "unplugged" and hdmi is not None) else (analog or hdmi)
+            if choice is not None:
+                where = "the screen's speakers (nothing in the jack)" if choice is hdmi and choice is not analog else "the jack"
+                if choice.id != self._last_sink_id:
+                    log.info("audio output auto: %s -> %s (jack %s)", where, choice.display_name, state)
+                return choice, ""
+            pref = "analog"
+        if pref == "both":
+            both = first("both")
+            if both is not None:
+                return both, ""
+            note = "jack + screen together is not there yet (Settings -> Restart audio, or a reboot) - using the jack; "
+            pref = "analog"
+        pattern = patterns.get(pref)
         if pattern:
             pool = graph.sinks() if pref == "titan" else playable
             for pat in (pattern if isinstance(pattern, list) else [pattern]):
@@ -1371,8 +1398,8 @@ class EngineManager(QObject):
         else:
             sink = next((n for n in playable if n.name == pref), None) or graph.find_sink(re.escape(pref), playable)
         if sink is not None:
-            return sink, ""
-        label = {"titan": "Titan 50 USB audio", "analog": "3.5 mm jack"}.get(pref, pref)
+            return sink, note.rstrip("; ")
+        label = {"titan": "Titan 50 USB audio", "analog": "3.5 mm jack", "hdmi": "screen speakers (HDMI)"}.get(pref, pref)
         boxed = next((n for n in graph.input_device_sinks() if n.name == pref), None)
         if boxed is not None:
             label = f"{boxed.display_name} (an input interface's own output: never used)"
