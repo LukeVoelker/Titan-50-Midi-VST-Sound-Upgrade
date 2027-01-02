@@ -785,7 +785,7 @@ class Engine:
             elif kind == "links":
                 self.links(cmd.get("ports") or {})
             elif kind == "load":
-                keys = ("offset", "gain_db", "pan", "mute", "solo", "eq", "name")
+                keys = ("offset", "gain_db", "pan", "mute", "solo", "eq", "name", "comp", "send_echo", "send_reverb", "bus", "fx")
                 self.emit(self.load(str(cmd["id"]), str(cmd["path"]), **{k: cmd[k] for k in keys if k in cmd}))
             elif kind == "unload":
                 self.unload(str(cmd["id"]))

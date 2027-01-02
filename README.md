@@ -463,6 +463,21 @@ and kdump, which held 320 MB of the 4 GB for a crash kernel. The kernel prints n
 (`loglevel=1`, no systemd status lines): the touch panel's driver used to complain on the console during the splash
 handover.
 
+## Effects
+
+**Master FX** (the FX tab, live on everything that plays): four slots in the order they run, **EQ → Compressor →
+Echo → Reverb**. Each has a type (EQ: Flat / Warm / Bright / Scoop / Radio as starting points for its Low / Mid / High
+knobs; Compressor: Glue / Punch / Squash / Limiter with Threshold and Make-up), a speaker icon that mutes just that
+effect (a true bypass: the dry signal passes), and knobs that work live on the running rack; a type change reloads
+the chain without a gap. Calf plugins first, x42 / Zam / LSP as fallbacks.
+
+**The recorder and looper** have their own insert effects: **EQ, Compressor, Chorus, Flanger, Phaser**, in any
+order, on a track (Layer → Effects), on a bus (Bus → Effects) and on the master (Master → Chain, before its
+compressor). The chain dialog shows them as boxes left to right in the order they run; **+** adds one at the end,
+a tap on a box shows its knobs, the footer mutes, moves (Earlier / Later) or removes it. Everything applies live
+while playing; the exported mix carries it all. The DSP is SoundJam's own (numpy), block-exact across block
+boundaries.
+
 ## The guitar interface: one clock, and a replug by itself
 
 A guitar preset takes the guitar in through the USB interface and plays through the chosen output like everything

@@ -21,6 +21,7 @@ import config  # noqa: E402
 import fxchain  # noqa: E402
 import main  # noqa: E402
 import tracks as tr  # noqa: E402
+import tracks_session  # noqa: E402
 import tracks_ui  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -81,7 +82,8 @@ class Actions(unittest.TestCase):
         import reports
         win = self.win
         fake = tempfile.mkdtemp(prefix="soundjam-fakeremote-")
-        os.environ["SOUNDJAM_CONFIG_DIR"] = str(config.CONFIG_DIR)   # the connect job (a child process) must use our dir
+        os.environ["SOUNDJAM_CONFIG_DIR"] = str(reports.REPORTS_DIR.parent)   # the connect job (a child process) must
+        os.environ["SOUNDJAM_REPORTS_FAKE_REMOTE"] = fake                      # write the state where this process reads it
         reports.save_state({})
         reports.FAKE_REMOTE = None
         win.show_page("settings")
@@ -116,9 +118,64 @@ class Actions(unittest.TestCase):
         win.show_page("settings")
         pump(100)
         win.settings_page.refresh()
-        self.assertIn("demo", win.settings_page.r_share._value)
+        self.assertIn("demo", win.settings_page.r_share._value,
+                      f"state {reports.STATE_FILE}: {reports.load_state()} fake={reports.FAKE_REMOTE} log={list(win.job.log)[-3:]}")
         d.accept()
         pump(50)
+
+    # ---- effect chains -----------------------------------------------------------
+    def test_chain_dialog_adds_moves_mutes_removes(self):
+        """The + box adds effects in order, the footer moves / mutes / removes them, knobs apply live and save on
+        release, and the track / bus / master dialogs open it."""
+        win, s = self.win, self.win.tracks
+        song = s.new_song("loop", "Chain take")
+        add_layer(s, "Keys")
+        applied: list = []
+        d = tracks_ui.ChainDialog(win, win, "Keys: effects", [], lambda items, save=True: applied.append((items, save)))
+        orig = main.ListDialog.pick
+        try:
+            main.ListDialog.pick = staticmethod(lambda *a, **k: "chorus")
+            d._add()
+            main.ListDialog.pick = staticmethod(lambda *a, **k: "eq")
+            d._add()
+            main.ListDialog.pick = staticmethod(lambda *a, **k: "phaser")
+            d._add()
+        finally:
+            main.ListDialog.pick = orig
+        self.assertEqual([i["type"] for i in d.items], ["chorus", "eq", "phaser"])
+        self.assertEqual(d.sel, 2)
+        self.assertTrue(d._rows, "the phaser's knobs are shown")
+        d._set_param("mix", 80, save=False)
+        self.assertEqual(applied[-1][1], False)
+        self.assertEqual(applied[-1][0][2]["mix"], 80.0)
+        d._move(-1)
+        self.assertEqual([i["type"] for i in d.items], ["chorus", "phaser", "eq"])
+        self.assertEqual(d.sel, 1)
+        d._mute()
+        self.assertFalse(d.items[1]["on"])
+        self.assertEqual(d.mute_btn.text(), "Unmute")
+        d._remove()
+        self.assertEqual([i["type"] for i in d.items], ["chorus", "eq"])
+        self.assertTrue(applied[-1][1])
+        d.close()
+        # the real thing: the track's chain reaches the session and the engine's mix
+        tid = song.tracks[0].id
+        s.set_track(tid, fx=[{"type": "flanger", "mix": 60}])
+        self.assertEqual(s.song.get(tid).fx[0]["type"], "flanger")
+        self.assertIn("fx", tracks_session._mix_kwargs(s.song.get(tid)))
+        s.set_bus("a", fx=[{"type": "eq", "low": 3}])
+        self.assertEqual(s.song.buses["a"]["fx"][0]["low"], 3.0)
+        s.set_master(fx=[{"type": "phaser"}])
+        self.assertIn("chain: Phaser", tr.describe_master(s.song.master))
+        td = tracks_ui.TrackDialog(win, win, s, tid)
+        self.assertTrue(any(b.text() == "Effects" for b in td.findChildren(main.QPushButton)))
+        td.close()
+        md = tracks_ui.MasterDialog(win, win, s)
+        self.assertTrue(any(b.text() == "Chain" for b in md.findChildren(main.QPushButton)))
+        md.close()
+        bd = tracks_ui.BusDialog(win, win, s, "a")
+        self.assertTrue(any(b.text() == "Effects" for b in bd.findChildren(main.QPushButton)))
+        bd.close()
 
     # ---- demos ---------------------------------------------------------------
     def test_demos_delete_rename_star_and_list(self):

@@ -1327,7 +1327,7 @@ class FXSlider(QWidget):
         lay.setSpacing(D.px(8))
         self.lbl = QLabel(label)
         self.lbl.setObjectName("stat")
-        self.lbl.setFixedWidth(D.px(74))
+        self.lbl.setFixedWidth(D.px(84))
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.slider.setRange(0, int(round((hi - lo) / step)))
@@ -4078,6 +4078,9 @@ def main() -> int:
                                   ("options", lambda: tracks_ui.OptionsDialog(win, win.record_page)),
                                   ("source", lambda: tracks_ui.SourceDialog(win, win.tracks)),
                                   ("crash", lambda: tracks_ui.CrashReportDialog(win)),
+                                  ("chain", lambda: tracks_ui.ChainDialog(win, win, "Drums 1: effects",
+                                                                          [{"type": "eq", "low": 3}, {"type": "chorus"}, {"type": "comp", "on": False}],
+                                                                          lambda items, save=True: None)),
                                   ("mix", lambda: tracks_ui.MixDialog(win, win.record_page)),
                                   ("keyboard", lambda: tracks_ui.TextDialog(win, "Track name", "Vocals"))):
                     d = dlg()

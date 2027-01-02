@@ -33,7 +33,7 @@ log = logging.getLogger("soundjam.tracks_session")
 def _mix_kwargs(t: tr.Track) -> dict:
     return {"gain_db": t.gain_db, "pan": t.pan, "mute": t.mute, "solo": t.solo,
             "eq": {"low": t.eq.low, "mid": t.eq.mid, "high": t.eq.high}, "offset": t.offset, "name": t.name,
-            "comp": t.comp, "send_echo": t.send_echo, "send_reverb": t.send_reverb, "bus": t.bus}
+            "comp": t.comp, "send_echo": t.send_echo, "send_reverb": t.send_reverb, "bus": t.bus, "fx": t.fx}
 
 
 def usable_source(node_name: str, display_name: str = "") -> bool:
@@ -375,6 +375,8 @@ class TracksSession:
                     t.bus = str(v) if str(v) in ("master",) + tr.BUS_KEYS else "master"
                 elif k == "offset":
                     t.offset = int(v)
+                elif k == "fx":
+                    t.fx = tr.clean_fx(v)
             song.touch()
             if save:
                 song.save()
@@ -529,37 +531,45 @@ class TracksSession:
                 self.client.set_region(song.start, song.end or (song.length() + song.start))
         self.on_change()
 
-    def set_master(self, **kw) -> None:
+    def set_master(self, save: bool = True, **kw) -> None:
         with self.lock:
             if self.song is None:
                 return
+            if "fx" in kw:
+                kw["fx"] = tr.clean_fx(kw["fx"])
             self.song.master.update(kw)
             self.song.touch()
-            self.song.save()
+            if save:
+                self.song.save()
             if self.client is not None:
                 self.client.master(self.song.master)
-        self.on_change()
+        if save:
+            self.on_change()
 
-    def set_bus(self, key: str, **kw) -> None:
+    def set_bus(self, key: str, save: bool = True, **kw) -> None:
         with self.lock:
             song = self.song
             if song is None or key not in tr.BUS_KEYS:
                 return
-            b = song.buses.setdefault(key, {**tr.DEFAULT_BUS, "name": f"Bus {key.upper()}"})
+            b = song.buses.setdefault(key, {**tr.DEFAULT_BUS, "name": f"Bus {key.upper()}", "fx": []})
             for k, v in kw.items():
                 if k == "gain_db":
                     b["gain_db"] = float(tr.clamp(float(v), -40.0, 12.0))
                 elif k == "comp":
                     b["comp"] = str(v) if str(v) in tr.COMPRESSOR_PRESETS else "off"
+                elif k == "fx":
+                    b["fx"] = tr.clean_fx(v)
                 elif k in ("send_echo", "send_reverb"):
                     b[k] = float(tr.clamp(float(v), 0.0, 100.0))
                 elif k == "name":
                     b["name"] = str(v).strip()[:24] or b["name"]
             song.touch()
-            song.save()
+            if save:
+                song.save()
             if self.client is not None:
                 self.client.buses(song.buses)
-        self.on_change()
+        if save:
+            self.on_change()
 
     def nudge(self, tid: str, ms: float) -> None:
         """Move a track by a few milliseconds (a loop track rotates; a song track shifts, not before 0)."""

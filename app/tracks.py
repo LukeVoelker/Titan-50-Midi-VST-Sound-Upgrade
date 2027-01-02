@@ -70,7 +70,11 @@ DEFAULT_BUS = {"name": "Bus A", "gain_db": 0.0, "comp": "off", "send_echo": 0.0,
 
 
 def default_buses() -> dict:
-    return {"a": {**DEFAULT_BUS, "name": "Bus A"}, "b": {**DEFAULT_BUS, "name": "Bus B"}}
+    return {"a": {**DEFAULT_BUS, "name": "Bus A", "fx": []}, "b": {**DEFAULT_BUS, "name": "Bus B", "fx": []}}
+
+
+def default_master() -> dict:
+    return {**DEFAULT_MASTER, "fx": []}
 
 
 # threshold dB, ratio, attack s, release s, make-up dB
@@ -80,6 +84,21 @@ COMPRESSOR_PRESETS = {
     "hard": (-24.0, 8.0, 0.005, 0.100, 6.0),
     "limit": (-6.0, 20.0, 0.001, 0.050, 0.0),
 }
+# Insert effects, in the order the player puts them: on a track, on a bus, on the master (before its compressor).
+# An item is {"type", "on", ...params}; clean_fx() is the only way one gets into a song.
+FX_TYPES = [("eq", "EQ"), ("comp", "Compressor"), ("chorus", "Chorus"), ("flanger", "Flanger"), ("phaser", "Phaser")]
+FX_LABEL = dict(FX_TYPES)
+FX_DEFAULTS = {
+    "eq": {"low": 0.0, "mid": 0.0, "high": 0.0},
+    "comp": {"kind": "medium"},
+    "chorus": {"rate": 0.8, "depth": 50.0, "mix": 40.0},
+    "flanger": {"rate": 0.3, "depth": 60.0, "feedback": 40.0, "mix": 50.0},
+    "phaser": {"rate": 0.5, "depth": 70.0, "mix": 50.0},
+}
+FX_RANGES = {"rate": (0.05, 5.0), "depth": (0.0, 100.0), "mix": (0.0, 100.0), "feedback": (0.0, 90.0),
+             "low": (-12.0, 12.0), "mid": (-12.0, 12.0), "high": (-12.0, 12.0)}
+MAX_FX = 8
+
 # comb scale, damping, pre-delay ms, decay multiplier, brightness (0 = dark feedback)
 REVERB_PRESETS = {
     "spring": (0.45, 0.55, 4, 0.7), "room": (0.8, 0.5, 8, 1.0), "plate": (1.0, 0.15, 0, 1.0),
@@ -291,6 +310,7 @@ class Track:
     send_echo: float = 0.0          # % of the track into the shared echo
     send_reverb: float = 0.0        # % of the track into the shared reverb
     bus: str = "master"             # master | a | b
+    fx: list = field(default_factory=list)   # insert chain, in order: [{"type": "chorus", "on": True, ...}]
 
     @property
     def end(self) -> int:
@@ -315,7 +335,8 @@ class Track:
                 comp=str(d.get("comp") or "off") if str(d.get("comp") or "off") in COMPRESSOR_PRESETS or d.get("comp") in (None, "off") else "off",
                 send_echo=float(clamp(float(d.get("send_echo", 0.0) or 0.0), 0.0, 100.0)),
                 send_reverb=float(clamp(float(d.get("send_reverb", 0.0) or 0.0), 0.0, 100.0)),
-                bus=str(d.get("bus") or "master") if d.get("bus") in ("master", "a", "b", None) else "master")
+                bus=str(d.get("bus") or "master") if d.get("bus") in ("master", "a", "b", None) else "master",
+                fx=clean_fx(d.get("fx")))
         return t
 
 
@@ -331,7 +352,7 @@ class Song:
     start: int = 0                  # trim: first timeline frame that counts (song mode)
     end: int = 0                    # trim: frame after the last one that counts (0 = longest track)
     tracks: list = field(default_factory=list)
-    master: dict = field(default_factory=lambda: dict(DEFAULT_MASTER))
+    master: dict = field(default_factory=default_master)
     buses: dict = field(default_factory=default_buses)
     starred: bool = False
     created: str = ""
@@ -662,6 +683,244 @@ def track_block(track: Track, data, pos: int, n: int, cycle: int = 0):
 # --------------------------------------------------------------------------- #
 # master effects (offline, block by block, stateful)
 # --------------------------------------------------------------------------- #
+def clean_fx(items) -> list[dict]:
+    """A chain as it is saved: known types only, every parameter present and inside its range, at most MAX_FX."""
+    out: list[dict] = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        t = str(it.get("type", ""))
+        if t not in FX_DEFAULTS:
+            continue
+        d: dict = {"type": t, "on": bool(it.get("on", True))}
+        for k, dv in FX_DEFAULTS[t].items():
+            v = it.get(k, dv)
+            if k == "kind":
+                d[k] = str(v) if str(v) in COMPRESSOR_PRESETS else "medium"
+            else:
+                lo, hi = FX_RANGES[k]
+                try:
+                    d[k] = float(clamp(float(v), lo, hi))
+                except (TypeError, ValueError):
+                    d[k] = float(dv)
+        out.append(d)
+    return out[:MAX_FX]
+
+
+def describe_fx(items) -> str:
+    parts = [FX_LABEL[it["type"]] + ("" if it.get("on", True) else " (off)") for it in clean_fx(items)]
+    return " · ".join(parts)
+
+
+def _frac_read(seg, idx):
+    """seg[idx] with linear interpolation between samples; seg (L x 2), idx (n,) floats inside [0, L-1]."""
+    i0 = np.floor(idx).astype(np.int64)
+    i0 = np.clip(i0, 0, len(seg) - 1)
+    i1 = np.minimum(i0 + 1, len(seg) - 1)
+    f = (idx - i0)[:, None].astype(np.float32)
+    return seg[i0] * (1.0 - f) + seg[i1] * f
+
+
+class ModDelay:
+    """A delay line swept by an LFO: the chorus (two voices a quarter turn apart, no feedback, the right channel a
+    little behind the left for width) and the flanger (one short voice with feedback). Block by block, with the
+    line's history kept, so blocks join without a seam; with feedback the block is walked in chunks no longer than
+    the shortest delay, so every read lands before the chunk it is in."""
+
+    def __init__(self, rate: int, kind: str, params: dict):
+        self.rate = rate
+        self.kind = kind
+        self.phase = 0.0
+        self.set(params)
+        self.hist = np.zeros((self.max_delay + 8, 2), np.float32)
+
+    def set(self, params: dict) -> None:
+        self.lfo_hz = float(clamp(params.get("rate", 0.5), 0.05, 5.0))
+        depth = float(clamp(params.get("depth", 50.0), 0.0, 100.0)) / 100.0
+        self.mix = float(clamp(params.get("mix", 50.0), 0.0, 100.0)) / 100.0
+        if self.kind == "chorus":
+            self.base = 0.012 * self.rate                      # 12 ms
+            self.depth = (0.002 + 0.008 * depth) * self.rate     # 2..10 ms of sweep
+            self.feedback = 0.0
+            self.voices = (0.0, np.pi / 2)
+            self.spread = np.pi / 3                              # the right channel's LFO lags
+        else:                                                    # flanger
+            self.base = 0.0012 * self.rate                     # 1.2 ms
+            self.depth = (0.0005 + 0.005 * depth) * self.rate    # 0.5..5.5 ms of sweep
+            self.feedback = float(clamp(params.get("feedback", 40.0), 0.0, 90.0)) / 100.0
+            self.voices = (0.0,)
+            self.spread = 0.0
+        self.max_delay = int(self.base + self.depth) + 2
+        hist = getattr(self, "hist", None)
+        if hist is not None and len(hist) < self.max_delay + 8:
+            pad = np.zeros((self.max_delay + 8 - len(hist), 2), np.float32)
+            self.hist = np.concatenate([pad, hist])
+
+    def _delays(self, n: int):
+        """(voices x n x 2) delays in samples for this block; advances the LFO."""
+        ph = self.phase + 2.0 * np.pi * self.lfo_hz * np.arange(n) / self.rate
+        out = np.empty((len(self.voices), n, 2), np.float64)
+        for v, off in enumerate(self.voices):
+            out[v, :, 0] = self.base + self.depth * (0.5 + 0.5 * np.sin(ph + off))
+            out[v, :, 1] = self.base + self.depth * (0.5 + 0.5 * np.sin(ph + off + self.spread))
+        self.phase = float((ph[-1] + 2.0 * np.pi * self.lfo_hz / self.rate) % (2.0 * np.pi))
+        return out
+
+    def process(self, x):
+        x = np.asarray(x, dtype=np.float32)
+        n = len(x)
+        if n == 0:
+            return x
+        d = self._delays(n)
+        M = len(self.hist)
+        if self.feedback <= 0.0:
+            seg = np.concatenate([self.hist, x])
+            base_idx = M + np.arange(n)
+            wet = np.zeros((n, 2), np.float32)
+            for v in range(len(self.voices)):
+                for ch in (0, 1):
+                    wet[:, ch] += _frac_read(seg[:, ch:ch + 1], base_idx - d[v, :, ch])[:, 0]
+            wet /= len(self.voices)
+            self.hist = seg[-M:].copy()
+        else:
+            chunk = max(8, int(self.base) - 2)
+            seg = self.hist.copy()
+            wet = np.zeros((n, 2), np.float32)
+            pos = 0
+            while pos < n:
+                m = min(chunk, n - pos)
+                base_idx = len(seg) + np.arange(m)
+                dd = np.zeros((m, 2), np.float32)
+                for ch in (0, 1):
+                    dd[:, ch] = _frac_read(seg[:, ch:ch + 1], base_idx - d[0, pos:pos + m, ch])[:, 0]
+                z = x[pos:pos + m] + self.feedback * dd
+                seg = np.concatenate([seg, z.astype(np.float32)])
+                wet[pos:pos + m] = dd
+                pos += m
+            self.hist = seg[-M:].copy()
+        return (x * (1.0 - self.mix) + wet * self.mix).astype(np.float32, copy=False)
+
+
+class Phaser:
+    """Four first-order all-pass stages swept together (300 Hz up to a few kHz), mixed with the dry signal; the
+    sweep steps every 64 samples, the stages keep their state across blocks."""
+
+    SUB = 64
+
+    def __init__(self, rate: int, params: dict):
+        self.rate = rate
+        self.stages = 4
+        self.zi = np.zeros((self.stages, 2, 1), np.float64)
+        self.phase = 0.0
+        self.set(params)
+
+    def set(self, params: dict) -> None:
+        self.lfo_hz = float(clamp(params.get("rate", 0.5), 0.05, 5.0))
+        depth = float(clamp(params.get("depth", 70.0), 0.0, 100.0)) / 100.0
+        self.mix = float(clamp(params.get("mix", 50.0), 0.0, 100.0)) / 100.0
+        self.f_lo = 300.0
+        self.f_hi = 300.0 + 400.0 + 3200.0 * depth              # 700 Hz .. 3.9 kHz at full depth
+
+    def process(self, x):
+        x = np.asarray(x, dtype=np.float32)
+        n = len(x)
+        if n == 0 or lfilter is None:
+            return x
+        wet = np.empty_like(x)
+        pos = 0
+        while pos < n:
+            m = min(self.SUB, n - pos)
+            f = self.f_lo * (self.f_hi / self.f_lo) ** (0.5 + 0.5 * np.sin(self.phase))
+            t = np.tan(np.pi * min(f, self.rate * 0.45) / self.rate)
+            a = (t - 1.0) / (t + 1.0)
+            b, aa = np.array([a, 1.0]), np.array([1.0, a])
+            seg = x[pos:pos + m].astype(np.float64)
+            for s in range(self.stages):
+                for ch in (0, 1):
+                    seg[:, ch], self.zi[s, ch] = lfilter(b, aa, seg[:, ch], zi=self.zi[s, ch])
+            wet[pos:pos + m] = seg
+            self.phase = float((self.phase + 2.0 * np.pi * self.lfo_hz * m / self.rate) % (2.0 * np.pi))
+            pos += m
+        return (x * (1.0 - self.mix) + wet * self.mix).astype(np.float32, copy=False)
+
+
+class EqInsert:
+    """The three-band EQ as an insert (the same curves as a track's own EQ), with filter state."""
+
+    def __init__(self, rate: int, params: dict):
+        self.rate = rate
+        self.sos = None
+        self.zi = None
+        self.set(params)
+
+    def set(self, params: dict) -> None:
+        sos = eq_sos(EQ.from_dict(params), self.rate)
+        if sos is None:
+            self.sos, self.zi = None, None
+            return
+        if self.sos is None or self.sos.shape != sos.shape:
+            self.zi = np.zeros((sos.shape[0], 2, 2))
+        self.sos = sos
+
+    def process(self, x):
+        if self.sos is None or sosfilt is None:
+            return x
+        y, self.zi = sosfilt(self.sos, np.asarray(x, dtype=np.float32), axis=0, zi=self.zi)
+        return y.astype(np.float32, copy=False)
+
+
+class FxChain:
+    """An ordered chain of inserts for one track, bus or the master: items in, audio through. update() keeps the
+    state of the units that did not change (the chorus keeps its sweep, the EQ its filters)."""
+
+    def __init__(self, items, rate: int = RATE):
+        self.rate = rate
+        self.items: list[dict] = []
+        self.units: list = []
+        self.update(items)
+
+    def _make(self, it: dict):
+        t = it["type"]
+        params = {k: v for k, v in it.items() if k not in ("type", "on")}
+        if t in ("chorus", "flanger"):
+            return ModDelay(self.rate, t, params)
+        if t == "phaser":
+            return Phaser(self.rate, params)
+        if t == "eq":
+            return EqInsert(self.rate, params)
+        if t == "comp":
+            return Compressor(it.get("kind", "medium"), self.rate)
+        return None
+
+    def update(self, items) -> None:
+        new = clean_fx(items)
+        units = []
+        for i, it in enumerate(new):
+            old = self.items[i] if i < len(self.items) else None
+            unit = self.units[i] if i < len(self.units) else None
+            if old is not None and unit is not None and old["type"] == it["type"]:
+                params = {k: v for k, v in it.items() if k not in ("type", "on")}
+                if it["type"] == "comp":
+                    if old.get("kind") != it.get("kind"):
+                        unit = Compressor(it.get("kind", "medium"), self.rate)
+                elif hasattr(unit, "set"):
+                    unit.set(params)
+                units.append(unit)
+            else:
+                units.append(self._make(it))
+        self.items, self.units = new, units
+
+    @property
+    def active(self) -> bool:
+        return any(it.get("on", True) and u is not None for it, u in zip(self.items, self.units))
+
+    def process(self, x):
+        for it, u in zip(self.items, self.units):
+            if u is not None and it.get("on", True):
+                x = u.process(x)
+        return x
+
+
 class Compressor:
     HOP = 64
 
@@ -884,6 +1143,9 @@ def describe_master(master: dict) -> str:
         parts.append(dict(REVERB_TYPES).get(m["reverb"], m["reverb"]) + f" {m.get('reverb_mix', 25):g}%")
     if m.get("gain_db"):
         parts.append(f"{m['gain_db']:+g} dB")
+    chain = describe_fx(m.get("fx"))
+    if chain:
+        parts.append("chain: " + chain)
     return " · ".join(parts) if parts else "no master effects"
 
 
@@ -909,8 +1171,10 @@ class Mixer:
         self.tracks: dict[str, dict] = {}
         self.buses = default_buses()
         self.bus_comp: dict[str, Compressor | None] = {k: None for k in BUS_KEYS}
-        self.master = dict(DEFAULT_MASTER)
+        self.bus_chain: dict[str, FxChain] = {k: FxChain([], rate) for k in BUS_KEYS}
+        self.master = default_master()
         self.master_comp: Compressor | None = None
+        self.master_chain = FxChain([], rate)
         self.echo: Echo | None = None
         self.reverb: Reverb | None = None
         self.bypass_master = False
@@ -921,11 +1185,12 @@ class Mixer:
         t = track if isinstance(track, Track) else Track.from_dict(dict(track, id=tid))
         e = self.tracks.get(tid)
         if e is None:
-            e = {"cfg": t, "dsp": TrackDSP(t, self.rate), "comp": None, "comp_kind": "off"}
+            e = {"cfg": t, "dsp": TrackDSP(t, self.rate), "comp": None, "comp_kind": "off", "chain": FxChain(t.fx, self.rate)}
             self.tracks[tid] = e
         else:
             e["cfg"] = t
             e["dsp"].update(t)
+            e["chain"].update(t.fx)
         if t.comp != e["comp_kind"]:
             e["comp"] = Compressor(t.comp, self.rate) if t.comp in COMPRESSOR_PRESETS else None
             e["comp_kind"] = t.comp
@@ -940,6 +1205,7 @@ class Mixer:
             self.buses[k] = b
             if b.get("comp", "off") != old_kind or (self.bus_comp[k] is None and b.get("comp", "off") in COMPRESSOR_PRESETS):
                 self.bus_comp[k] = Compressor(b["comp"], self.rate) if b.get("comp", "off") in COMPRESSOR_PRESETS else None
+            self.bus_chain[k].update(b.get("fx"))
 
     def set_master(self, master: dict | None) -> None:
         m = {**self.master, **(master or {})}
@@ -949,6 +1215,7 @@ class Mixer:
             self.reverb = Reverb(m["reverb"], m.get("reverb_decay", 2.0), 100, self.rate) if m.get("reverb", "off") in REVERB_PRESETS else None
         if self.master_comp is None or m.get("compressor", "off") != self.master.get("compressor", "off"):
             self.master_comp = Compressor(m["compressor"], self.rate) if m.get("compressor", "off") in COMPRESSOR_PRESETS else None
+        self.master_chain.update(m.get("fx"))
         self.master = m
 
     # ---- audio -------------------------------------------------------------
@@ -968,6 +1235,8 @@ class Mixer:
             y = e["dsp"].process(x)
             if e["comp"] is not None:
                 y = e["comp"].process(y)
+            if e["chain"].active:
+                y = e["chain"].process(y)
             if cfg.bus in bus_sum:
                 bus_sum[cfg.bus] += y
             else:
@@ -986,6 +1255,8 @@ class Mixer:
                 y = y * g
             if self.bus_comp[k] is not None:
                 y = self.bus_comp[k].process(y)
+            if self.bus_chain[k].active:
+                y = self.bus_chain[k].process(y)
             master += y
             if echo_in is not None and b.get("send_echo"):
                 echo_in += y * (float(b["send_echo"]) / 100.0)
@@ -1002,6 +1273,8 @@ class Mixer:
             if m.get("reverb_mix"):
                 rev_in += master * (float(m["reverb_mix"]) / 100.0)
             master = master + self.reverb.wet(rev_in)
+        if self.master_chain.active:
+            master = self.master_chain.process(master)
         if self.master_comp is not None:
             master = self.master_comp.process(master)
         g = db_to_gain(m.get("gain_db", 0.0))
@@ -1015,6 +1288,8 @@ class Mixer:
         y = e["dsp"].process(x)
         if e["comp"] is not None:
             y = e["comp"].process(y)
+        if e["chain"].active:
+            y = e["chain"].process(y)
         return y
 
     @property
@@ -1029,7 +1304,7 @@ class Mixer:
     @property
     def active(self) -> bool:
         return not self.bypass_master and (self.echo is not None or self.reverb is not None or self.master_comp is not None
-                                           or self.master.get("gain_db", 0.0) != 0.0)
+                                           or self.master_chain.active or self.master.get("gain_db", 0.0) != 0.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -1172,4 +1447,5 @@ def export_song(song: Song, dest: str | Path | None = None, fmt: str = "wav", st
 __all__ = ["RATE", "MAX_TRACKS", "EQ", "Track", "Song", "TracksFull", "Mixer", "BUS_KEYS", "DEFAULT_BUS", "default_buses", "NeedsNumpy", "WavWriter", "read_wav", "wav_info",
            "write_pcm24", "loop_frames", "fmt_duration", "recordings_dir", "new_song", "list_songs", "delete_song",
            "TrackDSP", "MasterChain", "Compressor", "Echo", "Reverb", "render_blocks", "render_song", "export_song",
-           "describe_master", "COMPRESSOR_TYPES", "ECHO_TYPES", "REVERB_TYPES", "DEFAULT_MASTER", "INSTRUMENT_LABELS"]
+           "describe_master", "COMPRESSOR_TYPES", "ECHO_TYPES", "REVERB_TYPES", "DEFAULT_MASTER", "INSTRUMENT_LABELS",
+           "FX_TYPES", "FX_LABEL", "FX_DEFAULTS", "FX_RANGES", "clean_fx", "describe_fx", "FxChain", "ModDelay", "Phaser", "EqInsert"]

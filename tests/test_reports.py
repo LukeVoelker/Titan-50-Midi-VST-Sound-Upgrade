@@ -61,6 +61,8 @@ class DeviceCode(unittest.TestCase):
 class CaptureAndSend(unittest.TestCase):
     def setUp(self):
         import shutil
+        reports.FAKE_REMOTE = FAKE                                 # other suites point it at their own folders
+        os.environ["SOUNDJAM_REPORTS_FAKE_REMOTE"] = FAKE
         reports.save_state({"login": "demo", "repo": "demo/soundjam-reports", "connected": True})
         for p in list(reports.OUTBOX.glob("*")) + list(reports.SENT.glob("*")) + list(Path(FAKE).glob("*")):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
@@ -168,6 +170,8 @@ TB = CLEAN + "2027-01-01T22:30:00+0000 soundjam soundjam-kiosk[2042]: Traceback 
 class Evidence(unittest.TestCase):
     def setUp(self):
         self.t_record = time.mktime(time.strptime("2027-01-01 22:28:38", "%Y-%m-%d %H:%M:%S"))
+        reports.FAKE_REMOTE = FAKE
+        os.environ["SOUNDJAM_REPORTS_FAKE_REMOTE"] = FAKE
 
     def test_record_counts_only_when_new(self):
         self.assertIn("crash handler 2027-01-01 22:28:38", reports.crash_evidence(self.t_record - 60, record=RECORD, journal=""))

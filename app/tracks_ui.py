@@ -337,7 +337,7 @@ class SliderRow(QWidget):
         hl.setSpacing(px(8))
         lbl = QLabel(label)
         lbl.setObjectName("stat")
-        lbl.setFixedWidth(px(64))
+        lbl.setFixedWidth(px(72))                      # "Repeats" whole
         hl.addWidget(lbl)
         self.slider = M.TouchSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(int(round(lo * scale)), int(round(hi * scale)))
@@ -394,6 +394,7 @@ class TrackDialog(QDialog):
         info = QLabel(f"{t.instrument_label} · {tr.fmt_duration(t.frames, session.song.rate)} · {'from ' + t.source if t.source and t.source != 'instrument' else 'the instrument'}")
         info.setObjectName("stat")
         head.addWidget(info)
+        head.addWidget(flat("Effects", self._effects, width=96))
         head.addWidget(flat("Rename", self._rename, width=100))
         lay.addLayout(head)
         body = QHBoxLayout()
@@ -528,6 +529,13 @@ class TrackDialog(QDialog):
     def _move(self, d: int) -> None:
         self.s.move_track(self.tid, d)
 
+    def _effects(self) -> None:
+        """This track's insert chain (after its own gain, pan, EQ and compressor)."""
+        t = self.s.song.get(self.tid)
+        if t is None:
+            return
+        ChainDialog(self, self.win, f"{t.name}: effects", t.fx, lambda items, save=True: self.s.set_track(self.tid, save=save, fx=items)).exec()
+
     def _rename(self) -> None:
         name = TextDialog.ask(self, "Track name", self.t.name)
         if name:
@@ -566,7 +574,7 @@ class MasterDialog(QDialog):
             row.setSpacing(px(4))
             lbl = QLabel(label)
             lbl.setObjectName("stat")
-            lbl.setFixedWidth(px(84))
+            lbl.setFixedWidth(px(94))                  # "Compressor" whole
             row.addWidget(lbl)
             for val, text in types:
                 b = M.ToggleButton(text, m.get(key, "off") == val, kind="flat")
@@ -588,6 +596,7 @@ class MasterDialog(QDialog):
             lay.addWidget(row)
         foot = QHBoxLayout()
         foot.setSpacing(px(6))
+        foot.addWidget(flat("Chain", self._chain, width=90))
         self.preview_btn = M.mk_button("▶ Preview 15 s", "accent", self._preview)
         self.preview_btn.setFixedHeight(px(44))
         foot.addWidget(self.preview_btn, 1)
@@ -610,6 +619,13 @@ class MasterDialog(QDialog):
         self.s.set_master(**{key: v})
         self.summary.setText(tr.describe_master(self.s.song.master))
 
+    def _chain(self) -> None:
+        """The master's own insert chain (EQ, compressor, chorus, flanger, phaser), before its compressor."""
+        m = self.s.song.master
+        ChainDialog(self, self.win, "Master: effect chain (runs before the master compressor)", m.get("fx", []),
+                    lambda items, save=True: self.s.set_master(save=save, fx=items)).exec()
+        self.summary.setText(tr.describe_master(self.s.song.master))
+
     def _preview(self) -> None:
         if self.s.busy:
             self.win.toast("Still busy: " + self.s.busy)
@@ -618,6 +634,175 @@ class MasterDialog(QDialog):
             self.win.toast("Nothing to preview yet")
             return
         self.win.toast("Rendering the preview…", 3000)
+
+
+class ChainDialog(QDialog):
+    """The insert effects of one track, one bus or the master, as boxes in the order they run (left to right):
+    tap a box for its knobs, + adds one at the end, the footer mutes, moves or removes the chosen one. Every
+    change is live in the engine; a slider is saved when the finger lifts."""
+
+    def __init__(self, parent, win, title: str, items: list, apply):
+        super().__init__(parent)
+        frameless(self, 770, 450)
+        self.win = win
+        self.apply_items = apply                      # apply(items, save=True)
+        self.items = tr.clean_fx(items)
+        self.sel = 0 if self.items else -1
+        self._rows: list = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(14), px(10), px(14), px(10))
+        lay.setSpacing(px(8))
+        lay.addWidget(heading(title))
+        self.boxes = QHBoxLayout()
+        self.boxes.setSpacing(px(6))
+        lay.addLayout(self.boxes)
+        self.body_host = QWidget()
+        self.body = QVBoxLayout(self.body_host)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(px(4))
+        lay.addWidget(self.body_host, 1)
+        foot = QHBoxLayout()
+        foot.setSpacing(px(6))
+        self.mute_btn = flat("Mute", self._mute, width=96)
+        self.left_btn = flat("◀ Earlier", lambda: self._move(-1), width=110)
+        self.right_btn = flat("Later ▶", lambda: self._move(+1), width=100)
+        self.remove_btn = flat("Remove", self._remove, width=100)
+        for b in (self.mute_btn, self.left_btn, self.right_btn, self.remove_btn):
+            foot.addWidget(b)
+        self.summary = M.StatusLabel()                 # elided to the room the buttons leave it
+        self.summary.setObjectName("stat")
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        foot.addWidget(self.summary, 1)
+        close = M.mk_button("Close", "big", self.accept)
+        close.setFixedSize(px(120), px(44))
+        foot.addWidget(close)
+        lay.addLayout(foot)
+        self._rebuild()
+
+    # ---- the row of boxes ----
+    @staticmethod
+    def _clear(layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout() is not None:
+                ChainDialog._clear(item.layout())
+
+    def _rebuild(self) -> None:
+        self._clear(self.boxes)
+        for i, it in enumerate(self.items):
+            label = tr.FX_LABEL[it["type"]] + ("" if it.get("on", True) else "  ·  off")
+            b = M.ToggleButton(label, i == self.sel, kind="flat")
+            b.setFixedHeight(px(52))
+            b.clicked.connect(lambda _=False, i=i: self._select(i))
+            self.boxes.addWidget(b, 1)
+        plus = M.mk_button("+", "accent" if not self.items else None, self._add)
+        plus.setFixedSize(px(64), px(52))
+        plus.setEnabled(len(self.items) < tr.MAX_FX)
+        self.boxes.addWidget(plus)
+        if len(self.items) < 3:
+            self.boxes.addStretch(2)
+        has = 0 <= self.sel < len(self.items)
+        self.mute_btn.setEnabled(has)
+        self.mute_btn.setText("Unmute" if has and not self.items[self.sel].get("on", True) else "Mute")
+        self.left_btn.setEnabled(has and self.sel > 0)
+        self.right_btn.setEnabled(has and self.sel < len(self.items) - 1)
+        self.remove_btn.setEnabled(has)
+        self.summary.set_full(tr.describe_fx(self.items) or "no effects yet: + adds one (they run left to right)")
+        self._controls()
+
+    def _controls(self) -> None:
+        self._clear(self.body)
+        self._rows = []
+        if not (0 <= self.sel < len(self.items)):
+            hint = QLabel("EQ, Compressor, Chorus, Flanger, Phaser: tap + to add one. They run in the order of the boxes;\n"
+                          "a track's chain runs after its own gain, pan, EQ and compressor; the master's before its compressor.")
+            hint.setObjectName("stat")
+            hint.setWordWrap(True)
+            self.body.addWidget(hint)
+            self.body.addStretch(1)
+            return
+        it = self.items[self.sel]
+        t = it["type"]
+        if t == "comp":
+            row = QHBoxLayout()
+            row.setSpacing(px(4))
+            lbl = QLabel("Type")
+            lbl.setObjectName("stat")
+            lbl.setFixedWidth(px(84))
+            row.addWidget(lbl)
+            for val, text in tr.COMPRESSOR_TYPES:
+                if val == "off":
+                    continue
+                b = M.ToggleButton(text, it.get("kind") == val, kind="flat")
+                b.setFixedHeight(px(40))
+                b.clicked.connect(lambda _=False, v=val: self._set_param("kind", v))
+                row.addWidget(b, 1)
+            self.body.addLayout(row)
+        else:
+            specs = {"rate": ("Rate", 0.05, 5.0, lambda v: f"{v:.2f} Hz", 100), "depth": ("Depth", 0, 100, lambda v: f"{v:.0f}%", 1),
+                     "mix": ("Mix", 0, 100, lambda v: f"{v:.0f}%", 1), "feedback": ("Feedback", 0, 90, lambda v: f"{v:.0f}%", 1),
+                     "low": ("Low", -12, 12, fmt_db, 2), "mid": ("Mid", -12, 12, fmt_db, 2), "high": ("High", -12, 12, fmt_db, 2)}
+            for key in tr.FX_DEFAULTS[t]:
+                label, lo, hi, fmt, scale = specs[key]
+                row = SliderRow(label, lo, hi, float(it.get(key, tr.FX_DEFAULTS[t][key])), fmt, scale)
+                row.changed.connect(lambda v, k=key: self._set_param(k, v, save=False))
+                row.released.connect(lambda: self._apply(True))
+                self._rows.append(row)
+                self.body.addWidget(row)
+        self.body.addStretch(1)
+
+    # ---- actions ----
+    def _apply(self, save: bool = True) -> None:
+        self.apply_items([dict(it) for it in self.items], save)
+        self.summary.set_full(tr.describe_fx(self.items) or "no effects yet: + adds one (they run left to right)")
+
+    def _select(self, i: int) -> None:
+        self.sel = i
+        self._rebuild()
+
+    def _set_param(self, key: str, value, save: bool = True) -> None:
+        if not (0 <= self.sel < len(self.items)):
+            return
+        self.items[self.sel][key] = value
+        self.items = tr.clean_fx(self.items)
+        self._apply(save)
+        if key == "kind":
+            self._controls()
+
+    def _add(self) -> None:
+        key = M.ListDialog.pick(self.win, "Add an effect (it goes last)", [(label, k) for k, label in tr.FX_TYPES])
+        if key is None or len(self.items) >= tr.MAX_FX:
+            return
+        self.items.append({"type": key, "on": True, **tr.FX_DEFAULTS[key]})
+        self.items = tr.clean_fx(self.items)
+        self.sel = len(self.items) - 1
+        self._apply(True)
+        self._rebuild()
+
+    def _mute(self) -> None:
+        if 0 <= self.sel < len(self.items):
+            self.items[self.sel]["on"] = not self.items[self.sel].get("on", True)
+            self._apply(True)
+            self._rebuild()
+
+    def _move(self, delta: int) -> None:
+        j = self.sel + delta
+        if 0 <= self.sel < len(self.items) and 0 <= j < len(self.items):
+            self.items[self.sel], self.items[j] = self.items[j], self.items[self.sel]
+            self.sel = j
+            self._apply(True)
+            self._rebuild()
+
+    def _remove(self) -> None:
+        if 0 <= self.sel < len(self.items):
+            self.items.pop(self.sel)
+            self.sel = min(self.sel, len(self.items) - 1)
+            self._apply(True)
+            self._rebuild()
 
 
 class BusDialog(QDialog):
@@ -636,6 +821,7 @@ class BusDialog(QDialog):
         self.title = QLabel(b["name"])
         self.title.setObjectName("title")
         head.addWidget(self.title, 1)
+        head.addWidget(flat("Effects", self._effects, width=96))
         head.addWidget(flat("Rename", self._rename, width=100))
         lay.addLayout(head)
         self.gain = SliderRow("Gain", -40, 12, float(b.get("gain_db", 0.0)), fmt_db, 2)
@@ -691,6 +877,12 @@ class BusDialog(QDialog):
         new = "master" if t.bus == self.key else self.key
         self.s.set_track(tid, bus=new)
         self.track_btns[tid].set_on(new == self.key)
+
+    def _effects(self) -> None:
+        """This bus's insert chain (after its gain and compressor)."""
+        b = self.s.song.buses.get(self.key) or {}
+        ChainDialog(self, self.win, f"{b.get('name', 'Bus')}: effects", b.get("fx", []),
+                    lambda items, save=True: self.s.set_bus(self.key, save=save, fx=items)).exec()
 
     def _rename(self) -> None:
         name = TextDialog.ask(self, "Bus name", self.s.song.buses[self.key]["name"])
@@ -1999,4 +2191,4 @@ class HealthPage(QWidget):
         self.win.toast(f"Report saved: {p.name} in the Library (network share)" if p else "Could not save the report", 5000)
 
 
-__all__ = ["TracksPage", "DemosPage", "HealthPage", "TextDialog", "TrackDialog", "MasterDialog", "SourceDialog", "BusDialog", "TrimBar"]
+__all__ = ["TracksPage", "DemosPage", "HealthPage", "TextDialog", "TrackDialog", "MasterDialog", "SourceDialog", "BusDialog", "TrimBar", "ChainDialog"]

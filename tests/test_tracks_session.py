@@ -73,10 +73,15 @@ class FakeEngineManager:
         return {"left": [101], "right": [102]}
 
 
+_CONFIG_BEFORE: dict = {}
+
+
 def make_session(tmp, mode="loop"):
+    import config
+    _CONFIG_BEFORE.setdefault("dir", config.CONFIG_DIR)           # put back by restore_config() (other test modules
+    _CONFIG_BEFORE.setdefault("env", os.environ.get("SOUNDJAM_CONFIG_DIR"))   # start child processes from it)
     os.environ["SOUNDJAM_LIBRARY_DIR"] = tmp
     os.environ["SOUNDJAM_CONFIG_DIR"] = str(Path(tmp) / "cfg")
-    import config
     config.CONFIG_DIR = Path(tmp) / "cfg"
     settings = {"looper": {"bpm": 120, "measures": 1, "beats_per_bar": 4}}
     click = type("C", (), {"beat": lambda *a, **k: None, "stop": lambda *a: None})()
@@ -96,6 +101,17 @@ def make_session(tmp, mode="loop"):
     if mode != "loop":
         sess.set_mode(mode)
     return sess, L, client, msgs, settings
+
+
+def tearDownModule():
+    """Leave config as the other test modules found it."""
+    import config
+    if _CONFIG_BEFORE:
+        config.CONFIG_DIR = _CONFIG_BEFORE["dir"]
+        if _CONFIG_BEFORE["env"] is None:
+            os.environ.pop("SOUNDJAM_CONFIG_DIR", None)
+        else:
+            os.environ["SOUNDJAM_CONFIG_DIR"] = _CONFIG_BEFORE["env"]
 
 
 def write_take(path, frames):
