@@ -186,6 +186,34 @@ class LoopLayers(unittest.TestCase):
 
 @unittest.skipUnless(np is not None, "numpy not installed")
 class SongMode(unittest.TestCase):
+    def test_free_take_plays_back_without_a_load(self):
+        """The Record page's bug: an open-ended take was written and listed but never loaded for playback."""
+        with tempfile.TemporaryDirectory() as tmp:
+            eng, io, events = make(tmp)
+            calibrate(eng, events)
+            c_start = io.captured + 3000
+            io.source = Impulses([c_start + 1000])
+            while io.captured < c_start + 500:
+                eng.step()
+            eng.record("a", f"{tmp}/a.wav", 0, 0, at_mono=c_start / RATE)
+            while eng.timeline_of_capture(io.captured) < 30000:
+                eng.step()
+            mark = len(events)
+            eng.record_stop()
+            rec = run_until(eng, events, "recorded", since=mark)
+            self.assertIn("a", eng.tracks, "the finished take is loaded by the engine itself")
+            self.assertGreaterEqual(eng.tracks["a"].frames, 30000)
+            self.assertEqual(eng.tracks["a"].frames, rec["frames"], "from the RAM mirror, the same length as the file")
+            eng.stop()
+            T2 = (io.captured + 30000) / RATE
+            io.source = Impulses([])
+            eng.play(0, at_mono=T2)
+            while eng.playback_at(io.now()) < 20000 or io.played < eng.origin + 5000:
+                eng.step()
+            played = io.ring[: io.played]
+            self.assertEqual(float(played[eng.origin + 1000, 0]), 1.0, "the take's hit comes back at its place, no load needed")
+            finish(eng)
+
     def test_free_take_then_overdub_then_region_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             eng, io, events = make(tmp)

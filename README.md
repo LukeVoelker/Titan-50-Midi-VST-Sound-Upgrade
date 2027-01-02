@@ -320,6 +320,17 @@ window is open, so it never worked on the kiosk.)
 
 ## Looper, layers and the demo recorder
 
+**Record page takes play back the moment they end.** An open-ended take (the Record page, unlike a loop layer of a
+fixed length) is written to disk as it is recorded and, since 2027-01-02, mirrored in RAM at the same time (up to
+twenty minutes a take); when it ends the engine plays it from that mirror at once, and every later take stacks on
+top while the earlier ones play, the way layered voice memos work. Before this the finished take was saved and
+listed but never loaded for playback until the piece was opened again. The metronome's sound is in the page's
+*Settings* dialog under *Click*: the *Tone* button cycles woodblock, claves, cowbell, hi-hat, clap, triangle and
+sticks (heard as you tap), and − / + set its volume; the count-in length and whether the click plays while
+recording and while the loop plays are next to it. The click is a small FluidSynth of its own (16 voices, no
+reverb or chorus, samples loaded on demand). Position reports from the recorder run 25 times a second.
+
+
 Two tabs on the bottom bar, laid out like a pedal looper: one big button that says what it does next, a bar and the
 time, and everything else behind **Settings** and **Mix**.
 

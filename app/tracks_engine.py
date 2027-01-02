@@ -66,7 +66,8 @@ CAP_LATENCY_MS = 40            # the take's stream: a late read must never drop 
 PIPE_BYTES = 128 * 1024        # playback pipe capacity (a safety margin; the feeder keeps AHEAD_FRAMES queued, not the whole pipe)
 AHEAD_FRAMES = 4096            # how far the feeder renders ahead of the capture clock (85 ms): the layers' delay, known exactly
 DEVICE_LATENCY_FRAMES = 512    # what the sound card adds in and out (two periods + USB headroom, about 10 ms)
-POS_EVERY_S = 0.02
+POS_EVERY_S = 0.04             # position reports (a small CPU: half as many JSON lines per second as before)
+RAM_TAKE_S = 20 * 60           # an open-ended take is mirrored in RAM up to this long, so it plays the moment it ends
 OUT_NODE, IN_NODE = "SoundJam-Tracks-Out", "SoundJam-Tracks-In"
 
 
@@ -373,6 +374,9 @@ class Recording:
         self.done = False
         self.buffer = np.zeros((frames, 2), np.float32) if frames else None
         self.writer = None if frames else QueuedWavWriter(path, rate)
+        self.chunks: list = []                           # an open-ended take, mirrored in RAM while the writer works
+        self.ram_frames = 0
+        self.ram_limit = RAM_TAKE_S * rate
         self.note = ""
 
     def put(self, p: int, block) -> None:
@@ -395,7 +399,17 @@ class Recording:
             self.buffer[self.written: self.written + len(seg)] = seg
         else:
             self.writer.write(seg)
+            if self.ram_frames < self.ram_limit:
+                self.chunks.append(np.array(seg, dtype=np.float32, copy=True))
+                self.ram_frames += len(seg)
         self.written += len(seg)
+
+    def ram_copy(self, frames: int):
+        """The whole take as one array when it all fits the RAM mirror, else None (the file is read instead)."""
+        if not self.chunks or self.ram_frames < frames:
+            return None
+        data = self.chunks[0] if len(self.chunks) == 1 else np.concatenate(self.chunks)
+        return data[:frames]
 
     @property
     def complete(self) -> bool:
@@ -595,6 +609,22 @@ class Engine:
             t.start()
         else:
             frames = rec.writer.close()
+            # the take plays from now on, from RAM - the Record page never had this step, so a finished take was
+            # saved, listed, and silent until the piece was opened again
+            data = rec.ram_copy(frames)
+            if data is None and frames > 0:
+                try:
+                    data, _ = tr.read_wav(rec.path)
+                    data = np.array(data, dtype=np.float32, copy=True)
+                except (OSError, ValueError):
+                    data = None
+            if data is not None and len(data):
+                prev = self.tracks.get(rec.id)
+                track = prev.track if prev is not None else tr.Track.from_dict({"id": rec.id, "name": rec.id, "file": rec.path.name})
+                track.offset = int(rec.start)
+                self.tracks[rec.id] = TrackState(rec.id, data, track, self.rate)
+                self.mixer.set_track(rec.id, track)
+            rec.chunks = []
             self.emit({"ev": "recorded", "id": rec.id, "path": str(rec.path), "frames": int(frames), "offset": int(rec.start),
                        "note": rec.note})
 
