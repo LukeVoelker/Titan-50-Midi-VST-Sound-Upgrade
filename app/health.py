@@ -826,10 +826,19 @@ def check_recovery(ctx: dict) -> list[Check]:
     the display connectors, the last things that were put right."""
     import recovery
     out = []
-    if sys.platform.startswith("linux") and not config.DEMO and os.environ.get("XDG_SESSION_TYPE") == "wayland" and shutil.which("Xwayland"):
-        out.append(Check("fail", "Recovery", "Xwayland is installed on the Cage kiosk",
-                         "a plugin preset (TONE3000 and friends) opens an X window on it and Cage dies when that window goes",
-                         "soundjam update removes it (setup.sh); until then avoid the plugin presets under Cage", "update"))
+    if sys.platform.startswith("linux") and not config.DEMO and os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        patched = Path("/usr/local/share/soundjam/cage.version").exists() and (shutil.which("cage") or "") == "/usr/local/bin/cage"
+        if patched and shutil.which("Xwayland"):
+            out.append(Check("ok", "Recovery", "plugin windows: the rebuilt Cage (X window fix) with Xwayland",
+                             "the TONE3000 window opens from the Guitar page; Back saves the rig"))
+        elif shutil.which("Xwayland"):
+            out.append(Check("fail", "Recovery", "Xwayland is installed on the stock Cage kiosk",
+                             "a plugin preset (TONE3000 and friends) opens an X window on it and Cage dies when that window goes",
+                             "soundjam update rebuilds Cage with the fix (setup.sh); until then avoid the plugin windows", "update"))
+        else:
+            out.append(Check("info", "Recovery", "plugin windows off: Xwayland is put aside until Cage is rebuilt",
+                             "the rebuilt Cage did not install yet (soundjam errors shows the build log); presets play, their windows do not",
+                             "soundjam update builds it; needs build tools and a network", "update"))
     sm = recovery.safe_mode()
     if sm:
         out.append(Check("warn", "Recovery", recovery.describe_safe_mode(sm),
