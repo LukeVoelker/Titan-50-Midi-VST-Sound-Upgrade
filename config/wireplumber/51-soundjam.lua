@@ -23,8 +23,8 @@ table.insert(alsa_monitor.rules, {
     { { "node.name", "matches", "alsa_input.usb-*" } },
   },
   apply_properties = {
-    ["api.alsa.headroom"] = 64,
+    ["api.alsa.headroom"] = 128,
     ["api.alsa.period-size"] = 128,
-    ["api.alsa.period-num"] = 3,
+    ["api.alsa.period-num"] = 4,
   },
 })

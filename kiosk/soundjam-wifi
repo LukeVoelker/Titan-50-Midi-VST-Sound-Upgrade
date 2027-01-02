@@ -46,6 +46,7 @@ case "${1:-status}" in
             ADDR="$(ip -4 -br addr show "$WIFI_IF" 2>/dev/null | awk '{print $3}')"
             if [ -n "$ADDR" ]; then
                 progress 100 "Connected to $SSID ($ADDR)"
+                iw dev "$WIFI_IF" set power_save off 2>/dev/null || true     # no dozing: it stalls audio
                 echo "connected: $ADDR  ($(hostname).local)"
                 exit 0
             fi

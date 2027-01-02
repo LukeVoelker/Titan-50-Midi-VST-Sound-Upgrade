@@ -446,6 +446,23 @@ repository address once; they read the reports with `git clone https://github.co
 and the address appears on the screen and in the Settings row; tell the developer the address. The crash report's
 Share button offers both when GitHub is not connected yet.
 
+## No dropouts
+
+Everything on the NUC that can cost a sample is handled (setup.sh, applied by every update; the System check's
+*Audio* row lists what is still missing): the graph runs at one rate (48 kHz, a 44.1 kHz file is resampled rather
+than switching the graph), USB audio gets 128 frames of headroom and four periods, devices never suspend, the
+on-board sound card never powers down (`snd_hda_intel power_save=0`), the sound and USB interrupt threads run ahead
+of every other interrupt (`rtirq`, `irqbalance` off, `threadirqs`), the CPU stays at full clock with deep sleep off,
+Wi-Fi power saving is off (an adapter dozing between packets stalls the bus), FluidSynth renders on two cores with
+128 voices, sfizz keeps 16384 frames of every sample in RAM, the recorder's streams carry 40 ms of slack, and the
+kiosk runs at nice −5. PipeWire's dropout counters are watched: after six dropouts in ten minutes of steady playing
+the latency steps up one size by itself (`latency_auto`; Settings → Latency puts it back). Boot-time dead weight is
+off: snapd, the Secure Boot key service, the ext4 scrub, sysstat, multipath, ModemManager, unattended upgrades and
+the apt timers (updates come from `soundjam update` only), fwupd, apport (systemd-coredump keeps the crash dumps),
+and kdump, which held 320 MB of the 4 GB for a crash kernel. The kernel prints nothing on the screen any more
+(`loglevel=1`, no systemd status lines): the touch panel's driver used to complain on the console during the splash
+handover.
+
 ## Self-healing
 
 The instrument puts things right by itself and keeps a record of it (Settings → System check → **Recovery** rows,

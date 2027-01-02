@@ -297,3 +297,20 @@ class KitsFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PwTop(unittest.TestCase):
+    def test_parse_pw_top(self):
+        import pipewire as pw
+        text = ("S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME\n"
+                "S   28      0      0    ---     ---   ---   ---    0                  Dummy-Driver\n"
+                "R   46    128  48000  22.3us  48.2us  0.01  0.02    3    S32LE 2 48000 alsa_output.pci-0000_00_1f.3.analog-stereo\n"
+                "R   58    128  48000  15.0us 1.02ms   0.01  0.38    2    F32LE 2 48000  + SoundJam_Sampler\n"
+                "I   61      0      0    ---     ---   ---   ---    0                   + SoundJam Tracks\n")
+        counts = pw.parse_pw_top(text)
+        self.assertEqual(counts["alsa_output.pci-0000_00_1f.3.analog-stereo"], 3)
+        self.assertEqual(counts["SoundJam_Sampler"], 2)
+        self.assertEqual(counts["SoundJam Tracks"], 0)
+        self.assertEqual(counts["Dummy-Driver"], 0)
+        self.assertEqual(sum(counts.values()), 5)
+

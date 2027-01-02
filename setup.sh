@@ -153,7 +153,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant systemd-coredump"
+          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant systemd-coredump rtirq-init"
     # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
     BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
     SHARE_PKGS="samba wsdd"
@@ -418,6 +418,42 @@ ldconfig
 
 # ----------------------------------------------------------------------------- real-time + kernel
 log "real-time limits, sysctl, CPU governor, earlyoom"
+# ---- no dropouts: the sound card never powers down, sound/USB interrupts first, Wi-Fi never dozes ----
+install -m 644 "$SRC_DIR/config/modprobe-soundjam-audio.conf" /etc/modprobe.d/soundjam-audio.conf
+[ -w /sys/module/snd_hda_intel/parameters/power_save ] && echo 0 > /sys/module/snd_hda_intel/parameters/power_save 2>/dev/null || true
+if [ -d /etc/default ] && command -v rtirq >/dev/null 2>&1 || [ -f /usr/sbin/rtirq ] || [ -f /etc/init.d/rtirq ]; then
+    install -m 644 "$SRC_DIR/config/rtirq" /etc/default/rtirq
+    systemctl enable rtirq.service >/dev/null 2>&1 || true
+    systemctl restart rtirq.service >/dev/null 2>&1 || true
+fi
+systemctl disable --now irqbalance.service >/dev/null 2>&1 || true        # moves interrupts around: rtirq's priorities stay put
+install -m 644 "$SRC_DIR/config/udev/99-soundjam-wifi.rules" /etc/udev/rules.d/99-soundjam-wifi.rules
+for d in /sys/class/net/wl*; do [ -d "$d" ] && iw dev "$(basename "$d")" set power_save off 2>/dev/null; done || true
+# ---- an appliance boots into the instrument, not into servers: the units below only cost boot time (up to 30 s
+# on this NUC), RAM (kdump reserves 320 MB of 4 GB) and random disk/CPU bursts that end as dropouts. Updates
+# come from `soundjam update`; unattended upgrades would otherwise run apt in the middle of playing.
+if [ "$KERNEL_TUNE" -eq 1 ]; then
+    for u in snapd.service snapd.socket snapd.seeded.service snapd.apparmor.service snapd.autoimport.service lxd-installer.socket \
+             secureboot-db.service e2scrub_all.timer e2scrub_reap.service sysstat.service sysstat-collect.timer sysstat-rotate.timer \
+             sysstat-summary.timer multipathd.service multipathd.socket ModemManager.service unattended-upgrades.service \
+             apt-daily.timer apt-daily-upgrade.timer motd-news.timer fwupd-refresh.timer fwupd.service apport.service \
+             kdump-tools.service; do
+        systemctl disable --now "$u" >/dev/null 2>&1 || true
+    done
+    systemctl mask apport.service >/dev/null 2>&1 || true        # it would take the core dumps away from systemd-coredump
+    # kdump keeps 320 MB of RAM for a crash kernel nobody reads here; removing the package also drops the
+    # crashkernel= boot parameter (only kdump's own packages may go - never anything else)
+    if dpkg-query -W -f='${Status}' kdump-tools 2>/dev/null | grep -q 'install ok installed' && [ "$SKIP_APT" -eq 0 ]; then
+        plan="$($APT remove --simulate -y kdump-tools 2>/dev/null | sed -n 's/^Remv \([^ ]*\).*/\1/p' | sort -u | tr '\n' ' ')"
+        extra="$(echo "$plan" | tr ' ' '\n' | grep -v -E '^(kdump-tools|kexec-tools|makedumpfile|linux-crashdump)$' | grep -v '^$' || true)"
+        if [ -z "$extra" ]; then
+            log "removing kdump-tools (320 MB of RAM back, no crash kernel)"
+            $APT remove -y kdump-tools >/dev/null 2>&1 || warn "kdump-tools could not be removed"
+        else
+            warn "kdump-tools stays: removing it would also remove: $extra"
+        fi
+    fi
+fi
 install -m 644 "$SRC_DIR/config/audio-limits.conf" /etc/security/limits.d/audio.conf
 install -m 644 "$SRC_DIR/config/99-soundjam-sysctl.conf" /etc/sysctl.d/99-soundjam.conf
 sysctl -q --system >/dev/null 2>&1 || true
@@ -441,10 +477,14 @@ if [ "$KERNEL_TUNE" -eq 1 ] && [ -f /etc/default/grub ]; then
     log "kernel command line (threadirqs, USB autosuspend off, quiet boot)"
     # max_cstate=1: the cores never fall into deep sleep, so the first sample after silence is not late (the
     # classic real-time audio tweak; a few watts and degrees more on a plugged-in appliance)
-    PARAMS="threadirqs usbcore.autosuspend=-1 quiet loglevel=3 vt.global_cursor_default=0 mitigations=off intel_idle.max_cstate=1 processor.max_cstate=1"
+    # loglevel=1: no kernel line ever reaches the screen (the touch panel's driver complains after every replug and
+    # that text showed in the splash handover); systemd.show_status=false: no "[ OK ]" lines either. Everything is
+    # still in the journal.
+    PARAMS="threadirqs usbcore.autosuspend=-1 quiet loglevel=1 systemd.show_status=false vt.global_cursor_default=0 mitigations=off intel_idle.max_cstate=1 processor.max_cstate=1"
     [ "$SPLASH" -eq 1 ] && PARAMS="$PARAMS splash"
     [ -n "$VIDEO_MODE" ] && PARAMS="$PARAMS video=HDMI-A-1:$VIDEO_MODE"
     CUR="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed -E 's/^[^=]*="?//; s/"$//' || true)"
+    CUR="$(echo "$CUR" | sed -E 's/(^| )loglevel=[0-9]+( |$)/ /g; s/  +/ /g')"      # the old loglevel=3 goes
     NEW="$CUR"
     for p in $PARAMS; do
         case " $NEW " in *" $p "*) ;; *) NEW="$NEW $p" ;; esac

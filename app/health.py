@@ -848,8 +848,48 @@ def check_recovery(ctx: dict) -> list[Check]:
     return out
 
 
+def check_tuning(ctx: dict) -> list[Check]:
+    """The no-dropout guards (setup.sh): the sound card never powers down, sound/USB interrupts first, nothing
+    printed on the screen, no boot-time dead weight, Wi-Fi never dozes. One row: what is still missing."""
+    if not sys.platform.startswith("linux") or config.DEMO:
+        return []
+
+    def small(path: str) -> str:
+        try:
+            return Path(path).read_text().strip()
+        except OSError:
+            return ""
+    missing: list[str] = []
+    ps = small("/sys/module/snd_hda_intel/parameters/power_save")
+    if ps and ps not in ("0", "N"):
+        missing.append("sound card power saving on")
+    if shutil.which("rtirq") or Path("/etc/init.d/rtirq").exists():
+        if _run(["systemctl", "is-active", "rtirq.service"]).strip() != "active":
+            missing.append("rtirq not running")
+    else:
+        missing.append("rtirq-init not installed")
+    if _run(["systemctl", "is-enabled", "irqbalance.service"]).strip() == "enabled":
+        missing.append("irqbalance on")
+    cmdline = small("/proc/cmdline")
+    if "crashkernel=" in cmdline:
+        missing.append("a crash kernel holds RAM (kdump)")
+    if "loglevel=1" not in cmdline:
+        missing.append("kernel lines can reach the screen")
+    for unit, label in (("snapd.seeded.service", "snapd"), ("unattended-upgrades.service", "unattended upgrades"),
+                        ("multipathd.service", "multipath"), ("ModemManager.service", "ModemManager"), ("apport.service", "apport")):
+        if _run(["systemctl", "is-enabled", unit]).strip() == "enabled":
+            missing.append(f"{label} enabled")
+    for d in sorted(Path("/sys/class/net").glob("wl*")):
+        if "on" in _run(["iw", "dev", d.name, "get", "power_save"]).lower().split("power save:")[-1][:6]:
+            missing.append(f"Wi-Fi power saving on ({d.name})")
+    if missing:
+        return [Check("warn", "Audio", f"dropout guards missing: {len(missing)}", "; ".join(missing)[:160],
+                      "soundjam update applies them; the kernel ones need a reboot", "update")]
+    return [Check("ok", "Audio", "dropout guards in place (card awake, IRQ priorities, quiet console, slim boot, Wi-Fi awake)")]
+
+
 PROBES = [check_software, check_effects, check_audio, check_midi, check_presets, check_library, check_system, check_startup,
-          check_network, check_tracks, check_looper, check_crashes, check_recovery]
+          check_network, check_tracks, check_looper, check_crashes, check_recovery, check_tuning]
 
 
 def run_checks(ctx: dict | None = None) -> list[Check]:

@@ -1,0 +1,8 @@
+# /etc/default/rtirq - SoundJam: the sound card and USB interrupt threads run ahead of every other IRQ
+# (threadirqs is on the kernel command line; rtirq-init applies this at boot)
+RTIRQ_NAME_LIST="snd_hda_intel snd usb xhci"
+RTIRQ_PRIO_HIGH=90
+RTIRQ_PRIO_DECR=5
+RTIRQ_PRIO_LOW=51
+RTIRQ_RESET_ALL=0
+RTIRQ_NON_THREADED="rtc snd"

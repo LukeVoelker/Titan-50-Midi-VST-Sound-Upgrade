@@ -1511,10 +1511,10 @@ class FXPage(QWidget):
         self.rev_mute.set_muted(self._mutes["reverb"])
         if self._running is None:
             self._running = fxchain.stages(m)[0] if fxchain.master_is_on(self.win.settings) else []
-        # Carla's parameter numbering per plugin comes from lv2info: fetched once, off the UI thread
-        uris = list({u for u, *_ in fxchain.stages({**m, "echo": m["echo"] if m["echo"] != "off" else "tape",
-                                                      "reverb": m["reverb"] if m["reverb"] != "off" else "hall"})[0]})
-        threading.Thread(target=fxchain.warm_param_indices, args=(uris,), name="lv2info", daemon=True).start()
+        # Carla's parameter numbering per plugin comes from lv2info: fetched once for every type of every slot,
+        # off the UI thread, so whichever type is chosen later its knobs work live (a missing table meant a
+        # chain reload - a gap - on every knob move of that effect)
+        self._warm_tables(m)
         self._loading = False
         self._refresh_note()
 
@@ -1524,6 +1524,10 @@ class FXPage(QWidget):
             self.note.setText(f"'{kit['name']}' uses its own chain - master FX applies to the others")
         else:
             self.note.setText("now: " + fxchain.describe_master(self.win.settings))
+
+    def _warm_tables(self, m: dict | None = None) -> None:
+        m = m or self.current()
+        threading.Thread(target=lambda: fxchain.warm_param_indices(fxchain.all_chain_uris(m)), name="lv2info", daemon=True).start()
 
     def _changed(self) -> None:
         if self._loading:
@@ -1567,7 +1571,8 @@ class FXPage(QWidget):
         for i, ((uri, _n, params, active), (_u, _rn, old_params, old_active)) in enumerate(zip(chain, running)):
             indices = fxchain.param_indices_cached(uri)
             if indices is None:
-                return False                            # lv2info not done yet: the reload path handles it
+                self._warm_tables()                    # lv2info not done yet: the reload path handles this move
+                return False
             changed = {indices[sym]: float(v) for sym, v in params.items()
                        if sym in indices and old_params.get(sym) != v}
             if changed or active != old_active:

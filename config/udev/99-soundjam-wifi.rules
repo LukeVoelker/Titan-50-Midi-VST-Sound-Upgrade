@@ -1,0 +1,2 @@
+# Wi-Fi power saving off (SoundJam): an adapter that dozes between packets causes DMA/PCIe latency spikes = audio dropouts
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wl*", RUN+="/usr/sbin/iw dev %k set power_save off"

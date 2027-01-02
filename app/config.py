@@ -89,8 +89,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "engine_load_timeout_s": 240,   # big DrumGizmo kits can take a while to open
     "engine_auto_restart": True,    # relaunch an engine that crashed (max 3 times / minute)
     "drumgizmo": {"streaming": True, "limit": "768M", "chunk_size": 1024},
-    "sfizz": {"preload_size": 8192, "num_voices": 64},
-    "fluidsynth": {"gain": 0.8, "polyphony": 64},
+    "sfizz": {"preload_size": 16384, "num_voices": 64},        # more of every sample in RAM: less disk streaming
+    "fluidsynth": {"gain": 0.8, "polyphony": 128, "cpu_cores": 2},
     # ---- UI --------------------------------------------------------------
     "mode": "drums",                # "drums" | "keys" - which preset library the grid shows
     "autoload_last_kit": True,
@@ -192,6 +192,10 @@ def load_settings() -> dict[str, Any]:
         merged["latency_frames"] = 128
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
+    if (merged.get("sfizz") or {}).get("preload_size") == 8192:     # the old defaults, saved: the new ones drop out less
+        merged["sfizz"]["preload_size"] = 16384
+    if (merged.get("fluidsynth") or {}).get("polyphony") == 64:
+        merged["fluidsynth"]["polyphony"] = 128
     return merged
 
 

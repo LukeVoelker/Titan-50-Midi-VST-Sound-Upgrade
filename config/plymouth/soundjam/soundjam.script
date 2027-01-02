@@ -32,16 +32,18 @@ fill.SetPosition(bar_x, bar_y, 11);
 
 progress = 0;
 fun refresh_callback() {
-    // Plymouth gives real progress during boot via boot_progress; while idle,
-    // creep forward slowly so the bar is never frozen.
-    if (progress < 0.95) progress = progress + 0.0015;
+    // Plymouth's own estimate (boot_progress) drives the bar to 90 % at most; from there it keeps creeping
+    // towards the end, slower and slower but never still, until the kiosk takes the screen (quit fills it).
+    if (progress < 0.9) progress = progress + 0.002;
+    else progress = progress + (0.995 - progress) * 0.004;
     w = Math.Max(2, bar_w * progress);
     fill.SetImage(fill_img.Scale(w, bar_h));
 }
 Plymouth.SetRefreshFunction(refresh_callback);
 
 fun boot_progress_callback(duration, p) {
-    if (p > progress) progress = p;
+    capped = Math.Min(p, 0.9);
+    if (capped > progress) progress = capped;
 }
 Plymouth.SetBootProgressFunction(boot_progress_callback);
 

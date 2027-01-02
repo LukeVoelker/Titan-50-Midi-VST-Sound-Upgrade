@@ -84,8 +84,9 @@ class MasterChain(unittest.TestCase):
                 "reverb_decay": 2.0, "reverb_size": 50, "reverb_mix": 20, "echo_mute": True}
         path, _ = self.build(base)
         text = path.read_text()
-        self.assertIn("<Active>No</Active>", text)
-        self.assertIn("<Active>Yes</Active>", text)
+        self.assertNotIn("<Active>No</Active>", text)          # inactive = silence in a Carla rack, not a bypass
+        self.assertIn("<DryWet>0.0</DryWet>", text)
+        self.assertIn("<DryWet>1.0</DryWet>", text)
         chain, notes = fxchain.stages(fxchain.master_settings({"master": base}), URIS)
         self.assertEqual([c[3] for c in chain], [False, True])
         self.assertIn("(muted)", fxchain.describe_master({"master": base}))

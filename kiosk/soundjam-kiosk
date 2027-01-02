@@ -54,6 +54,9 @@ fi
 # last frame on the display, then wait until the daemon is really gone (it releases the display on exit), so the
 # compositor never finds the display busy. plymouth needs root: sudoers (setup.sh) allows exactly this command.
 handover_splash() {
+    # the text console under the splash is wiped first: when Plymouth lets go, the kernel redraws the console for a
+    # moment, and it would show whatever was printed there (the touch panel's driver complains after every replug)
+    printf '\033[2J\033[3J\033[H' > /dev/tty1 2>/dev/null || true
     if pgrep -x plymouthd >/dev/null 2>&1; then
         sudo -n /usr/bin/plymouth quit --retain-splash >/dev/null 2>&1 || plymouth quit --retain-splash >/dev/null 2>&1 || true
         for _ in $(seq 1 30); do

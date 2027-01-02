@@ -213,7 +213,7 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
     if engine == "sfizz":
         cfg = {**settings.get("sfizz", {}), **(kit.get("sfizz") or {})}
         argv = ["sfizz_jack", "--client_name", ENGINE_CLIENT_NAME,
-                "--preload_size", str(int(cfg.get("preload_size", 8192))),
+                "--preload_size", str(int(cfg.get("preload_size", 16384))),
                 "--num_voices", str(int(cfg.get("num_voices", 64)))]
         argv += extra + [path]
         return argv, env, str(Path(path).parent)
@@ -237,11 +237,13 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
 
     if engine == "fluidsynth":
         cfg = {**settings.get("fluidsynth", {}), **(kit.get("fluidsynth") or {})}
+        cores = max(1, min(int(cfg.get("cpu_cores", 2)), os.cpu_count() or 1))   # pianos render on two cores
         argv = ["fluidsynth", "-a", "jack", "-m", "jack",
                 "-o", f"audio.jack.id={ENGINE_CLIENT_NAME}",
                 "-o", f"midi.jack.id={ENGINE_CLIENT_NAME}",
                 "-o", "audio.jack.autoconnect=0",
-                "-o", f"synth.polyphony={int(cfg.get('polyphony', 64))}",
+                "-o", f"synth.polyphony={int(cfg.get('polyphony', 128))}",
+                "-o", f"synth.cpu-cores={cores}",
                 "-o", "synth.reverb.active=0", "-o", "synth.chorus.active=0",
                 "-g", str(float(cfg.get("gain", 0.8)))]
         # NOTE: no "-i": with its shell reading our (never closed) stdin pipe
@@ -824,8 +826,8 @@ class EngineManager(QObject):
             try:
                 for idx, val in params.items():
                     sock.sendto(fxchain.osc_message(f"/{name}/{plugin_index}/set_parameter_value", [int(idx), float(val)]), (host, port))
-                if active is not None:
-                    sock.sendto(fxchain.osc_message(f"/{name}/{plugin_index}/set_active", [1 if active else 0]), (host, port))
+                if active is not None:                    # mute = bypass (dry/wet 0), never "inactive" (that is silence)
+                    sock.sendto(fxchain.osc_message(f"/{name}/{plugin_index}/set_drywet", [1.0 if active else 0.0]), (host, port))
             finally:
                 sock.close()
         except OSError as exc:
@@ -986,14 +988,16 @@ class EngineManager(QObject):
             # every third tick (~6 s): verify links and refresh the sink list; every tick for the first 20 s of a
             # preset (a MIDI or audio port that shows up late is wired within 2 s, not 6); dropouts counted
             fresh = self._run_since is not None and now - self._run_since < 20
-            if self._tick % 3 == 0 or fresh:
-                self._relink_safe(refresh_sinks=self._tick % 3 == 0)
-            if self._tick % 3 == 0:
+            settled = self._run_since is not None and now - self._run_since > 60
+            every = 6 if settled else 3                  # pw-dump costs the daemon a graph walk: 12 s once settled
+            if self._tick % every == 0 or fresh:
+                self._relink_safe(refresh_sinks=self._tick % every == 0)
+            if self._tick % every == 0:
                 self._watch_xruns(now)
         finally:
             self._health_lock.release()
 
-    XRUN_LIMIT = 20                       # dropouts in ten minutes before the latency steps up by itself
+    XRUN_LIMIT = 6                        # dropouts in ten minutes (steady state) before the latency steps up by itself
 
     def _watch_xruns(self, now: float) -> None:
         """PipeWire's dropout counters, summed, once per ~6 s. Many within ten minutes at a tight latency -> the
@@ -1003,6 +1007,9 @@ class EngineManager(QObject):
         except Exception:  # noqa: BLE001
             return
         if not counts:
+            return
+        if self._run_since is None or now - self._run_since < 20:
+            self._xrun_hist.clear()                      # a preset starting always costs a few: not counted
             return
         total = sum(counts.values())
         self._xrun_hist.append((now, total))

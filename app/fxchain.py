@@ -204,9 +204,11 @@ FOOTER = "</CARLA-PROJECT>\n"
 
 
 def plugin_xml(uri: str, name: str, params: dict, active: bool = True) -> str:
+    # A muted effect is bypassed with Carla's dry/wet at 0: the dry signal passes, the effect is silent. (Carla's
+    # "Active = No" is not a bypass: an inactive plugin outputs silence, and the rack's output went silent with it.)
     out = [f"\n <!-- {escape(name)} -->", " <Plugin>", "  <Info>", "   <Type>LV2</Type>",
            f"   <Name>{escape(name)}</Name>", f"   <URI>{escape(uri)}</URI>", "  </Info>", "  <Data>",
-           f"   <Active>{'Yes' if active else 'No'}</Active>", "   <ControlChannel>1</ControlChannel>"]
+           "   <Active>Yes</Active>", f"   <DryWet>{1.0 if active else 0.0}</DryWet>", "   <ControlChannel>1</ControlChannel>"]
     for i, (sym, val) in enumerate(params.items()):
         out += ["   <Parameter>", f"    <Index>{i}</Index>", f"    <Name>{escape(sym)}</Name>",
                 f"    <Symbol>{escape(sym)}</Symbol>", f"    <Value>{val}</Value>", "   </Parameter>"]
@@ -262,6 +264,22 @@ def param_indices_cached(uri: str) -> dict[str, int] | None:
 def warm_param_indices(uris: list[str]) -> None:
     for u in uris:
         param_indices(u)
+
+
+def all_chain_uris(m: dict, uris: list[str] | None = None) -> list[str]:
+    """Every plugin any echo or reverb type of the master chain would use here: warmed once, so a type chosen
+    later has its parameter table ready and its knobs go live at once instead of reloading the chain."""
+    installed = installed_uris() if uris is None else uris
+    found: list[str] = []
+    for slot, types in (("echo", ECHO_TYPES), ("reverb", REVERB_TYPES)):
+        for key, _label in types:
+            if key == "off":
+                continue
+            chain, _notes = stages({**m, slot: key}, installed)
+            for uri, *_rest in chain:
+                if uri not in found:
+                    found.append(uri)
+    return found
 
 
 def param_indices(uri: str) -> dict[str, int]:
