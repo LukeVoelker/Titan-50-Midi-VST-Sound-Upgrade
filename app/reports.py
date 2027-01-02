@@ -294,6 +294,16 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
             _tail_chars(_journalctl(["-b", "-1", "-t", "soundjam-kiosk", "-u", "soundjam-kiosk.service", "--no-pager", "-o", "short-iso", "-n", "300"]), 80_000),
             "none (first boot, or the journal does not keep old boots)")
     section("Kernel log: USB, audio, display (tail)", _tail_chars(_journalctl(["-k", "-b", "--no-pager", "-o", "short-iso", "-n", "120"]), 30_000))
+    if LINUX_LIKE and not config.DEMO:
+        section("Rebuilt Cage (plugin windows): stamp, which cage runs, Xwayland, wlroots headers, build log",
+                "\n".join(x for x in (
+                    "stamp: " + (_read("/usr/local/share/soundjam/cage.version", 200).strip() or "none"),
+                    "cage: " + (shutil.which("cage") or "not found") + "   DISPLAY=" + os.environ.get("DISPLAY", "(unset)"),
+                    "Xwayland: " + (shutil.which("Xwayland") or "not on PATH") + "   diverted: " + _cmd(["dpkg-divert", "--list", "/usr/bin/Xwayland"], 6).strip(),
+                    "wlroots: " + (_cmd(["pkg-config", "--modversion", "wlroots-0.19"], 6).strip() or "no 0.19 headers")
+                    + "   meson: " + (shutil.which("meson") or "none") + "   ninja: " + (shutil.which("ninja") or "none"),
+                    "--- cage-build.log (tail) ---", _tail_chars(_read("/var/cache/soundjam/cage-build.log", 200_000), 12_000) or "(no build log)",
+                    "--- cage-apt.log (tail) ---", _tail_chars(_read("/var/cache/soundjam/cage-apt.log", 100_000), 4_000) or "(none)") if x))
     # what the player did last: every page, tab and preset tap is logged as "ui: ..."
     app_log = _journalctl(["-b", "-t", "soundjam-kiosk", "--no-pager", "-o", "short-iso", "-n", "3000"])
     taps = [ln for ln in app_log.splitlines() if " ui: " in ln][-60:]

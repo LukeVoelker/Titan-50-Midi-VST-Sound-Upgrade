@@ -719,13 +719,17 @@ build_cage() {
     if [ -x /usr/local/bin/cage ] && [ "$(cat "$CAGE_STAMP" 2>/dev/null)" = "$CAGE_VERSION-$CAGE_PATCH" ]; then
         log "cage $CAGE_VERSION-$CAGE_PATCH (XWayland fix) already built"; return 0
     fi
-    [ "$SKIP_APT" -eq 0 ] || { warn "cage with the XWayland fix not built yet (apt skipped this run)"; return 1; }
-    # shellcheck disable=SC2046
-    $APT install -y --no-install-recommends $(filter_pkgs meson ninja-build pkg-config libwlroots-0.19-dev libwayland-dev wayland-protocols \
-        libxkbcommon-dev libpixman-1-dev libxcb1-dev libxcb-composite0-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev \
-        libxcb-xfixes0-dev libxcb-ewmh-dev libxcb-errors-dev libxcb-util-dev libxcb-xinput-dev libinput-dev libdrm-dev libegl1-mesa-dev \
-        libgles-dev libseat-dev libdisplay-info-dev) >/dev/null 2>&1 || true
-    pkg-config --exists wlroots-0.19 || { warn "no wlroots 0.19 headers: the distro cage stays (plugin windows off under Cage)"; return 1; }
+    if [ "$SKIP_APT" -eq 0 ]; then
+        # shellcheck disable=SC2046
+        $APT install -y --no-install-recommends $(filter_pkgs meson ninja-build pkg-config libwlroots-0.19-dev libwayland-dev wayland-protocols \
+            libxkbcommon-dev libpixman-1-dev libxcb1-dev libxcb-composite0-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev \
+            libxcb-xfixes0-dev libxcb-ewmh-dev libxcb-errors-dev libxcb-util-dev libxcb-xinput-dev libinput-dev libdrm-dev libegl1-mesa-dev \
+            libgles-dev libseat-dev libdisplay-info-dev) >"$cache-apt.log" 2>&1 || warn "some cage build packages did not install (see $cache-apt.log)"
+    fi
+    # (a run that skipped apt still builds when the tools are already there: a build that failed once is retried every update)
+    command -v meson >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1 \
+        || { warn "cage with the XWayland fix not built: meson / ninja are not installed yet (the next update with apt installs them)"; return 1; }
+    pkg-config --exists wlroots-0.19 || { warn "no wlroots 0.19 headers (libwlroots-0.19-dev): the distro cage stays, plugin windows off under Cage"; return 1; }
     mkdir -p "$cache"
     src="$cache/cage-$CAGE_VERSION"
     if [ ! -f "$src/meson.build" ]; then
@@ -746,10 +750,13 @@ PY
     log "building cage $CAGE_VERSION with the XWayland fix (log: $blog)"
     if ! ( cd "$src" && rm -rf build && { meson setup build --prefix=/usr/local -Dxwayland=enabled -Dman-pages=disabled \
            || meson setup build --prefix=/usr/local; } && ninja -C build && ninja -C build install ) > "$blog" 2>&1; then
-        warn "cage build failed (see $blog): the distro cage stays, plugin windows off under Cage"; return 1
+        warn "cage build failed (see $blog): the distro cage stays, plugin windows off under Cage"
+        grep -i -m 3 "error" "$blog" | sed 's/^/    /' >&2
+        return 1
     fi
-    if ! /usr/local/bin/cage -h >/dev/null 2>&1; then
-        warn "the built cage does not run; removed"; rm -f /usr/local/bin/cage; return 1
+    /usr/local/bin/cage -h >/dev/null 2>&1; rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then                    # 0/1 = it ran and printed its usage; 126/127/139 = it did not
+        warn "the built cage does not run (exit $rc); removed"; rm -f /usr/local/bin/cage; return 1
     fi
     mkdir -p "$(dirname "$CAGE_STAMP")"; echo "$CAGE_VERSION-$CAGE_PATCH" > "$CAGE_STAMP"
     log "cage $CAGE_VERSION-$CAGE_PATCH built: plugin windows work under Wayland again"

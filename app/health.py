@@ -531,13 +531,12 @@ def check_startup(ctx: dict) -> list[Check]:
         ch = chosen.group(1) if chosen else ""
         if ch == "auto-x11-failed":
             out.append(Check("warn", "Startup", "screen system: Cage (Wayland) - the X11 kiosk crashed and was switched back by itself",
-                             "plugin windows stay timed (no bar) under Cage", "to try X11 again: sudo ./setup.sh --skip-apt --x11 ; soundjam errors shows why it failed"))
+                             "plugin windows need the rebuilt Cage (the Recovery row says whether it is in place)"))
         elif be == "openbox":
             out.append(Check("ok", "Startup", "screen system: X11 (openbox) - plugin windows with the − / + / Back bar"))
         else:
-            out.append(Check("info", "Startup", f"screen system: {be} (Wayland): no plugin windows here, X11 is kept away from Cage on purpose",
-                             "Cage 0.2.1 crashes when an X window goes away",
-                             "for plugin windows: sudo ./setup.sh --skip-apt --x11   (and back: --cage)"))
+            out.append(Check("ok", "Startup", f"screen system: {be} (Wayland)",
+                             "plugin windows run on the rebuilt Cage with the X window fix (the Recovery row 'plugin windows' says whether it is in place)"))
         # touch: what the kernel / libinput has, and what Qt (the app) was given by the compositor
         li = _run(["libinput", "list-devices"], timeout=6) if shutil.which("libinput") else ""
         li_touch = []
@@ -836,9 +835,16 @@ def check_recovery(ctx: dict) -> list[Check]:
                              "a plugin preset (TONE3000 and friends) opens an X window on it and Cage dies when that window goes",
                              "soundjam update rebuilds Cage with the fix (setup.sh); until then avoid the plugin windows", "update"))
         else:
-            out.append(Check("info", "Recovery", "plugin windows off: Xwayland is put aside until Cage is rebuilt",
-                             "the rebuilt Cage did not install yet (soundjam errors shows the build log); presets play, their windows do not",
-                             "soundjam update builds it; needs build tools and a network", "update"))
+            blog = Path("/var/cache/soundjam/cage-build.log")
+            errs = _first_errors(blog)
+            if errs:
+                why = "the build failed: " + " | ".join(errs)
+            elif blog.exists():
+                why = "the build log holds no error line: the built cage did not run or the stamp was not written"
+            else:
+                why = "the build never ran: meson / ninja / wlroots 0.19 headers missing, or the source download failed (network)"
+            out.append(Check("warn", "Recovery", "plugin windows off: Xwayland is put aside until Cage is rebuilt", why[:220],
+                             "Software update tries the build again every time; the shared report carries the build log", "update"))
     sm = recovery.safe_mode()
     if sm:
         out.append(Check("warn", "Recovery", recovery.describe_safe_mode(sm),
