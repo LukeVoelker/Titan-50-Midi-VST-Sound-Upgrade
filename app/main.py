@@ -2545,6 +2545,9 @@ class MainWindow(QMainWindow):
             "Engine CPU (one core = 100 %) and block size": f"{self.engine.cpu_pct:.0f} % · {self.engine.effective_latency()} samples "
                                                             f"(global {self.settings.get('latency_frames', 128)}, per preset {self.settings.get('latency_by_kit') or {}})",
             "Recovery log (last 30)": "\n".join(recovery.recent(30)),
+            "Looper now": f"{self.looper.state.value} · {self.looper.cfg.bpm:g} BPM · click while playing {'on' if self.looper.cfg.play_click else 'off'}"
+                          f" · click while recording {'on' if self.looper.cfg.metronome else 'off'} · click volume {self.looper.cfg.click_volume:g}"
+                          f" · {'a loop exists' if self.looper.has_loop else 'no loop'}",
             "Safe mode": recovery.describe_safe_mode(self.safe_mode) if self.safe_mode else "off",
             "Touch / input": self.touch_note or "touch screen seen" if not self.windowed else "windowed",
             "Presets loaded": str(len(self.kits)), "Mode / page": f"{self.mode} / page index {self.pages.currentIndex()}"})
