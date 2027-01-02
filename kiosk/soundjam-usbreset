@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Root helper: a software "replug" of one USB device - the same deauthorize / authorize trick as soundjam-touchreset,
+# for an audio interface (or any USB device) that has stopped delivering until its cable is pulled and put back.
+#   soundjam-usbreset card N        the USB device behind ALSA card N (/proc/asound/cards, PipeWire's api.alsa.card)
+#   soundjam-usbreset bus 1-2       the USB device at that bus id (/sys/bus/usb/devices/1-2)
+#   soundjam-usbreset name "UMC"    the first USB device whose product name contains the text (case-insensitive)
+# Exit 0 when a device was replugged, 4 when none matched. Called by the app (sudoers, setup.sh) and by hand.
+set -u
+kind="${1:-}"; arg="${2:-}"
+climb() {       # from any sysfs path up to the USB *device* directory (the one with "authorized" and "busnum")
+    local dir="$1"
+    while [ "$dir" != "/sys" ] && [ -n "$dir" ] && [ "$dir" != "/" ]; do
+        if [ -f "$dir/authorized" ] && [ -f "$dir/busnum" ]; then echo "$dir"; return 0; fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+dev=""
+case "$kind" in
+    card)
+        [ -n "$arg" ] && [ -e "/sys/class/sound/card$arg/device" ] || { echo "no ALSA card $arg"; exit 4; }
+        dev="$(climb "$(readlink -f "/sys/class/sound/card$arg/device")")" || { echo "card $arg is not a USB device"; exit 4; } ;;
+    bus)
+        [ -n "$arg" ] && [ -d "/sys/bus/usb/devices/$arg" ] || { echo "no USB device at $arg"; exit 4; }
+        dev="$(climb "$(readlink -f "/sys/bus/usb/devices/$arg")")" || exit 4 ;;
+    name)
+        [ -n "$arg" ] || { echo "usage: soundjam-usbreset name TEXT"; exit 1; }
+        for d in /sys/bus/usb/devices/*; do
+            [ -f "$d/product" ] && [ -f "$d/authorized" ] || continue
+            if grep -qi -- "$arg" "$d/product" 2>/dev/null; then dev="$d"; break; fi
+        done
+        [ -n "$dev" ] || { echo "no USB device named like '$arg'"; exit 4; } ;;
+    *) sed -n '2,8p' "$0"; exit 1 ;;
+esac
+name="$(cat "$dev/product" 2>/dev/null || basename "$dev")"
+echo "USB replug of '$name' at $(basename "$dev")"
+echo 0 > "$dev/authorized" 2>/dev/null || { echo "   could not deauthorize (not root?)"; exit 1; }
+sleep 1
+echo 1 > "$dev/authorized" 2>/dev/null || { echo "   could not authorize again"; exit 1; }
+udevadm settle --timeout=5 2>/dev/null || true
+echo "done: '$name' is back on the bus"
+exit 0

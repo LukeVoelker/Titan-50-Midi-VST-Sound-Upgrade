@@ -145,6 +145,44 @@ def guess_plugin_format(path: str) -> str:
     return _PLUGIN_FORMATS.get(p.suffix.lower(), "vst2")
 
 
+_SIZE_CACHE: dict[str, tuple[float, int]] = {}
+
+
+def folder_size_mb(folder: Path) -> int:
+    """Size of a sample folder in MB (stat only, cached for ten minutes)."""
+    key = str(folder)
+    now = time.monotonic()
+    hit = _SIZE_CACHE.get(key)
+    if hit and now - hit[0] < 600:
+        return hit[1]
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(folder):
+            for f in files:
+                try:
+                    total += (Path(root) / f).stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    mb = total // (1024 * 1024)
+    _SIZE_CACHE[key] = (now, mb)
+    return mb
+
+
+def kit_fits_in_ram(folder: Path, below_mb: int) -> bool:
+    """A DrumGizmo kit loads whole (no streaming) when its folder is small enough and that much memory is free."""
+    size = folder_size_mb(folder)
+    if size <= 0 or size > below_mb:
+        return False
+    try:
+        import prewarm
+        free_mb = prewarm.mem_available() // (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        free_mb = 0
+    return free_mb == 0 or free_mb > size * 1.4 + 400
+
+
 def find_drumgizmo_midimap(kit_xml: Path) -> Path | None:
     """DrumGizmo kits ship a midimap next to the kit xml, named inconsistently."""
     folder = kit_xml.parent
@@ -228,10 +266,10 @@ def build_command(kit: dict, settings: dict, show_ui: bool = False) -> tuple[lis
                 raise KitError("DrumGizmo kit needs a midimap xml ('midimap' in kits.json)")
             midimap = str(found)
         argv = ["drumgizmo", "-i", "jackmidi", "-I", f"midimap={midimap}", "-o", "jackaudio"]
-        if cfg.get("streaming", True):
-            # Disk streaming keeps RAM bounded: only `limit` worth of sample
-            # heads stay resident, the tails stream from disk.
-            argv += ["-s", "-S", f"limit={cfg.get('limit', '768M')},chunk_size={int(cfg.get('chunk_size', 1024))}"]
+        if cfg.get("streaming", True) and not kit_fits_in_ram(kit_xml.parent, int(cfg.get("full_load_below_mb", 1400))):
+            # Disk streaming keeps RAM bounded: only `limit` worth of sample heads stay resident, the tails stream
+            # from disk. A kit that fits (most do, with 4 GB and one engine at a time) loads whole instead.
+            argv += ["-s", "-S", f"limit={cfg.get('limit', '1536M')},chunk_size={int(cfg.get('chunk_size', 2048))}"]
         argv += extra + [path]
         return argv, env, str(kit_xml.parent)
 
@@ -511,6 +549,12 @@ class EngineManager(QObject):
         self._pw_fail = 0                 # pw-dump failures in a row seen by the health tick
         self._last_pw_restart = 0.0
         self._xrun_hist: deque[tuple[float, int]] = deque(maxlen=200)   # (time, total dropouts) every ~6 s
+        self._input_card: int | None = None      # the guitar interface's ALSA card, for a software replug
+        self._input_name = ""
+        self._input_seen = 0.0
+        self._input_err = 0                      # its dropout counter at the last look
+        self._replugs: deque[float] = deque(maxlen=8)
+        self._replug_busy = False
         self.xruns_10min = 0              # dropouts in the last ten minutes (System check, crash report)
         self.xrun_nodes: dict[str, int] = {}
         self._last_latency_bump = 0.0
@@ -1057,9 +1101,103 @@ class EngineManager(QObject):
         detail, warning = self._ensure_links(graph)
         if detail != self.status.detail or warning != self.status.warning:
             self._set(detail=detail, warning=warning)
+        try:
+            self._watch_input(graph, time.monotonic())
+        except Exception as exc:  # noqa: BLE001
+            log.debug("input watch: %s", exc)
+
+    # ---- the guitar interface: replugged by itself when it stops delivering --------------------------------
+    def _watch_input(self, graph: pw.Graph, now: float) -> None:
+        """Presets that take the guitar in: when the interface's stream stalls (its node in error or gone while
+        the USB device is still there, USB errors in the kernel log, its dropout counter racing) the interface
+        gets a software USB replug - what pulling the cable does by hand - and the links are made again."""
+        kit = self._kit or {}
+        if not kit.get("audio_in") or DEMO or not sys.platform.startswith("linux"):
+            return
+        src, _note = self._resolve_source(graph, str(kit["audio_in"]))
+        reasons: list[str] = []
+        if src is not None:
+            if src.card is not None:
+                self._input_card, self._input_name = src.card, src.display_name
+            self._input_seen = now
+            if src.state == "error":
+                reasons.append("its stream is in error")
+            err = int(self.xrun_nodes.get(src.name, 0) or 0)
+            if err - self._input_err >= 5:
+                reasons.append(f"{err - self._input_err} dropouts on its stream in a few seconds")
+            self._input_err = err
+        elif self._input_card is not None and now - self._input_seen > 15:
+            reasons.append("its stream disappeared")
+        usb = self._recent_usb_errors()
+        if usb:
+            reasons.append("USB errors: " + usb[-1][:90])
+        if not reasons or self._input_card is None or self._replug_busy:
+            return
+        recent = [t for t in self._replugs if now - t < 600]
+        if recent and (now - recent[-1] < 45 or len(recent) >= 3):
+            return                                        # not again so soon: 45 s apart, three per ten minutes
+        self._replugs.append(now)
+        recovery.note("guitar input", f"{self._input_name or 'the interface'}: {'; '.join(reasons)} - replugging it over USB")
+        self._set(warning="input stalled: replugging the interface…")
+        threading.Thread(target=self._replug_input, args=(self._input_card,), name="usb-replug", daemon=True).start()
+
+    def _recent_usb_errors(self) -> list[str]:
+        try:
+            r = subprocess.run(["journalctl", "-k", "--since", "-25s", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return [ln for ln in r.stdout.splitlines()
+                if re.search(r"snd_usb_audio|snd-usb-audio|cannot submit urb|urb status|usb .*: reset (high|full|super)-speed|error -71|error -110|frame .* too late", ln)]
+
+    def _replug_input(self, card: int) -> None:
+        self._replug_busy = True
+        try:
+            r = subprocess.run(["sudo", "-n", "/usr/local/bin/soundjam-usbreset", "card", str(card)], capture_output=True, text=True, timeout=40)
+            out = (r.stdout or r.stderr).strip().splitlines()
+            recovery.note("guitar input", (out[-1] if out else f"replug exited {r.returncode}"))
+            self._run_since = time.monotonic()            # the links are looked at every 2 s again while it comes back
+            self._input_err = 0
+            self._set(warning="" if r.returncode == 0 else "interface replug failed - see the recovery log")
+        except (OSError, subprocess.SubprocessError) as exc:
+            recovery.note("guitar input", f"replug failed: {exc}")
+        finally:
+            self._replug_busy = False
+
+    def replug_input(self) -> str:
+        """Settings / System check: replug the guitar interface now. Returns a line for the toast."""
+        if DEMO:
+            return "replugged the interface (demo)"
+        card = self._input_card
+        if card is None:
+            try:
+                g = pw.dump()
+                usb = [n for n in g.sources() if n.name.startswith("alsa_input.usb-") and n.card is not None]
+                if usb:
+                    card = usb[0].card
+                    self._input_name = usb[0].display_name
+            except Exception:  # noqa: BLE001
+                card = None
+        if card is None:
+            return "no USB audio interface to replug"
+        self._replugs.append(time.monotonic())
+        recovery.note("guitar input", f"replug asked from the screen: {self._input_name or card}")
+        threading.Thread(target=self._replug_input, args=(card,), name="usb-replug", daemon=True).start()
+        return f"Replugging {self._input_name or 'the interface'} over USB…"
 
     # ---- linking -----------------------------------------------------------
-    def _resolve_sink(self, graph: pw.Graph) -> tuple[pw.Node | None, str]:
+    def _resolve_sink(self, graph: pw.Graph, kit: dict | None = None) -> tuple[pw.Node | None, str]:
+        kit = kit if kit is not None else (self._kit or {})
+        if kit.get("audio_in") and self.settings.get("guitar_out_same_device", True):
+            # The guitar comes in through a USB interface: when that interface has an output, play through it.
+            # One clock for in and out - no drift between the interface and the NUC's card (which showed as a
+            # latency that grew until a dropout reset it) and the shortest path there is.
+            src, _note = self._resolve_source(graph, str(kit["audio_in"]))
+            if src is not None and src.device_key:
+                same = [n for n in graph.sinks() if n.device_key == src.device_key]
+                if same:
+                    if self._last_sink_id != same[0].id:
+                        log.info("guitar out through the interface itself: %s (one clock, no drift)", same[0].display_name)
+                    return same[0], ""
         pref = str(self.settings.get("audio_output", "analog"))
         patterns = self.settings.get("sink_patterns", {})
         pattern = patterns.get(pref)
@@ -1136,7 +1274,7 @@ class EngineManager(QObject):
                 wanted |= self._want_links(src.audio_outputs(), main.audio_in())
 
         # engine -> fx -> sink
-        sink, note = self._resolve_sink(graph)
+        sink, note = self._resolve_sink(graph, kit)
         if note:
             warnings.append(note)
         sink_label = ""

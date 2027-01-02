@@ -30,24 +30,29 @@ fi
 
 log() { echo "$LOG_TAG: $*"; logger -t "$LOG_TAG" "$*" 2>/dev/null || true; }
 
+# Meanwhile the kernel reads the app's and Qt's libraries into RAM (app/prewarm.py): the UI comes up from the
+# page cache instead of the disk.
+( nice -n 19 ionice -c 3 python3 "$APP_DIR/app/prewarm.py" --boot 2>/dev/null | while read -r line; do log "$line"; done ) &
 # The user's PipeWire is socket activated; give it (and the USB devices) a
 # moment so the first preset load does not race the audio stack.
 for _ in $(seq 1 40); do
     pw-dump >/dev/null 2>&1 && break
     sleep 0.5
 done
-# The intro music starts the moment audio is up, a few seconds before the UI: the app adopts this player
-# (SOUNDJAM_JINGLE_PID) instead of starting its own, and stops it when the first preset is ready.
-JINGLE="$XDG_CONFIG_HOME/soundjam/startup.flac"
-JINGLE_VOL="$(python3 -c 'import json,sys
+# The intro music is the app's: it starts with the loading splash and fades out with it (JINGLE_EARLY=1 in
+# kiosk.conf brings back the old way: playing from the moment audio is up, seconds before the splash).
+if [ "${JINGLE_EARLY:-0}" = "1" ]; then
+    JINGLE="$XDG_CONFIG_HOME/soundjam/startup.flac"
+    JINGLE_VOL="$(python3 -c 'import json,sys
 try: v = float(json.load(open(sys.argv[1])).get("startup_sound_volume", 0.2))
 except Exception: v = 0.2
-v = 0.2 if v == 0.5 else v   # the old default, too loud
-print("%.2f" % max(0.0, min(1.0, v)))' "$XDG_CONFIG_HOME/soundjam/settings.json" 2>/dev/null || echo 0.50)"
-if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
-    pw-play --volume "$JINGLE_VOL" "$JINGLE" >/dev/null 2>&1 &
-    export SOUNDJAM_JINGLE_PID=$!
-    log "startup sound playing (pid $SOUNDJAM_JINGLE_PID)"
+v = 0.2 if v == 0.5 else v
+print("%.2f" % max(0.0, min(1.0, v)))' "$XDG_CONFIG_HOME/soundjam/settings.json" 2>/dev/null || echo 0.20)"
+    if [ -f "$JINGLE" ] && command -v pw-play >/dev/null 2>&1; then
+        pw-play --volume "$JINGLE_VOL" "$JINGLE" >/dev/null 2>&1 &
+        export SOUNDJAM_JINGLE_PID=$!
+        log "startup sound playing (pid $SOUNDJAM_JINGLE_PID)"
+    fi
 fi
 
 # Hand the screen over from the boot splash to the compositor at the last moment: quit Plymouth keeping its

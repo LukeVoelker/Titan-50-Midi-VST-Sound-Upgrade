@@ -153,7 +153,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
 
     BASE="sudo curl ca-certificates unzip p7zip-full 7zip git rsync python3 python3-venv python3-pip
           dbus-user-session libpam-systemd rtkit alsa-utils fonts-dejavu-core earlyoom lilv-utils
-          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant systemd-coredump rtirq-init"
+          usbutils libinput-tools openssh-server avahi-daemon aria2 gh iw wpasupplicant systemd-coredump rtirq-init zram-tools"
     # sfizz (the SFZ sampler) is not packaged by Debian or Ubuntu: it is built from source below
     BUILD="build-essential cmake pkg-config libjack-jackd2-dev"
     SHARE_PKGS="samba wsdd"
@@ -361,7 +361,8 @@ install -m 755 "$SRC_DIR/kiosk/soundjam-usb" /usr/local/bin/soundjam-usb
 install -m 755 "$SRC_DIR/kiosk/soundjam-touchreset" /usr/local/bin/soundjam-touchreset
 install -m 755 "$SRC_DIR/kiosk/soundjam-wifi" /usr/local/bin/soundjam-wifi
 install -m 755 "$SRC_DIR/kiosk/soundjam-crashinfo" /usr/local/bin/soundjam-crashinfo
-printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/local/bin/soundjam-crashinfo, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt, /usr/bin/chvt 1\n' \
+install -m 755 "$SRC_DIR/kiosk/soundjam-usbreset" /usr/local/bin/soundjam-usbreset
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/local/bin/soundjam-crashinfo, /usr/local/bin/soundjam-usbreset, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt, /usr/bin/chvt 1\n' \
     "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam
 chmod 440 /etc/sudoers.d/soundjam
 rm -f /etc/sudoers.d/soundjam-touchcal
@@ -427,6 +428,11 @@ if [ -d /etc/default ] && command -v rtirq >/dev/null 2>&1 || [ -f /usr/sbin/rti
     systemctl restart rtirq.service >/dev/null 2>&1 || true
 fi
 systemctl disable --now irqbalance.service >/dev/null 2>&1 || true        # moves interrupts around: rtirq's priorities stay put
+if [ -f /etc/default/zramswap ] || command -v zramctl >/dev/null 2>&1; then   # zram-tools: compressed swap in RAM first
+    install -m 644 "$SRC_DIR/config/zramswap" /etc/default/zramswap
+    systemctl enable zramswap.service >/dev/null 2>&1 || true
+    systemctl restart zramswap.service >/dev/null 2>&1 || true
+fi
 install -m 644 "$SRC_DIR/config/udev/99-soundjam-wifi.rules" /etc/udev/rules.d/99-soundjam-wifi.rules
 for d in /sys/class/net/wl*; do [ -d "$d" ] && iw dev "$(basename "$d")" set power_save off 2>/dev/null; done || true
 # ---- an appliance boots into the instrument, not into servers: the units below only cost boot time (up to 30 s
@@ -685,18 +691,70 @@ fi
 # login prompt on tty1 (getty@tty1 prints /run/soundjam/issue instead of /etc/issue)
 install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
 install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
-# No X on the Wayland kiosk: Cage 0.2.1 aborts when an X window goes away, and Carla opens one on ':0' by itself
-# (TONE3000 and the other plugin presets) whatever DISPLAY says. The Xwayland binary is put aside with dpkg-divert
-# (never `apt remove`: the cage package may depend on xwayland, and apt would take the compositor with it), so no
-# X window can exist; the compositor itself starts as before. The X11 kiosk (openbox) runs a real Xorg and never
-# needed Xwayland; there the binary is put back.
+# ----------------------------------------------------------------------------- cage with the XWayland fix
+# Cage 0.2.1 (Ubuntu's build, wlroots 0.19) aborts when an X window goes away: its destroy handler forgets two
+# listeners (fixed in cage 0.3.0, which needs a wlroots Ubuntu does not ship). Carla opens an X window on ':0' by
+# itself (TONE3000 and the other plugin presets), so on the stock cage the only safe kiosk is one without Xwayland.
+# Here cage 0.2.1 is built from source with the two missing lines; with it in place Xwayland comes back and plugin
+# windows (the TONE3000 rig, the − / + / Back bar) work under Wayland. Without it Xwayland is put aside (dpkg-divert;
+# never `apt remove`: cage depends on xwayland and apt would take the compositor with it).
+CAGE_VERSION="0.2.1"
+CAGE_PATCH="soundjam1"
+CAGE_STAMP=/usr/local/share/soundjam/cage.version
+build_cage() {
+    local cache=/var/cache/soundjam/cage src="" blog=/var/cache/soundjam/cage-build.log
+    if [ -x /usr/local/bin/cage ] && [ "$(cat "$CAGE_STAMP" 2>/dev/null)" = "$CAGE_VERSION-$CAGE_PATCH" ]; then
+        log "cage $CAGE_VERSION-$CAGE_PATCH (XWayland fix) already built"; return 0
+    fi
+    [ "$SKIP_APT" -eq 0 ] || { warn "cage with the XWayland fix not built yet (apt skipped this run)"; return 1; }
+    # shellcheck disable=SC2046
+    $APT install -y --no-install-recommends $(filter_pkgs meson ninja-build pkg-config libwlroots-0.19-dev libwayland-dev wayland-protocols \
+        libxkbcommon-dev libpixman-1-dev libxcb1-dev libxcb-composite0-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev \
+        libxcb-xfixes0-dev libxcb-ewmh-dev libxcb-errors-dev libxcb-util-dev libxcb-xinput-dev libinput-dev libdrm-dev libegl1-mesa-dev \
+        libgles-dev libseat-dev libdisplay-info-dev) >/dev/null 2>&1 || true
+    pkg-config --exists wlroots-0.19 || { warn "no wlroots 0.19 headers: the distro cage stays (plugin windows off under Cage)"; return 1; }
+    mkdir -p "$cache"
+    src="$cache/cage-$CAGE_VERSION"
+    if [ ! -f "$src/meson.build" ]; then
+        log "fetching cage $CAGE_VERSION source"
+        curl -fsSL --max-time 120 -o "$cache/cage.tar.gz" "https://github.com/cage-kiosk/cage/archive/refs/tags/v$CAGE_VERSION.tar.gz" \
+            || { warn "cage source download failed (network?)"; return 1; }
+        tar -xzf "$cache/cage.tar.gz" -C "$cache" || return 1
+    fi
+    python3 - "$src/xwayland.c" <<'PY' || { warn "the cage patch did not apply"; return 1; }
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+tail = "\twl_list_remove(&xwayland_view->destroy.link);\n\twl_list_remove(&xwayland_view->request_fullscreen.link);\n\txwayland_view->xwayland_surface = NULL;\n"
+fix = "\twl_list_remove(&xwayland_view->associate.link);\n\twl_list_remove(&xwayland_view->dissociate.link);\n"
+if fix in s: sys.exit(0)
+if s.count(tail) != 1: print("anchor not found"); sys.exit(1)
+p.write_text(s.replace(tail, fix + tail)); print("patched")
+PY
+    log "building cage $CAGE_VERSION with the XWayland fix (log: $blog)"
+    if ! ( cd "$src" && rm -rf build && { meson setup build --prefix=/usr/local -Dxwayland=enabled -Dman-pages=disabled \
+           || meson setup build --prefix=/usr/local; } && ninja -C build && ninja -C build install ) > "$blog" 2>&1; then
+        warn "cage build failed (see $blog): the distro cage stays, plugin windows off under Cage"; return 1
+    fi
+    if ! /usr/local/bin/cage -h >/dev/null 2>&1; then
+        warn "the built cage does not run; removed"; rm -f /usr/local/bin/cage; return 1
+    fi
+    mkdir -p "$(dirname "$CAGE_STAMP")"; echo "$CAGE_VERSION-$CAGE_PATCH" > "$CAGE_STAMP"
+    log "cage $CAGE_VERSION-$CAGE_PATCH built: plugin windows work under Wayland again"
+}
+xwayland_aside() { dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; }
 if [ "${BACKEND:-cage}" = "cage" ]; then
-    if [ -x /usr/bin/Xwayland ] && ! dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
-        log "putting Xwayland aside: no X windows on the Cage kiosk (they crash the compositor)"
+    build_cage || true
+    if [ -x /usr/local/bin/cage ] && [ "$(cat "$CAGE_STAMP" 2>/dev/null)" = "$CAGE_VERSION-$CAGE_PATCH" ]; then
+        if xwayland_aside; then
+            log "Xwayland back: the fixed cage survives X windows"
+            dpkg-divert --package soundjam --rename --remove /usr/bin/Xwayland >/dev/null 2>&1 || true
+        fi
+    elif [ -x /usr/bin/Xwayland ] && ! xwayland_aside; then
+        log "putting Xwayland aside: no X windows on the stock Cage (they crash it)"
         dpkg-divert --package soundjam --divert /usr/bin/Xwayland.soundjam-off --rename --add /usr/bin/Xwayland >/dev/null 2>&1 \
             || warn "could not put Xwayland aside - plugin presets may still crash the screen"
     fi
-elif dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
+elif xwayland_aside; then
     dpkg-divert --package soundjam --rename --remove /usr/bin/Xwayland >/dev/null 2>&1 || true
 fi
 # the compositor itself must be there (an earlier update removed xwayland with apt, which can take cage along)

@@ -190,6 +190,16 @@ def check_audio(ctx: dict) -> list[Check]:
         out.append(Check("ok", "Audio", "audio inputs: " + ", ".join(f"{n.display_name} ({len(n.audio_outputs())} ch)" for n in usb_in[:3])))
     else:
         out.append(Check("info", "Audio", "no USB audio interface connected", "guitar and line recording need one (Behringer, mixer)"))
+    # the guitar interface: does it have its own output (one clock) or do its clock and the NUC's run apart?
+    usb_in = [n for n in g.sources() if n.name.startswith("alsa_input.usb-")]
+    for n in usb_in[:2]:
+        twin = [sk for sk in sinks if sk.device_key and sk.device_key == n.device_key]
+        if twin:
+            out.append(Check("ok", "Audio", f"{n.display_name}: in and out on one clock", f"guitar presets play through {twin[0].display_name}"
+                             if (ctx.get("settings") or {}).get("guitar_out_same_device", True) else "Guitar out through the interface is OFF in Settings"))
+        else:
+            out.append(Check("info", "Audio", f"{n.display_name}: input only", "its clock and the NUC's card run apart: the guitar's delay can drift until a dropout resets it",
+                             "an interface with its own output (plugged to the mixer) avoids it; the app replugs a stalled interface by itself"))
     eng = ctx.get("engine")
     xr = int(getattr(eng, "xruns_10min", 0) or 0) if eng is not None else 0
     if xr:

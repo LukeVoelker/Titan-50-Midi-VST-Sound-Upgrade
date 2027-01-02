@@ -19,8 +19,12 @@ cd "$APP_DIR/app" || exit 1
 # On the Wayland kiosk (Cage) nothing of ours may speak X11: Cage 0.2.1 dies with an assertion as soon as an X
 # window goes away (seen twice on the NUC). Without DISPLAY no program the app starts can reach XWayland, so it
 # never even starts. Plugin windows therefore need the X11 kiosk (openbox); the app says so.
+# ...unless the cage in use is the one setup.sh built with the XWayland fix: then X windows (plugin UIs, the plugin
+# bar) are fine and DISPLAY stays.
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    unset DISPLAY XAUTHORITY
+    if ! { [ -f /usr/local/share/soundjam/cage.version ] && [ "$(command -v cage 2>/dev/null)" = "/usr/local/bin/cage" ]; }; then
+        unset DISPLAY XAUTHORITY
+    fi
 fi
 export NO_AT_BRIDGE=1 QT_ACCESSIBILITY=0          # no accessibility bus: nothing to gain, one X-capable helper less
 # The splash picture first (a tiny program, up within a second of the compositor), then the app, which ends it

@@ -60,6 +60,7 @@ class Actions(unittest.TestCase):
         app.setStyleSheet(main.build_style(main.D))
         cls.win = main.MainWindow(config.load_settings(), windowed=True, splash=False)
         cls.win.resize(800, 480)
+        cls.win.settings["share_auto"] = False          # the automatic report timer must not race these tests
         cls.win.show()
         pump(300)
         if cls.win._wizard is not None:

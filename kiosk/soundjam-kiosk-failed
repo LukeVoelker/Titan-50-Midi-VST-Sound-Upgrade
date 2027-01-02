@@ -50,6 +50,14 @@ case "$ROUND" in ''|*[!0-9]*) ROUND=0 ;; esac
 ROUND=$((ROUND + 1))
 echo "$ROUND" > "$STATE/rounds" 2>/dev/null || true
 
+# the cage setup.sh built (XWayland fix) still died on an X window: back to the distro cage without Xwayland
+if [ "$DRY" != 1 ] && [ -x /usr/local/bin/cage ] && printf '%s\n' "$LOG" | grep -q 'xwayland/xwm.c'; then
+    mv -f /usr/local/bin/cage /usr/local/bin/cage.broken 2>/dev/null && rm -f /usr/local/share/soundjam/cage.version
+    if [ -x /usr/bin/Xwayland ] && ! dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
+        dpkg-divert --package soundjam --divert /usr/bin/Xwayland.soundjam-off --rename --add /usr/bin/Xwayland >/dev/null 2>&1 || true
+    fi
+    printf '%s  handler: the patched cage crashed on an X window too: back to the distro cage, Xwayland aside (plugin windows off)\n' "$(date '+%F %T')" >> "$STATE/recovery.log" 2>/dev/null || true
+fi
 # the X11 kiosk that did not come up at all goes back to Cage first (a different remedy, not a round of safe mode)
 FALLBACK=0
 if [ -r "$CONF" ] && grep -q '^BACKEND=.*openbox' "$CONF" && ! grep -q '^BACKEND_CHOSEN=.*user' "$CONF"; then

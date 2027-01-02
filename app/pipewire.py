@@ -78,6 +78,17 @@ class Node:
     client_id: int | None
     pid: int | None
     ports: list[Port] = field(default_factory=list)
+    state: str = ""                      # running / idle / suspended / error
+    card: int | None = None              # ALSA card number (api.alsa.card) for ALSA devices
+    device_id: int | None = None         # PipeWire device object this node belongs to
+    driver: bool = False                 # the node that drives the graph clock
+
+    @property
+    def device_key(self) -> str:
+        """What identifies the physical device inside an ALSA node name: 'usb-BEHRINGER_UMC22-00' for both
+        alsa_input.usb-BEHRINGER_UMC22-00.analog-stereo and alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo."""
+        m = re.match(r"^alsa_(?:input|output)\.(.+?)(?:\.[^.]*)?$", self.name)
+        return m.group(1) if m else ""
 
     @property
     def is_sink(self) -> bool:
@@ -239,6 +250,16 @@ def _parse_dump(objects: list[dict]) -> Graph:
                 cid = int(cid) if cid is not None else None
             except (TypeError, ValueError):
                 cid = None
+            card = props.get("api.alsa.card")
+            try:
+                card = int(card) if card is not None else None
+            except (TypeError, ValueError):
+                card = None
+            dev = props.get("device.id")
+            try:
+                dev = int(dev) if dev is not None else None
+            except (TypeError, ValueError):
+                dev = None
             g.nodes[int(oid)] = Node(
                 id=int(oid),
                 name=str(props.get("node.name", "")),
@@ -247,6 +268,10 @@ def _parse_dump(objects: list[dict]) -> Graph:
                 media_class=str(props.get("media.class", "")),
                 client_id=cid,
                 pid=pid,
+                state=str(info.get("state", "")),
+                card=card,
+                device_id=dev,
+                driver=bool(props.get("node.driver", False)),
             )
         elif typ == "PipeWire:Interface:Port":
             direction = str(info.get("direction") or props.get("port.direction") or "")

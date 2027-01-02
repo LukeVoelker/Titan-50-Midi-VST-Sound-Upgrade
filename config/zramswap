@@ -1,0 +1,5 @@
+# /etc/default/zramswap - SoundJam: a compressed swap in RAM (ahead of the disk swap file): memory pressure
+# from a big kit never ends in a disk stall
+ALGO=zstd
+PERCENT=30
+PRIORITY=100

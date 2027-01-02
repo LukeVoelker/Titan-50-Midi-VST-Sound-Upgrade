@@ -185,6 +185,68 @@ def _uptime() -> str:
         return ""
 
 
+def pipewire_topology(dump_text: str) -> str:
+    """From pw-dump's JSON: every node with its rate, block size, requested latency, process latency and driver
+    role, then every active link as 'from -> to'. Where a second of delay or a dropout hides, this shows it."""
+    try:
+        objects = json.loads(dump_text or "[]")
+    except ValueError as exc:
+        return f"pw-dump unreadable: {exc}"
+    nodes: dict[int, dict] = {}
+    ports: dict[int, tuple[int, str]] = {}
+    links: list[tuple[int, int, str]] = []
+    for o in objects:
+        t = o.get("type", "")
+        info = o.get("info") or {}
+        props = info.get("props") or {}
+        if t.endswith("Interface:Node"):
+            params = info.get("params") or {}
+            pl = (params.get("ProcessLatency") or [{}])[0] if isinstance(params.get("ProcessLatency"), list) else {}
+            nodes[o["id"]] = {
+                "name": props.get("node.name") or props.get("node.description") or f"node {o['id']}",
+                "app": props.get("application.name") or props.get("application.process.binary") or "",
+                "rate": props.get("node.rate") or props.get("audio.rate") or "", "latency": props.get("node.latency") or "",
+                "driver": bool(props.get("node.driver")), "state": info.get("state", ""),
+                "media": props.get("media.class") or "", "period": props.get("api.alsa.period-size") or "",
+                "headroom": props.get("api.alsa.headroom") or "",
+                "process_latency": (f"{pl.get('quantum')} frames" if pl.get("quantum") else (f"{int(pl.get('ns', 0)) / 1e6:.1f} ms" if pl.get("ns") else "")),
+            }
+        elif t.endswith("Interface:Port"):
+            ports[o["id"]] = (int(props.get("node.id", -1)), props.get("port.name") or str(o["id"]))
+        elif t.endswith("Interface:Link"):
+            links.append((int(info.get("output-node-id", -1)), int(info.get("input-node-id", -1)), info.get("state", "")))
+    out = []
+    for nid, n in sorted(nodes.items()):
+        if not n["media"] and not n["app"]:
+            continue
+        bits = [f"[{nid}] {n['name']}"]
+        if n["app"] and n["app"] not in n["name"]:
+            bits.append(f"({n['app']})")
+        bits.append(n["media"])
+        if n["rate"]:
+            bits.append(f"rate {n['rate']}")
+        if n["latency"]:
+            bits.append(f"asks {n['latency']}")
+        if n["process_latency"]:
+            bits.append(f"process latency {n['process_latency']}")
+        if n["period"]:
+            bits.append(f"period {n['period']}" + (f"+{n['headroom']} headroom" if n["headroom"] else ""))
+        if n["driver"]:
+            bits.append("DRIVER")
+        bits.append(n["state"])
+        out.append("  ".join(str(b) for b in bits if b))
+    seen = set()
+    for a, b, st in links:
+        key = (a, b)
+        if key in seen:
+            continue
+        seen.add(key)
+        na = nodes.get(a, {}).get("name", a)
+        nb = nodes.get(b, {}).get("name", b)
+        out.append(f"link: {na} -> {nb}" + (f" ({st})" if st and st != "active" else ""))
+    return "\n".join(out) if out else "no nodes"
+
+
 def build(settings: dict | None = None, kind: str = "manual", note: str = "", why: str = "") -> str:
     """The whole report as one text. Takes a few seconds (the System check runs its probes)."""
     import health
@@ -246,6 +308,17 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
         section("Crash leftovers: core dumps, apport files (root helper)", _cmd(["sudo", "-n", CRASHINFO, "dumps"], 40) if os.path.exists(CRASHINFO)
                 else "helper not installed yet (soundjam update installs it)")
         section("Audio: wpctl status", _cmd(["wpctl", "status"], 10))
+        section("PipeWire: forced settings (pw-metadata)", _cmd(["pw-metadata", "-n", "settings", "0"], 6))
+        section("PipeWire: nodes, block sizes, latencies, links (pw-dump)", pipewire_topology(_cmd(["pw-dump"], 15)))
+        section("PipeWire: load per node (pw-top: QUANT = block, BUSY = time per block, B/Q over 1 = too slow, ERR = dropouts)",
+                _cmd(["pw-top", "-b", "-n", "3"], 12))
+        section("Threads: class FF/RR = realtime (the samplers' audio threads must be), by CPU",
+                _cmd(["ps", "-eLo", "pid,tid,cls,rtprio,ni,pcpu,psr,comm", "--sort=-pcpu"], 8)[:20_000])
+        section("CPU: model, cores, clock now, load", "\n".join(x for x in (
+            _cmd(["sh", "-c", "lscpu | grep -E 'Model name|^CPU\\(s\\)|Thread|MHz|Core'"], 6),
+            _cmd(["sh", "-c", "cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null | tr '\\n' ' '"], 4),
+            "load: " + _read("/proc/loadavg", 100).strip(),
+            _cmd(["sh", "-c", "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | tr '\\n' ' '"], 4)) if x.strip()))
         section("ALSA: cards, MIDI ports, sequencer clients", "\n".join(x for x in (
             _cmd(["aplay", "-l"], 6), _cmd(["arecord", "-l"], 6), _cmd(["amidi", "-l"], 6), _read("/proc/asound/seq/clients", 12_000)) if x.strip()))
         section("USB: lsusb -t / lsusb", _cmd(["lsusb", "-t"], 6) + "\n" + _cmd(["lsusb"], 6))
@@ -253,7 +326,8 @@ def build(settings: dict | None = None, kind: str = "manual", note: str = "", wh
         section("Services", "\n".join(x for x in (_cmd(["systemctl", "status", "soundjam-kiosk.service", "--no-pager", "-l", "-n", "0"], 8),
                                                _cmd(["systemctl", "--failed", "--no-pager"], 8),
                                                _cmd(["systemctl", "--user", "status", "pipewire", "wireplumber", "--no-pager", "-n", "0"], 8)) if x.strip()))
-        section("Memory, disk, uptime", "\n".join(x for x in (_cmd(["free", "-m"], 5), _cmd(["df", "-h", "/", "/home"], 5), _cmd(["uptime"], 5)) if x.strip()))
+        section("Memory, disk, uptime", "\n".join(x for x in (_cmd(["free", "-m"], 5), _cmd(["df", "-h", "/", "/home"], 5), _cmd(["uptime"], 5),
+                                                      "disks (ROTA 1 = spinning):\n" + _cmd(["lsblk", "-o", "NAME,ROTA,TRAN,MODEL,SIZE,TYPE,MOUNTPOINTS"], 6)) if x.strip()))
         section("Display connectors (sysfs)", _cmd(["sh", "-c", "for s in /sys/class/drm/card*-*/status; do echo \"$s: $(cat $s) $(cat $(dirname $s)/enabled 2>/dev/null)\"; done"], 5))
         section("Environment of the app (display, session)", "\n".join(f"{k}={os.environ.get(k, '')}" for k in (
             "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM", "QT_LOGGING_RULES", "NOTIFY_SOCKET", "WATCHDOG_USEC",

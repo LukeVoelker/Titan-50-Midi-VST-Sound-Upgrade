@@ -49,6 +49,7 @@ import health  # noqa: E402
 import library  # noqa: E402
 import looper as loopermod  # noqa: E402
 import plugin_window  # noqa: E402
+import prewarm  # noqa: E402
 import recovery  # noqa: E402
 import reports  # noqa: E402
 import tracks_session  # noqa: E402
@@ -2044,6 +2045,8 @@ class SettingsPage(QWidget):
 
         left = column("Sound and instrument")
         self.r_output = add(left, SettingRow("Audio output", self._pick_sink))
+        self.r_gtr_out = add(left, SettingRow("Guitar out through the interface", lambda: self._flip("guitar_out_same_device", self.r_gtr_out), toggle=True))
+        self.r_replug = add(left, SettingRow("Replug the audio interface", lambda: win.toast(win.engine.replug_input(), 5000), value="USB, by software"))
         self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
         self.r_kbdrums = add(left, SettingRow("Keyboard plays drums", self._pick_keyboard_drums))
         self.r_latency = add(left, SettingRow("Latency", self._pick_latency))
@@ -2100,6 +2103,7 @@ class SettingsPage(QWidget):
         self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
+        self.r_gtr_out.set_on(bool(s.get("guitar_out_same_device", True)))
         self.r_vis.set_on(s.get("show_visualizer", True))
         self.r_cursor.set_on(s.get("hide_cursor", True))
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"
@@ -2515,6 +2519,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001
                 log.warning("leftover check failed: %s", exc)
         QTimer.singleShot(recovery.QUIET_MINUTES * 60000, self._quiet_minutes)
+        QTimer.singleShot(20000, lambda: prewarm.start(list(self.kits), self.settings, self.engine.current_kit))   # RAM: the next presets read ahead
         reports.EXTRA_PROVIDERS.append(lambda: {               # the shared report carries the app's own memory too
             "Engine log (last 200 lines)": "\n".join(self.engine.recent_log(200)),
             "Engine status now": f"{self.status.state.name}: {self.status.detail or ''} {self.status.warning or ''}".strip(),
@@ -2801,8 +2806,6 @@ class MainWindow(QMainWindow):
         if adopted:
             log.info("startup sound: already playing from the kiosk launcher (pid %d)", adopted)
             return
-        if self.settings.get("startup_sound_stop_on_show", True):
-            return                                       # it would be stopped within a second anyway
 
         def run() -> None:
             target = None
@@ -2822,9 +2825,37 @@ class MainWindow(QMainWindow):
         threading.Thread(target=run, name="jingle", daemon=True).start()
 
     def _on_startup_ready(self) -> None:
-        if self.settings.get("startup_sound_stop_when_ready", True):
+        """The loading splash is done (it fades over 650 ms): the intro song fades with it."""
+        if self.settings.get("startup_sound_follows_splash", True):
+            self.fade_startup_sound(700)
+        elif self.settings.get("startup_sound_stop_when_ready", True):
             QTimer.singleShot(1500, self.stop_startup_sound)
         QTimer.singleShot(800, self._maybe_first_calibration)
+
+    def fade_startup_sound(self, ms: int = 700) -> None:
+        """Turn the song's own stream down in steps (wpctl on its node), then end it: no click, in time with the
+        splash. When the stream cannot be found, it simply ends after the same time."""
+        pid = (self._jingle.pid if self._jingle is not None and self._jingle.poll() is None else 0) or getattr(self, "_jingle_pid", 0)
+        if not pid:
+            return
+
+        def work() -> None:
+            node = None
+            try:
+                nodes = pw.dump().nodes_for_pids([pid])
+                node = nodes[0].id if nodes else None
+            except Exception:  # noqa: BLE001
+                node = None
+            steps = 6
+            if node is not None:
+                vol = float(self.settings.get("startup_sound_volume", 0.2))
+                for i in range(1, steps + 1):
+                    pw.set_volume(max(0.0, vol * (1.0 - i / steps)), str(node))
+                    time.sleep(ms / 1000.0 / steps)
+            else:
+                time.sleep(ms / 1000.0)
+            self.stop_startup_sound()
+        threading.Thread(target=work, name="jingle-fade", daemon=True).start()
 
     def _adopt_jingle(self) -> int:
         """The kiosk launcher starts the intro music as soon as PipeWire answers (SOUNDJAM_JINGLE_PID); take it
@@ -3067,6 +3098,7 @@ class MainWindow(QMainWindow):
 
     def _select_kit(self, kit: dict, user_tap: bool = True, show_ui: bool | None = None) -> None:
         log.info("ui: select '%s' (%s%s)", kit.get("name"), kit.get("engine"), ", tap" if user_tap else ", auto")
+        QTimer.singleShot(4000, lambda: prewarm.start(list(self.kits), self.settings, kit))   # its neighbours next
         if self.status.state.busy and self.status.kit_id == kit["id"]:
             return
         if not kit.get("available", True):
@@ -3955,8 +3987,8 @@ def main() -> int:
                 os.kill(int(raw), signal.SIGTERM)
             except OSError:
                 pass
-        if win.settings.get("startup_sound_stop_on_show", True):
-            win.stop_startup_sound()
+        if win.splash is None and win.settings.get("startup_sound_follows_splash", True):
+            win.stop_startup_sound()                    # no splash to follow: no song either
     QTimer.singleShot(1500, end_presplash)             # the app's own splash is on screen for sure by then: no black frame
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     if hasattr(signal, "SIGTERM"):

@@ -70,8 +70,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # ---- startup -----------------------------------------------------------
     "startup_sound": "auto",            # "auto" = first of ~/.config/soundjam/startup.* or app/assets/startup.*, "" = none
     "startup_sound_volume": 0.2,             # 0..1 linear (0.5 was "way too loud")
-    "startup_sound_stop_on_show": True,      # the song ends the moment the start page is on the screen
-    "startup_sound_stop_when_ready": True,   # ...or (stop_on_show false) once the first preset is playing
+    "startup_sound_follows_splash": True,    # starts with the loading splash, fades out as the splash fades
+    "startup_sound_stop_when_ready": True,   # without a splash: stop once the first preset is playing (else play out)
     "startup_sound_stop_on_tap": False,      # ...or only when you tap a preset yourself
     # Capture devices for presets with "audio_in" (guitar chains)
     "source_patterns": {
@@ -79,6 +79,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "titan": r"simmons|titan",
     },
     "volume_step": 0.05,
+    "guitar_out_same_device": True,     # guitar presets play through the interface's own output when it has one: one clock, no drift
     # ---- MIDI ------------------------------------------------------------
     # Every hardware MIDI input matching this regex is merged (Titan 50, a
     # keyboard, both). "." = everything except loopback/virtual ports.
@@ -88,8 +89,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # ---- engines ---------------------------------------------------------
     "engine_load_timeout_s": 240,   # big DrumGizmo kits can take a while to open
     "engine_auto_restart": True,    # relaunch an engine that crashed (max 3 times / minute)
-    "drumgizmo": {"streaming": True, "limit": "768M", "chunk_size": 1024},
-    "sfizz": {"preload_size": 16384, "num_voices": 64},        # more of every sample in RAM: less disk streaming
+    # RAM is there to be used (4 GB, one engine at a time): big sample heads in sfizz, a big DrumGizmo cache
+    "drumgizmo": {"streaming": True, "limit": "1536M", "chunk_size": 2048},
+    "sfizz": {"preload_size": 32768, "num_voices": 64},
     "fluidsynth": {"gain": 0.8, "polyphony": 128, "cpu_cores": 2},
     # ---- UI --------------------------------------------------------------
     "mode": "drums",                # "drums" | "keys" - which preset library the grid shows
@@ -192,8 +194,11 @@ def load_settings() -> dict[str, Any]:
         merged["latency_frames"] = 128
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
-    if (merged.get("sfizz") or {}).get("preload_size") == 8192:     # the old defaults, saved: the new ones drop out less
-        merged["sfizz"]["preload_size"] = 16384
+    if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less
+        merged["sfizz"]["preload_size"] = 32768
+    if (merged.get("drumgizmo") or {}).get("limit") == "768M":
+        merged["drumgizmo"]["limit"] = "1536M"
+        merged["drumgizmo"]["chunk_size"] = max(int(merged["drumgizmo"].get("chunk_size", 1024)), 2048)
     if (merged.get("fluidsynth") or {}).get("polyphony") == 64:
         merged["fluidsynth"]["polyphony"] = 128
     return merged

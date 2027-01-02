@@ -406,8 +406,8 @@ nothing is drawn before the UI is up or over a plugin window either. All of that
 it ran with `--no-splash`. The intro music (`app/assets/startup.m4a`, or your own `~/.config/soundjam/startup.m4a`, converted
 to FLAC by setup) starts the moment PipeWire answers, a few seconds before the UI appears, and stops when the first
 preset is ready (`"startup_sound_stop_when_ready": false` in settings.json lets it play out; `"startup_sound": "off"`
-silences it; `"startup_sound_volume": 0.2` is its level; it stops the moment the start page shows, or with
-`"startup_sound_stop_on_show": false` once the first preset plays). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
+silences it; `"startup_sound_volume": 0.2` is its level; it starts with the loading splash and fades out as the
+splash fades (`"startup_sound_follows_splash": false`: it plays on until the first preset is ready). The console (Ctrl+Alt+F2, or tty1 after a crash) logs the SoundJam user in by itself and `sudo` asks
 no password, unless the install was done with `--keep-passwords`; to switch that off later run once:
 `cd ~/Soundjam && sudo ./setup.sh --skip-apt`. The System check page reports all three.
 
@@ -462,6 +462,37 @@ the apt timers (updates come from `soundjam update` only), fwupd, apport (system
 and kdump, which held 320 MB of the 4 GB for a crash kernel. The kernel prints nothing on the screen any more
 (`loglevel=1`, no systemd status lines): the touch panel's driver used to complain on the console during the splash
 handover.
+
+## The guitar interface: one clock, and a replug by itself
+
+A guitar preset takes the guitar in through the USB interface and, when that interface has an output of its own,
+plays through it too (Settings → *Guitar out through the interface*, on by default): one clock for in and out. Two
+clocks (the interface's and the NUC's sound card's) run apart, which showed as a guitar delay that grew over minutes
+until a dropout reset it. When the interface stops delivering (its stream in error or gone, USB errors in the
+kernel log, its dropout counter racing) the app re-plugs it over USB by software, the way a cable pull does
+(`kiosk/soundjam-usbreset`, at most three times in ten minutes), and links it again; Settings → *Replug the audio
+interface* does it on demand. The System check says whether the interface has its own output.
+
+## RAM, not disk
+
+Layers of the looper and the recorder live in RAM (a minute of loop is 23 MB); a finished take keeps playing from
+the buffer it was recorded into while the file is written. sfizz keeps 32768 frames of every sample in RAM; a
+DrumGizmo kit under about 1.4 GB loads whole (no streaming at all), bigger ones stream with a 1.5 GB cache: one
+engine runs at a time, and 4 GB is there to be used. The kernel is told to read ahead (`app/prewarm.py`,
+posix_fadvise): at boot the app's and Qt's libraries, after start and after every preset change the last preset of
+each library and the neighbours of the current one, plus the engines and plugin bundles, within a share of the
+free memory, so kit switches and sample streams come from the page cache. A compressed swap in RAM (zram, 30 %,
+zstd) stands ahead of the disk swap file. The recorder's
+playback stream is kept 85 ms ahead of the capture clock (it used to queue a whole 340 ms pipe, which was the delay
+between a hit and its layer, and the unknown the alignment had to guess when the calibration burst was not found).
+
+## Plugin windows under Wayland (the TONE3000 rig)
+
+Ubuntu's Cage 0.2.1 dies when an X11 window closes (a bug fixed upstream only together with a newer wlroots).
+setup.sh builds Cage 0.2.1 from source with the two missing lines, installs it to `/usr/local/bin`, and brings
+Xwayland back; then plugin presets may open their own window again (Settings → *Presets open their plugin window*,
+the − / + / Back bar), TONE3000's rig included. If the build cannot be made, Xwayland stays aside and plugin windows
+stay off under Cage; if the built Cage ever crashes on an X window, the crash handler puts the stock one back.
 
 ## Self-healing
 

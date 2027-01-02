@@ -58,12 +58,14 @@ log = logging.getLogger("soundjam.tracks_engine")
 RATE = 48000
 BLOCK = 1024                   # frames the feeder renders at a time (21 ms: fewer Python round trips per second)
 HISTORY_S = 2.0                # capture kept for "the first hit starts bar 1"
-CAL_BURST = 2048               # frames of calibration noise
-CAL_AMP = 0.01                 # -40 dBFS: inaudible next to an instrument, plenty for a matched filter
+CAL_BURST = 4096               # frames of calibration noise (twice as long: twice the matched-filter gain)
+CAL_AMP = 0.02                 # -34 dBFS: a short quiet hiss at start, plenty for a matched filter
 CAL_WINDOW_S = 1.5             # how long the burst may take to come back
 PLAY_LATENCY_MS = 40           # the layers' stream: room for a scheduling hiccup without a dropout
 CAP_LATENCY_MS = 40            # the take's stream: a late read must never drop samples from a recording
-PIPE_BYTES = 128 * 1024        # playback pipe: 170 ms of slack against scheduling hiccups
+PIPE_BYTES = 128 * 1024        # playback pipe capacity (a safety margin; the feeder keeps AHEAD_FRAMES queued, not the whole pipe)
+AHEAD_FRAMES = 4096            # how far the feeder renders ahead of the capture clock (85 ms): the layers' delay, known exactly
+DEVICE_LATENCY_FRAMES = 512    # what the sound card adds in and out (two periods + USB headroom, about 10 ms)
 POS_EVERY_S = 0.02
 OUT_NODE, IN_NODE = "SoundJam-Tracks-Out", "SoundJam-Tracks-In"
 
@@ -391,9 +393,11 @@ class Engine:
 
     # ---- clock helpers -----------------------------------------------------
     def rt_frames(self) -> int:
+        """Render-to-capture round trip: measured with the calibration burst when it could be, otherwise the parts
+        that are known: what the feeder keeps queued, the two streams' latencies and the card's own."""
         if self.rt is not None:
             return self.rt
-        return self.io.play_latency_frames + self.io.capture_latency_frames + PIPE_BYTES // 8
+        return AHEAD_FRAMES + self.io.play_latency_frames + self.io.capture_latency_frames + DEVICE_LATENCY_FRAMES
 
     def capture_at(self, mono: float) -> int:
         """Capture frame index that was produced at wall-clock time `mono`."""
@@ -419,6 +423,7 @@ class Engine:
         except (OSError, ValueError) as exc:
             return {"ev": "error", "msg": f"{p.name}: {exc}", "id": tid}
         track = tr.Track.from_dict({"id": tid, "name": tid, "file": p.name, **mix})
+        data = np.array(data, dtype=np.float32, copy=True)      # in RAM: the disk is never read while playing
         with self.lock:
             self.tracks[tid] = TrackState(tid, data, track, self.rate)
             self.mixer.set_track(tid, track)
@@ -533,11 +538,10 @@ class Engine:
                 try:
                     with tr.WavWriter(path, self.rate) as w:
                         w.write(buf)
-                    data, _ = tr.read_wav(path)
-                    with self.lock:
+                    with self.lock:                      # the take keeps playing from its own buffer in RAM
                         st = self.tracks.get(rid)
                         if st is not None:
-                            st.data, st.frames = data, len(data)
+                            st.data, st.frames = buf, len(buf)
                     self.emit({"ev": "recorded", "id": rid, "path": str(path), "frames": int(frames),
                                "offset": int(rec.start % self.loop_frames) if rec.loop and self.loop_frames else int(rec.start),
                                "note": rec.note})
@@ -571,7 +575,7 @@ class Engine:
             peak_i = int(np.argmax(np.abs(corr)))
             peak = abs(corr[peak_i])
             noise = float(np.median(np.abs(corr))) + 1e-12
-            if peak / noise > 12.0:
+            if peak / noise > 8.0:
                 c_b = cal["first_c"] + peak_i
                 rt = int(c_b - cal["fed_at"])
                 ok = rt > 0
@@ -686,7 +690,15 @@ class Engine:
         self._cap_time = (self.io.now(), 0)
 
         def feeder():
+            # The playback stream stays a fixed AHEAD_FRAMES ahead of the capture clock. Left to the pipe's
+            # backpressure it queued the whole pipe (340 ms): every layer was heard a third of a second after the
+            # mixer made it, and the alignment estimate had that much to guess at when the burst was not found.
             while self.running:
+                with self.lock:
+                    ahead = self.fed - self.captured
+                if self.captured > 0 and ahead > AHEAD_FRAMES:
+                    time.sleep(0.003)
+                    continue
                 try:
                     self.io.write(self.render_block())
                 except (OSError, ValueError) as exc:

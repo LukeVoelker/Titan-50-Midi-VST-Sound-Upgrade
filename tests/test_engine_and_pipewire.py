@@ -150,7 +150,7 @@ class Commands(unittest.TestCase):
         argv, env, cwd = em.build_command(kit, self.settings)
         self.assertEqual(argv[:7], ["drumgizmo", "-i", "jackmidi", "-I", "midimap=/kits/DRSKit/Midimap.xml", "-o", "jackaudio"])
         self.assertIn("-s", argv)
-        self.assertEqual(argv[argv.index("-S") + 1], "limit=768M,chunk_size=1024")
+        self.assertEqual(argv[argv.index("-S") + 1], "limit=1536M,chunk_size=2048")
         self.assertEqual(argv[-1], "/kits/DRSKit/DRSKit.xml")
 
     def test_drumgizmo_autodetects_midimap(self):
@@ -313,4 +313,62 @@ class PwTop(unittest.TestCase):
         self.assertEqual(counts["SoundJam Tracks"], 0)
         self.assertEqual(counts["Dummy-Driver"], 0)
         self.assertEqual(sum(counts.values()), 5)
+
+
+class SameDeviceOut(unittest.TestCase):
+    def test_guitar_plays_through_its_interface(self):
+        import pipewire as pw
+        from engine_manager import EngineManager
+        import config
+        objs = [
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "media.class": "Audio/Sink", "node.driver": True}}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "node.name": "alsa_input.usb-BEHRINGER_UMC22-00.analog-stereo", "media.class": "Audio/Source", "api.alsa.card": 3}}},
+            {"id": 30, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {
+                "node.name": "alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo", "media.class": "Audio/Sink", "api.alsa.card": 3}}},
+        ]
+        g = pw._parse_dump(objs)
+        self.assertEqual(g.nodes[20].card, 3)
+        self.assertEqual(g.nodes[20].state, "running")
+        self.assertTrue(g.nodes[10].driver)
+        self.assertEqual(g.nodes[20].device_key, "usb-BEHRINGER_UMC22-00")
+        self.assertEqual(g.nodes[20].device_key, g.nodes[30].device_key)
+        settings = config.load_settings()
+        settings["audio_output"] = "analog"
+        em = EngineManager(settings)
+        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
+        self.assertEqual(sink.id, 30, "the interface's own output: one clock")
+        sink, note = em._resolve_sink(g, {})
+        self.assertEqual(sink.id, 10, "a drum kit: the chosen output")
+        settings["guitar_out_same_device"] = False
+        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
+        self.assertEqual(sink.id, 10)
+
+
+class Prewarm(unittest.TestCase):
+    def test_budget_walk_and_kit_paths(self):
+        import tempfile
+        import prewarm
+        import engine_manager as em
+        d = Path(tempfile.mkdtemp(prefix="soundjam-warm-"))
+        for i in range(5):
+            (d / f"s{i}.wav").write_bytes(b"x" * 1000)
+        (d / "kit.sfz").write_text("<region> sample=s0.wav")
+        prewarm._done.clear()
+        files, total = prewarm.warm([d], budget=3500)
+        self.assertEqual((files, total), (4, 3022), "stops at the budget (kit.sfz sorts first: 22 + 3 x 1000)")
+        prewarm._done.clear()
+        files, total = prewarm.warm([d], budget=10**9)
+        self.assertEqual(files, 6)
+        files2, _t = prewarm.warm([d], budget=10**9)
+        self.assertEqual(files2, 0, "not the same folder twice in an hour")
+        self.assertEqual(prewarm.kit_paths({"path": str(d / "kit.sfz")}), [d])
+        self.assertEqual(prewarm.kit_paths({"path": "https://example/plugin", "requires": str(d)}), [d])
+        self.assertEqual(em.folder_size_mb(d), 0)
+        self.assertFalse(em.kit_fits_in_ram(d, 1400), "an empty / unknown size is streamed")
+        em._SIZE_CACHE[str(d)] = (em.time.monotonic(), 900)
+        self.assertTrue(em.kit_fits_in_ram(d, 1400) in (True, False))   # depends on free memory; must not raise
+        em._SIZE_CACHE[str(d)] = (em.time.monotonic(), 2000)
+        self.assertFalse(em.kit_fits_in_ram(d, 1400))
 
