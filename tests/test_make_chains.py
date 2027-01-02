@@ -62,11 +62,11 @@ class MakeChains(unittest.TestCase):
         plugins = root.findall("Plugin")
         self.assertEqual([p.find("Info/Type").text for p in plugins], ["LV2"] * len(plugins))
         uris = [p.find("Info/URI").text for p in plugins]
-        self.assertEqual(len(uris), 4)                         # TS -> amp -> cab -> reverb
+        self.assertEqual(len(uris), 3)                         # TS -> amp -> cab: lean, no reverb inside the chain
         self.assertIn("gxts9", uris[0])
-        self.assertIn("gx_amp_stereo", uris[1])                # stereo amp preferred
+        self.assertIn("gx_amp#", uris[1])                      # the mono amp: one channel, half the CPU
+        self.assertNotIn("stereo", uris[1])
         self.assertIn("gx_cabinet", uris[2])
-        self.assertIn("dragonfly:room", uris[3])
         self.assertIsNotNone(root.find("EngineSettings"))
         for p in plugins:
             self.assertEqual(p.find("Data/Active").text, "Yes")
@@ -95,7 +95,7 @@ class MakeChains(unittest.TestCase):
         out = tempfile.mkdtemp(prefix="soundjam-chains-")
         run(URIS_FULL, out)
         blocks = ChainVisualizer.blocks_from_carxp(os.path.join(out, "guitar-lead.carxp"))
-        self.assertEqual(blocks, ["Distortion", "Amp", "Cabinet", "Delay", "Reverb"])
+        self.assertEqual(blocks, ["Distortion", "Amp", "Cabinet", "Delay"])   # lean: reverb comes from the FX page
 
 
 if __name__ == "__main__":

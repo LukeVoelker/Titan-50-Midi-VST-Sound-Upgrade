@@ -23,7 +23,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
   LV2/VST2/VST3/CLAP drum plugins (Carla, Windows VSTs through yabridge).
 * **Keys**: GM piano/organ/strings/synth presets from the bundled soundfont (no downloads),
   SFZ instruments (Salamander piano, Rhodes…), LV2 synths (setBfree, ZynAddSubFX, amsynth, Helm…).
-* **Guitar**: pedal/amp/cab/reverb chains built from Guitarix, Calf, Dragonfly LV2 plugins.
+* **Guitar**: pedal/amp/cab chains built from Guitarix and Calf LV2 plugins (reverb from the FX page).
 * **Master FX** on everything: an **Echo** slot (tape, digital, slapback, ping-pong; time / feedback / mix)
   into a **Reverb** slot (spring, room, plate, hall, cathedral, ambience; decay / size / mix), both editable
   from the FX page and hot-swapped while you play. A preset can still carry its own `"fx"` chain.
@@ -247,7 +247,7 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
   **Record**, **⚙ Settings**, and the power button (shutdown / reboot with confirmation). The lit tab is the page
   on screen; while a take runs, the Loop or Record tab shows ● or ▶ from any page.
 * Settings is a list of rows, the value on the right, a tap changes it: audio output, MIDI input (all devices merged
-  by default), latency 64 to 1024 samples (a heavy preset has its own floor), master effects, load the last preset at start, kit picture, mouse pointer,
+  by default), block size per instrument (Drums / Keys / Guitar, 64 to 1024 samples; auto = a safe size for this CPU), master effects, load the last preset at start, kit picture, mouse pointer,
   plugin windows (see below), **Restart audio** (panic: restarts PipeWire
   and reloads the preset); on the right software update, **System check**, Library (rescan, network path), **Import
   from a USB stick**, **Download free kits and plugins** (everything a preset still misses: Salamander, DRSKit,
@@ -663,13 +663,18 @@ a reverb block or oversampling pushes the plugin past real time, and the parts i
 (convolution tails run on their own thread) fall behind: the sound arrives later and later until it resets. That
 is the growing guitar delay; the chopping of the Clean Amp chain at 2.7 ms blocks comes out of the same budget.
 
-What SoundJam does about it: guitar presets run at 256 samples (5.3 ms blocks: `"latency": 256` in kits.json, the
-Settings → Latency row shows "this preset 256"); the engine watches its own CPU use and, above 85 % of a core for
-half a minute, says so in the status line, notes it in the recovery log and steps the block size up once for that
-preset only (`latency_by_kit`: drums and keys keep the global setting, Settings → Latency clears it); engines run
-at a higher priority than the screen (`nice -5` below the UI); the guitar interface's capture side keeps its whole
-ring buffer. The System check names the CPU and the running preset's CPU use; the shared report carries the engine
-threads with their priorities and the TONE3000 plugin's parameter list.
+What SoundJam does about it: every instrument has its own block size (Settings → *Drums / Keys / Guitar block
+size*, 64 to 1024 samples); "auto" keeps drums at 128 and, on a small CPU, gives keys and guitar 256 (5.3 ms);
+your own choice wins, down as well as up. The engine watches its own CPU use and, above 85 % of a core for half a
+minute, says so in the status line, notes it in the recovery log and steps the block size up once for that preset
+only (`latency_by_kit`: the row shows "now 512"; choosing a size in the row clears it). A delay that starts small
+and grows means the preset is just over budget at that block size: every block takes a little longer than its
+time and the backlog adds up, so a bigger block (fewer calls per second) or a lighter rig, never waiting, fixes it.
+Engines run at a higher priority than the screen (`nice -5` below the UI); the guitar interface's capture side
+keeps its whole ring buffer; the Guitarix chains are mono (the guitar is one channel; the stereo amp cost twice as
+much for nothing) and carry no reverb of their own (the FX page adds one). The System check names the CPU and the
+running preset's CPU use; the shared report carries the engine threads with their priorities and the TONE3000
+plugin's parameter list.
 
 What to set inside the TONE3000 rig on this computer: NAM A2 size Lite (its default), oversampling off, Mono (not
 Stereo or Dual Mono), one amp capture plus a short cab IR, no reverb block (SoundJam's master reverb is far

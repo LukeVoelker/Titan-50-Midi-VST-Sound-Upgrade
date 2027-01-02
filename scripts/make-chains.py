@@ -27,7 +27,9 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 # step = (display name, [uri regex, ...], required)
-AMP = ("Amp", [r"gx_amp_stereo#", r"gx_amp#", r"gx_jcm800pre", r"gxmetal_head", r"calf.*Saturator"], True)
+# mono first: the guitar is one channel, and on a small CPU the stereo amp (two tube models, two cabinet
+# convolutions) costs twice as much for nothing; Carla's rack copies a mono plugin's output to both sides
+AMP = ("Amp", [r"gx_amp#", r"gx_amp_stereo#", r"gx_jcm800pre", r"gxmetal_head", r"calf.*Saturator"], True)
 CAB = ("Cabinet", [r"gx_cabinet#", r"gx_cabinet_stereo", r"gx_redeye#"], False)
 TS = ("Tube Screamer", [r"gxts9", r"tubescreamer", r"gx_bajatubedriver", r"gx_overdrive", r"gx_scream"], False)
 DIST = ("Distortion", [r"gx_distortion", r"gxmetal_amp", r"gx_scream", r"gx_voodoo"], False)
@@ -56,12 +58,13 @@ CHAINS: dict[str, tuple[str, list]] = {
     "chorus-delay":  ("Chorus + Delay", [CHORUS, DELAY]),
     "compressor":    ("Compressor", [COMP]),
     "studio-glue":   ("Comp + EQ + Limiter", [COMP, EQ, LIMIT]),
-    # guitar rigs (engine "carla-rack", "audio_in": "guitar")
-    "guitar-clean":         ("Clean Amp", [AMP, CAB, REVERB_ROOM]),
-    "guitar-clean-chorus":  ("Clean + Chorus", [AMP, CAB, CHORUS, REVERB_ROOM]),
-    "guitar-crunch":        ("Crunch", [TS, AMP, CAB, REVERB_ROOM]),
-    "guitar-lead":          ("Lead + Delay", [DIST, AMP, CAB, DELAY, REVERB_ROOM]),
-    "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM, REVERB_ROOM]),
+    # guitar rigs (engine "carla-rack", "audio_in": "guitar"): amp and cabinet, lean - no reverb inside the chain
+    # (the FX page adds one when wanted; on a small CPU the reverb pushed these chains past real time: clicks)
+    "guitar-clean":         ("Clean Amp", [AMP, CAB]),
+    "guitar-clean-chorus":  ("Clean + Chorus", [AMP, CAB, CHORUS]),
+    "guitar-crunch":        ("Crunch", [TS, AMP, CAB]),
+    "guitar-lead":          ("Lead + Delay", [DIST, AMP, CAB, DELAY]),
+    "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM]),
     "bass-di":              ("Bass DI + Comp", [COMP, EQ, LIMIT]),
     # master FX menu (the FX button lists every fx-* chain that could be built)
     "fx-tape-echo":     ("Tape Echo", [TAPE]),

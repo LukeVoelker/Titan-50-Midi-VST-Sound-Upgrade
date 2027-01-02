@@ -2067,7 +2067,9 @@ class SettingsPage(QWidget):
         self.r_replug = add(left, SettingRow("Replug the audio interface", lambda: win.toast(win.engine.replug_input(), 5000), value="USB, by software"))
         self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
         self.r_kbdrums = add(left, SettingRow("Keyboard plays drums", self._pick_keyboard_drums))
-        self.r_latency = add(left, SettingRow("Latency", self._pick_latency))
+        self.r_lat_drums = add(left, SettingRow("Drums block size", lambda: self._pick_type_latency("drums")))
+        self.r_lat_keys = add(left, SettingRow("Keys block size", lambda: self._pick_type_latency("keys")))
+        self.r_lat_guitar = add(left, SettingRow("Guitar block size", lambda: self._pick_type_latency("guitar")))
         self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
         self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
         self.r_vis = add(left, SettingRow("Kit and keyboard picture", lambda: (self._flip("show_visualizer", self.r_vis), win.apply_visualizer()), toggle=True))
@@ -2117,10 +2119,7 @@ class SettingsPage(QWidget):
         exact = s.get("midi_input_exact") or ""
         self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")
         self.r_kbdrums.set_value("simple layout · every octave" if s.get("keyboard_drums", "simple") == "simple" else "GM notes as sent")
-        frames = int(s.get("latency_frames", 128))
-        eff = self.win.engine.effective_latency()
-        self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms"
-                                 + (f" · this preset {eff}" if eff != frames else ""))
+        self._refresh_latency_rows()
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
         self.r_vis.set_on(s.get("show_visualizer", True))
@@ -2199,14 +2198,41 @@ class SettingsPage(QWidget):
             config.save_settings(self.win.settings)
             self.refresh()
 
-    def _pick_latency(self) -> None:
+    def _refresh_latency_rows(self) -> None:
+        """Each instrument's block size: the chosen one, or what auto means here; plus what the playing preset of
+        that kind actually runs at when a step-up or its own floor raised it."""
+        import engine_manager as em
+        s = self.win.settings
+        rate = s.get("sample_rate", 48000)
+        by_type = s.get("latency_by_type") or {}
+        kit = self.win.engine.current_kit
+        for kind, row in (("drums", self.r_lat_drums), ("keys", self.r_lat_keys), ("guitar", self.r_lat_guitar)):
+            v = by_type.get(kind, "auto")
+            if v in (None, "", "auto"):
+                f = em.auto_latency(kind, s)
+                text = f"auto · {f} samples" + (" on this CPU" if f != int(s.get("latency_frames", 128)) else "")
+            else:
+                f = int(v)
+                text = f"{f} samples · {f / rate * 1000:.1f} ms"
+            if kit is not None and em.kit_kind(kit) == kind:
+                eff = self.win.engine.effective_latency()
+                if eff != f:
+                    text += f" · now {eff}"
+            row.set_value(text)
+
+    def _pick_type_latency(self, kind: str) -> None:
         rate = self.win.settings.get("sample_rate", 48000)
-        opts = [(f"{f} samples · {f / rate * 1000:.1f} ms" + ("   (tightest)" if f == min(config.LATENCY_CHOICES) else ""), str(f))
-                for f in config.LATENCY_CHOICES]
-        key = ListDialog.pick(self.win, "Latency (lower = tighter, more crackle risk)", opts, str(self.win.settings["latency_frames"]))
-        if key is not None and int(key) != self.win.settings["latency_frames"]:
-            self.win.engine.set_latency(int(key))
-            self.win.toast(f"Latency {key} samples - reloading preset")
+        import engine_manager as em
+        auto = em.auto_latency(kind, self.win.settings)
+        opts = [(f"auto · {auto} samples" + (" on this CPU" if auto != int(self.win.settings.get("latency_frames", 128)) else ""), "auto")]
+        opts += [(f"{f} samples · {f / rate * 1000:.1f} ms" + ("   (tightest)" if f == min(config.LATENCY_CHOICES) else ""), str(f))
+                 for f in config.LATENCY_CHOICES]
+        current = (self.win.settings.get("latency_by_type") or {}).get(kind, "auto")
+        label = {"drums": "Drums", "keys": "Keys", "guitar": "Guitar"}[kind]
+        key = ListDialog.pick(self.win, f"{label} block size (smaller = tighter, bigger = fewer clicks)", opts, str(current))
+        if key is not None and str(key) != str(current):
+            self.win.engine.set_type_latency(kind, key)
+            self.win.toast(f"{label}: {'auto' if key == 'auto' else key + ' samples'}" + (" - reloading preset" if self.win.engine.current_kit else ""))
             self.refresh()
 
     def _flip(self, key: str, row: SettingRow) -> None:

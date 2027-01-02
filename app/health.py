@@ -916,22 +916,8 @@ def check_tuning(ctx: dict) -> list[Check]:
 
 
 def cpu_info(text: str | None = None) -> dict:
-    """Model name, core count and AVX2 from /proc/cpuinfo (or the given text): what this computer can carry."""
-    if text is None:
-        try:
-            text = Path("/proc/cpuinfo").read_text()
-        except OSError:
-            return {"model": "", "cores": 0, "avx2": True}
-    model, cores, flags = "", 0, ""
-    for ln in text.splitlines():
-        if ln.startswith("model name") and not model:
-            model = ln.split(":", 1)[1]
-        elif ln.startswith("processor"):
-            cores += 1
-        elif ln.startswith("flags") and not flags:
-            flags = ln.split(":", 1)[1]
-    model = model.split("@")[0].replace("(R)", "").replace("(TM)", "").replace(" CPU", "")
-    return {"model": " ".join(model.split()), "cores": cores, "avx2": " avx2 " in f" {flags} "}
+    """Model name, core count and AVX2 (config.cpu_info): what this computer can carry."""
+    return config.cpu_info(text)
 
 
 def check_cpu(ctx: dict) -> list[Check]:
@@ -941,10 +927,13 @@ def check_cpu(ctx: dict) -> list[Check]:
     info = cpu_info()
     if info["model"]:
         small = info["cores"] <= 2 or not info["avx2"]
+        by_type = (ctx.get("settings") or {}).get("latency_by_type") or {}
+        sizes = " / ".join(f"{k} {by_type.get(k, 'auto') if str(by_type.get(k, 'auto')) != 'auto' else 'auto ' + str(config.SMALL_CPU_LATENCY[k])}"
+                           for k in config.LATENCY_KINDS)
         out.append(Check("info" if small else "ok", "Audio",
                          f"CPU: {info['model']} ({info['cores']} core{'s' if info['cores'] != 1 else ''}{'' if info['avx2'] else ', no AVX2'})",
-                         "small: a guitar rig fits as one Lite neural capture + a short cab IR, no oversampling, mono, 256 samples; "
-                         "SoundJam's own chains and effects are light" if small else ""))
+                         f"small: a guitar rig fits as one Lite neural capture + a short cab IR, no oversampling, mono; block sizes {sizes} "
+                         "(Settings -> Drums / Keys / Guitar block size)" if small else ""))
     eng = ctx.get("engine")
     pct = float(getattr(eng, "cpu_pct", 0.0) or 0.0) if eng is not None else 0.0
     if pct:

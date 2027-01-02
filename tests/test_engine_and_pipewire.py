@@ -317,15 +317,42 @@ class PerPresetLatency(unittest.TestCase):
         argv, env, cwd = build_command(rig, s)
         self.assertEqual(env["PIPEWIRE_LATENCY"], "512/48000")
 
-    def test_guitar_presets_declare_256_and_settings_keep_only_real_sizes(self):
-        import json
+    def test_block_size_per_instrument_auto_and_explicit(self):
+        from engine_manager import effective_latency, kit_kind
         import config
-        data = json.loads((config.APP_DIR / "kits.json").read_text(encoding="utf-8"))
-        kits = [k for v in data.values() if isinstance(v, list) for k in v if isinstance(k, dict)]   # "kits" + "guitar"
-        guitar = [k for k in kits if k.get("audio_in") == "guitar"]
-        self.assertTrue(guitar)
-        self.assertTrue(all(int(k.get("latency", 0)) >= 256 for k in guitar), "amp simulators: 256 or more on a small CPU")
         s = config.load_settings()
+        s["latency_frames"], s["latency_by_kit"] = 128, {}
+        s["latency_by_type"] = {"drums": "auto", "keys": "auto", "guitar": "auto"}
+        rig = {"name": "TONE3000 NAM Rig", "engine": "carla", "audio_in": "guitar", "type": "guitar"}
+        piano = {"name": "Piano", "engine": "sfizz", "type": "keys"}
+        drums = {"name": "Drums", "engine": "fluidsynth", "type": "drums"}
+        self.assertEqual([kit_kind(k) for k in (rig, piano, drums, None)], ["guitar", "keys", "drums", "drums"])
+        real = config.cpu_info
+        try:
+            config.cpu_info = lambda text=None: {"model": "Intel Celeron N2830", "cores": 2, "avx2": False}
+            self.assertEqual(effective_latency(rig, s), 256, "auto on a small CPU: 256 for the guitar")
+            self.assertEqual(effective_latency(piano, s), 256, "and for keys")
+            self.assertEqual(effective_latency(drums, s), 128, "drums stay tight")
+            s["latency_by_type"]["guitar"] = 64
+            self.assertEqual(effective_latency(rig, s), 64, "the user's own choice wins, down as well as up")
+            s["latency_by_type"]["keys"] = 1024
+            self.assertEqual(effective_latency(piano, s), 1024)
+            s["latency_by_kit"] = {"TONE3000 NAM Rig": 128}
+            self.assertEqual(effective_latency(rig, s), 128, "a step-up still raises it")
+            s["latency_by_type"] = {"drums": "auto", "keys": "auto", "guitar": "auto"}
+            s["latency_by_kit"] = {}
+            config.cpu_info = lambda text=None: {"model": "AMD Ryzen 7 5800X", "cores": 16, "avx2": True}
+            self.assertEqual([effective_latency(k, s) for k in (rig, piano, drums)], [128, 128, 128], "a big CPU: the base latency")
+            config.cpu_info = lambda text=None: {"model": "", "cores": 0, "avx2": True}
+            self.assertEqual(effective_latency(rig, s), 128, "unknown hardware is not small")
+        finally:
+            config.cpu_info = real
+        s = config.load_settings()
+        s["latency_by_type"] = {"guitar": 300, "keys": 512, "drums": "bad"}
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["latency_by_type"], {"drums": "auto", "keys": 512, "guitar": "auto"}, "only real block sizes or auto")
+        s["latency_by_type"] = {"drums": "auto", "keys": "auto", "guitar": "auto"}
+        config.save_settings(s)
         s["latency_by_kit"] = {"A": 512, "B": 300, "C": "bad"}
         config.save_settings(s)
         self.assertEqual(config.load_settings()["latency_by_kit"], {"A": 512})

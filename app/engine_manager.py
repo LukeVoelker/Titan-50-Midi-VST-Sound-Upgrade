@@ -196,13 +196,42 @@ def find_drumgizmo_midimap(kit_xml: Path) -> Path | None:
     return (gm or maps)[0]
 
 
+def kit_kind(kit: dict | None) -> str:
+    """drums | keys | guitar: which block-size row a preset follows (anything that takes the guitar in is guitar)."""
+    if not kit:
+        return "drums"
+    if kit.get("audio_in"):
+        return "guitar"
+    t = str(kit.get("type", "drums")).lower()
+    return t if t in ("drums", "keys", "guitar") else "drums"
+
+
+def auto_latency(kind: str, settings: dict) -> int:
+    """What "auto" means for an instrument: the base latency, raised on a small CPU (SMALL_CPU_LATENCY) where
+    samplers, amp simulators and neural captures cannot keep 2.7 ms blocks; drums stay tight."""
+    from config import SMALL_CPU_LATENCY, small_cpu
+    frames = int(settings.get("latency_frames", 128))
+    if small_cpu():
+        frames = max(frames, int(SMALL_CPU_LATENCY.get(kind, frames)))
+    return frames
+
+
 def effective_latency(kit: dict | None, settings: dict) -> int:
-    """The block size a preset runs at: the global Settings -> Latency, raised to the preset's own floor ("latency"
-    in kits.json - amp simulators and neural captures need 256 on a small CPU) and to what it was stepped up to by
-    itself (latency_by_kit: dropouts, or a rig too heavy for this computer). Always one of LATENCY_CHOICES."""
+    """The block size a preset runs at: its instrument's row (Settings -> Drums / Keys / Guitar block size; "auto" =
+    auto_latency), raised by the preset's own floor ("latency" in kits.json) and by what it was stepped up to by
+    itself (latency_by_kit: dropouts, a rig too heavy for this computer). One of LATENCY_CHOICES."""
     from config import LATENCY_CHOICES
     frames = int(settings.get("latency_frames", 128))
     if kit:
+        kind = kit_kind(kit)
+        v = (settings.get("latency_by_type") or {}).get(kind, "auto")
+        if v in (None, "", "auto"):
+            frames = auto_latency(kind, settings)
+        else:
+            try:
+                frames = int(v)
+            except (TypeError, ValueError):
+                frames = auto_latency(kind, settings)
         try:
             frames = max(frames, int(kit.get("latency") or 0))
         except (TypeError, ValueError):
@@ -691,6 +720,19 @@ class EngineManager(QObject):
 
     def effective_latency(self, kit: dict | None = None) -> int:
         return effective_latency(kit if kit is not None else self._kit, self.settings)
+
+    def set_type_latency(self, kind: str, value) -> None:
+        """Settings -> Drums / Keys / Guitar block size: "auto" or a block size for every preset of that instrument;
+        the per-preset step-ups are forgotten (the user took over); a playing preset of that kind restarts at the
+        new size."""
+        by_type = dict(self.settings.get("latency_by_type") or {})
+        by_type[kind] = "auto" if str(value) == "auto" else int(value)
+        self.settings["latency_by_type"] = by_type
+        self.settings["latency_by_kit"] = {}
+        save_settings(self.settings)
+        self.apply_quantum()
+        if self._kit is not None and kit_kind(self._kit) == kind:
+            self.start_kit(self._kit, force=True)
 
     def apply_quantum(self) -> None:
         """Pin the graph to the running preset's block size (the global one with no preset)."""

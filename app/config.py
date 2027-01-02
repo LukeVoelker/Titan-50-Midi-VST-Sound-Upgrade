@@ -49,12 +49,52 @@ CHAINS_DIR = CONFIG_DIR / "chains"
 BUNDLED_CHAINS_DIR = APP_DIR.parent / "presets" / "chains"
 
 LATENCY_CHOICES = (64, 128, 256, 512, 1024)
+LATENCY_KINDS = ("drums", "keys", "guitar")
+SMALL_CPU_LATENCY = {"drums": 128, "keys": 256, "guitar": 256}   # "auto" on a small CPU: drums stay tight, samplers and
+                                                                 # amp simulators get 5.3 ms blocks
+
+_CPU_INFO: dict | None = None
+
+
+def cpu_info(text: str | None = None) -> dict:
+    """Model name, core count and AVX2 from /proc/cpuinfo (or the given text): what this computer can carry."""
+    global _CPU_INFO
+    if text is None:
+        if _CPU_INFO is not None:
+            return dict(_CPU_INFO)
+        try:
+            text = Path("/proc/cpuinfo").read_text()
+        except OSError:
+            text = ""
+    model, cores, flags = "", 0, ""
+    for ln in text.splitlines():
+        if ln.startswith("model name") and not model:
+            model = ln.split(":", 1)[1]
+        elif ln.startswith("processor"):
+            cores += 1
+        elif ln.startswith("flags") and not flags:
+            flags = ln.split(":", 1)[1]
+    model = model.split("@")[0].replace("(R)", "").replace("(TM)", "").replace(" CPU", "")
+    info = {"model": " ".join(model.split()), "cores": cores, "avx2": " avx2 " in f" {flags} "}
+    if text and _CPU_INFO is None and model:
+        _CPU_INFO = dict(info)
+    return info
+
+
+def small_cpu() -> bool:
+    """Two cores or no AVX2 (the Celeron N2830 of the first NUC): neural captures and amp simulators need bigger
+    blocks here. Unknown hardware does not count as small."""
+    info = cpu_info()
+    return bool(info["model"]) and (info["cores"] <= 2 or not info["avx2"])
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     # ---- audio -----------------------------------------------------------
     "latency_frames": 128,          # 64 ... 1024 (see LATENCY_CHOICES); a preset's own "latency" floor and latency_by_kit raise it
     "latency_by_kit": {},           # preset name -> block size it was stepped up to by itself (dropouts, a rig too heavy for
                                     # this CPU); Settings -> Latency clears it
+    "latency_by_type": {"drums": "auto", "keys": "auto", "guitar": "auto"},   # block size per instrument (Settings ->
+                                    # Drums / Keys / Guitar block size): "auto" = latency_frames, raised to SMALL_CPU_LATENCY
+                                    # on a small CPU; or one of LATENCY_CHOICES
     "sample_rate": 48000,
     "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
     "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
@@ -201,6 +241,15 @@ def load_settings() -> dict[str, Any]:
         except (TypeError, ValueError):
             pass
     merged["latency_by_kit"] = by_kit
+    raw_types = merged.get("latency_by_type") if isinstance(merged.get("latency_by_type"), dict) else {}
+    by_type = {}
+    for kind in LATENCY_KINDS:
+        v = raw_types.get(kind, "auto")
+        try:
+            by_type[kind] = int(v) if str(v) != "auto" and int(v) in LATENCY_CHOICES else "auto"
+        except (TypeError, ValueError):
+            by_type[kind] = "auto"
+    merged["latency_by_type"] = by_type
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less
