@@ -3514,6 +3514,17 @@ class MainWindow(QMainWindow):
         self.gear_badge.setVisible(bool(behind))
         self.settings_page.show_update_state(res)
         key = f"{res.get('remote')}:{behind}"
+        if getattr(self, "_update_after_check", False):   # the Software update row: a fresh look first, then the question
+            self._update_after_check = False
+            self._update_toast_pending = False
+            if behind:
+                self._update_announced = key
+                self.update_system()
+            elif res.get("ok"):
+                self.toast(f"Already the newest version ({updates.version_string()})", ms=5000)
+            else:
+                self.toast(f"Could not reach GitHub: {res.get('error') or 'offline'} - Settings → Wi-Fi", ms=6000)
+            return
         if behind and self._update_announced != key:
             self._update_announced = key
             self.toast(f"Update available: {behind} new change{'s' if behind != 1 else ''} · Settings → Update now", ms=6000)
@@ -3815,11 +3826,14 @@ class MainWindow(QMainWindow):
         self.settings_page.refresh()
 
     def update_or_check(self) -> None:
-        last = self.updates.last
-        if last and last.get("ok") and last.get("behind"):
-            self.update_system()
-        else:
-            self.check_updates()
+        """The Software update row: always look at GitHub first (a check from an hour ago may miss the newest
+        version), then ask with the live count - or say that this is already the newest."""
+        if self.job_running("update"):
+            self.show_job()
+            return
+        self._update_after_check = True
+        self.toast("Checking GitHub for a newer version…")
+        self.updates.check_now()
 
     def update_system(self) -> None:
         last = self.updates.last or {}

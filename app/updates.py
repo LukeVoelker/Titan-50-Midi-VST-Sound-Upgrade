@@ -128,10 +128,11 @@ except ImportError:  # pragma: no cover
 
 if Signal is not None:
     class UpdateChecker(QObject):
-        """Runs check() in a thread: once shortly after start, then hourly, plus on demand."""
+        """Runs check() in a thread: once shortly after start, then every 15 minutes (a fetch of a small repository),
+        plus on demand - and always right before an update, so the version installed is the newest one."""
         result = Signal(dict)
 
-        def __init__(self, parent=None, *, first_delay_ms: int = 45000, interval_ms: int = 3600000):
+        def __init__(self, parent=None, *, first_delay_ms: int = 45000, interval_ms: int = 900000):
             super().__init__(parent)
             self.last: dict | None = None
             self._thread: threading.Thread | None = None
