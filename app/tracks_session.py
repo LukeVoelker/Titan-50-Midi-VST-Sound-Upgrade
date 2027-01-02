@@ -617,6 +617,8 @@ class TracksSession:
                 ports = s_
                 break
         sink = g.default_sink()
+        if sink is None or sink.id in {n.id for n in g.input_device_sinks()}:
+            sink = next(iter(g.playable_sinks()), None)      # never an interface's own output (inside the box)
         if ports is None or sink is None:
             return False
         left_in, right_in = pw.sink_stereo_inputs(sink)

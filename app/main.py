@@ -2064,7 +2064,6 @@ class SettingsPage(QWidget):
 
         left = column("Sound and instrument")
         self.r_output = add(left, SettingRow("Audio output", self._pick_sink))
-        self.r_gtr_out = add(left, SettingRow("Guitar out through the interface", lambda: self._flip("guitar_out_interface", self.r_gtr_out), toggle=True))
         self.r_replug = add(left, SettingRow("Replug the audio interface", lambda: win.toast(win.engine.replug_input(), 5000), value="USB, by software"))
         self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
         self.r_kbdrums = add(left, SettingRow("Keyboard plays drums", self._pick_keyboard_drums))
@@ -2122,7 +2121,6 @@ class SettingsPage(QWidget):
         self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
-        self.r_gtr_out.set_on(bool(s.get("guitar_out_interface", False)))
         self.r_vis.set_on(s.get("show_visualizer", True))
         self.r_cursor.set_on(s.get("hide_cursor", True))
         is_carla = (self.win.engine.current_kit or {}).get("engine") == "carla"

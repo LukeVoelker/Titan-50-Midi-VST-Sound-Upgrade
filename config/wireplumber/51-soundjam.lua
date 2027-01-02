@@ -28,3 +28,14 @@ table.insert(alsa_monitor.rules, {
     ["api.alsa.period-num"] = 4,
   },
 })
+
+-- 3. USB outputs never become the default output: the jacks built into the USB
+--    input interfaces sit inside the box; the NUC's own card (about 1000) wins.
+table.insert(alsa_monitor.rules, {
+  matches = {
+    { { "node.name", "matches", "alsa_output.usb-*" } },
+  },
+  apply_properties = {
+    ["priority.session"] = 500,
+  },
+})

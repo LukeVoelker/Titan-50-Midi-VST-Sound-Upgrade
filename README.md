@@ -478,15 +478,22 @@ a tap on a box shows its knobs, the footer mutes, moves (Earlier / Later) or rem
 while playing; the exported mix carries it all. The DSP is SoundJam's own (numpy), block-exact across block
 boundaries.
 
-## The guitar interface: one clock, and a replug by itself
+## The guitar interface: its own jack is never used, and a replug by itself
 
 A guitar preset takes the guitar in through the USB interface and plays through the chosen output like everything
-else. If you listen through the interface's own output instead, turn on Settings → *Guitar out through the
-interface*: one clock for in and out. Two clocks (the interface's and the NUC's sound card's) run apart, which
-showed as a guitar delay that grew over minutes until a dropout reset it. When the interface stops delivering (its stream in error or gone, USB errors in the
+else. The outputs built into the USB input interfaces (the guitar interface's headphone jack, the Behringer's line
+out, a USB microphone's headphone socket) sit inside the box with nothing plugged in, so SoundJam never sends sound
+there: they are never picked by themselves, never used as a fallback when the chosen output is missing, never
+offered in Settings → *Audio output*, and a WirePlumber rule (`config/wireplumber/51-soundjam.conf`) keeps them
+from becoming PipeWire's default output, which the app also sets to the chosen output whenever a sound starts.
+The one exception is a deliberate choice of the Titan 50's USB playback in *Audio output*. The System check lists
+the outputs that are never played through.
+
+The interface's clock and the NUC's sound card's run apart, which showed as a guitar delay that grew over minutes
+until a dropout reset it. When the interface stops delivering (its stream in error or gone, USB errors in the
 kernel log, its dropout counter racing) the app re-plugs it over USB by software, the way a cable pull does
 (`kiosk/soundjam-usbreset`, at most three times in ten minutes), and links it again; Settings → *Replug the audio
-interface* does it on demand. The System check says whether the interface has its own output.
+interface* does it on demand.
 
 ## RAM, not disk
 

@@ -1093,7 +1093,7 @@ class EngineManager(QObject):
             return
         self._pw_fail = 0
         if refresh_sinks:
-            sinks = [(n.id, n.name, n.display_name) for n in graph.sinks()]
+            sinks = [(n.id, n.name, n.display_name) for n in graph.playable_sinks()]   # the chooser never offers a boxed-in jack
             if sinks != self._known_sinks:
                 self._known_sinks = sinks
                 self.sinks_changed.emit(sinks)
@@ -1192,34 +1192,34 @@ class EngineManager(QObject):
 
     # ---- linking -----------------------------------------------------------
     def _resolve_sink(self, graph: pw.Graph, kit: dict | None = None) -> tuple[pw.Node | None, str]:
-        kit = kit if kit is not None else (self._kit or {})
-        if kit.get("audio_in") and self.settings.get("guitar_out_interface", False):
-            # The guitar comes in through a USB interface: when that interface has an output, play through it.
-            # One clock for in and out - no drift between the interface and the NUC's card (which showed as a
-            # latency that grew until a dropout reset it) and the shortest path there is.
-            src, _note = self._resolve_source(graph, str(kit["audio_in"]))
-            if src is not None and src.device_key:
-                same = [n for n in graph.sinks() if n.device_key == src.device_key]
-                if same:
-                    if self._last_sink_id != same[0].id:
-                        log.info("guitar out through the interface itself: %s (one clock, no drift)", same[0].display_name)
-                    return same[0], ""
+        """The output everything plays through (guitar presets included). The outputs built into USB input
+        interfaces - the guitar interface's headphone jack, the Behringer's line out - sit inside the box with
+        nothing plugged in, so the app never picks one by itself, never falls back to one and never honours a
+        saved choice of one; Settings -> Audio output "titan" is the one deliberate exception."""
         pref = str(self.settings.get("audio_output", "analog"))
         patterns = self.settings.get("sink_patterns", {})
         pattern = patterns.get(pref)
+        playable = graph.playable_sinks()
+        playable_ids = {n.id for n in playable}
         sink = None
         if pattern:
+            pool = graph.sinks() if pref == "titan" else playable
             for pat in (pattern if isinstance(pattern, list) else [pattern]):
-                sink = graph.find_sink(pat)
+                sink = graph.find_sink(pat, pool)
                 if sink is not None:
                     break
         else:
-            sink = next((n for n in graph.sinks() if n.name == pref), None) or graph.find_sink(re.escape(pref))
+            sink = next((n for n in playable if n.name == pref), None) or graph.find_sink(re.escape(pref), playable)
         if sink is not None:
             return sink, ""
         label = {"titan": "Titan 50 USB audio", "analog": "3.5 mm jack"}.get(pref, pref)
+        boxed = next((n for n in graph.input_device_sinks() if n.name == pref), None)
+        if boxed is not None:
+            label = f"{boxed.display_name} (an input interface's own output: never used)"
         if self.settings.get("fallback_to_default_sink", True):
-            fb = graph.default_sink() or (graph.sinks()[0] if graph.sinks() else None)
+            fb = graph.default_sink()
+            if fb is None or fb.id not in playable_ids:
+                fb = playable[0] if playable else None
             if fb is not None:
                 return fb, f"{label} not found - using {fb.display_name}"
         return None, f"{label} not found - no audio output available"

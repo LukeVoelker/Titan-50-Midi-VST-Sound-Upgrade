@@ -315,35 +315,74 @@ class PwTop(unittest.TestCase):
         self.assertEqual(sum(counts.values()), 5)
 
 
-class SameDeviceOut(unittest.TestCase):
-    def test_guitar_plays_through_its_interface(self):
+class BoxedInterfaceOutputs(unittest.TestCase):
+    """The jacks built into the USB input interfaces sit inside the box: the app never plays through them - not
+    for the guitar, not as a fallback, not from a saved choice - while a USB DAC (no input) and a deliberate
+    'titan' choice still work."""
+
+    @staticmethod
+    def node(i, name, cls, **extra):
+        props = {"node.name": name, "media.class": cls, **extra}
+        return {"id": i, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": props}}
+
+    def setUp(self):
         import pipewire as pw
+        self.pw = pw
+        self.analog = self.node(10, "alsa_output.pci-0000_00_1f.3.analog-stereo", "Audio/Sink", **{"node.driver": True})
+        self.nuc_mic = self.node(11, "alsa_input.pci-0000_00_1f.3.analog-stereo", "Audio/Source")
+        self.gtr_in = self.node(20, "alsa_input.usb-BEHRINGER_UMC22-00.analog-stereo", "Audio/Source", **{"api.alsa.card": 3})
+        self.gtr_out = self.node(30, "alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo", "Audio/Sink", **{"api.alsa.card": 3, "node.description": "UMC22 Analog Stereo"})
+        self.dac = self.node(40, "alsa_output.usb-Generic_DAC-00.analog-stereo", "Audio/Sink")
+        self.titan_out = self.node(50, "alsa_output.usb-Simmons_Titan_50-00.analog-stereo", "Audio/Sink")
+        self.titan_in = self.node(51, "alsa_input.usb-Simmons_Titan_50-00.analog-stereo", "Audio/Source")
+
+    def graph(self, *objs):
+        return self.pw._parse_dump(list(objs))
+
+    def manager(self, output="analog"):
         from engine_manager import EngineManager
         import config
-        objs = [
-            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
-                "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "media.class": "Audio/Sink", "node.driver": True}}},
-            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
-                "node.name": "alsa_input.usb-BEHRINGER_UMC22-00.analog-stereo", "media.class": "Audio/Source", "api.alsa.card": 3}}},
-            {"id": 30, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {
-                "node.name": "alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo", "media.class": "Audio/Sink", "api.alsa.card": 3}}},
-        ]
-        g = pw._parse_dump(objs)
-        self.assertEqual(g.nodes[20].card, 3)
-        self.assertEqual(g.nodes[20].state, "running")
-        self.assertTrue(g.nodes[10].driver)
-        self.assertEqual(g.nodes[20].device_key, "usb-BEHRINGER_UMC22-00")
-        self.assertEqual(g.nodes[20].device_key, g.nodes[30].device_key)
         settings = config.load_settings()
-        settings["audio_output"] = "analog"
-        em = EngineManager(settings)
-        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
-        self.assertEqual(sink.id, 10, "off by default: the guitar goes where everything else goes")
-        settings["guitar_out_interface"] = True
-        sink, note = em._resolve_sink(g, {"audio_in": "guitar"})
-        self.assertEqual(sink.id, 30, "the interface's own output: one clock")
-        sink, note = em._resolve_sink(g, {})
-        self.assertEqual(sink.id, 10, "a drum kit: the chosen output")
+        settings["audio_output"] = output
+        return EngineManager(settings)
+
+    def test_graph_knows_the_boxed_jacks(self):
+        g = self.graph(self.analog, self.nuc_mic, self.gtr_in, self.gtr_out, self.dac, self.titan_out, self.titan_in)
+        self.assertEqual(g.nodes[20].device_key, g.nodes[30].device_key)
+        self.assertEqual(sorted(n.id for n in g.input_device_sinks()), [30, 50], "USB outputs whose device also records")
+        self.assertEqual(sorted(n.id for n in g.playable_sinks()), [10, 40], "the NUC's jack (its mic input does not count) and the DAC")
+
+    def test_guitar_and_drums_play_through_the_chosen_output(self):
+        g = self.graph(self.analog, self.gtr_in, self.gtr_out)
+        em = self.manager()
+        self.assertEqual(em._resolve_sink(g, {"audio_in": "guitar"})[0].id, 10)
+        self.assertEqual(em._resolve_sink(g, {})[0].id, 10)
+
+    def test_never_a_fallback_even_as_pipewire_default(self):
+        g = self.graph(self.gtr_in, self.gtr_out)
+        g.default_sink_name = "alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo"
+        sink, note = self.manager()._resolve_sink(g, {"audio_in": "guitar"})
+        self.assertIsNone(sink, note)
+        self.assertIn("no audio output available", note)
+        g = self.graph(self.gtr_in, self.gtr_out, self.dac)
+        g.default_sink_name = "alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo"
+        sink, note = self.manager()._resolve_sink(g, {})
+        self.assertEqual(sink.id, 40, "a USB DAC has no input: an ordinary output")
+        self.assertIn("3.5 mm jack not found - using", note)
+
+    def test_a_saved_choice_of_the_boxed_jack_is_not_honoured(self):
+        g = self.graph(self.analog, self.gtr_in, self.gtr_out)
+        sink, note = self.manager("alsa_output.usb-BEHRINGER_UMC22-00.analog-stereo")._resolve_sink(g, {})
+        self.assertEqual(sink.id, 10)
+        self.assertIn("never used", note)
+
+    def test_titan_stays_a_deliberate_choice(self):
+        g = self.graph(self.analog, self.titan_out, self.titan_in)
+        self.assertEqual(self.manager("titan")._resolve_sink(g, {})[0].id, 50)
+        self.assertEqual(self.manager("analog")._resolve_sink(g, {})[0].id, 10)
+        g = self.graph(self.titan_out, self.titan_in)
+        sink, note = self.manager("analog")._resolve_sink(g, {})
+        self.assertIsNone(sink, "without the NUC's card the Titan's USB playback is not picked by itself")
 
 
 class Prewarm(unittest.TestCase):

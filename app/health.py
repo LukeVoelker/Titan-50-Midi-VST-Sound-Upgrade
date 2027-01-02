@@ -190,18 +190,21 @@ def check_audio(ctx: dict) -> list[Check]:
         out.append(Check("ok", "Audio", "audio inputs: " + ", ".join(f"{n.display_name} ({len(n.audio_outputs())} ch)" for n in usb_in[:3])))
     else:
         out.append(Check("info", "Audio", "no USB audio interface connected", "guitar and line recording need one (Behringer, mixer)"))
-    # the guitar interface: does it have its own output (one clock) or do its clock and the NUC's run apart?
+    # the outputs built into the USB input interfaces (the guitar interface's headphone jack, the Behringer's line
+    # out) sit inside the box: the app never plays through them, whatever PipeWire would pick by itself
+    boxed = g.input_device_sinks()
+    if boxed:
+        out.append(Check("ok", "Audio", "never played through: " + ", ".join(n.display_name for n in boxed[:3]),
+                         "the outputs built into the USB input interfaces (headphone jacks inside the box); every sound goes to the chosen output"))
+        d = g.default_sink()
+        if d is not None and d.id in {n.id for n in boxed}:
+            out.append(Check("warn", "Audio", f"PipeWire's default output is {d.display_name}",
+                             "an input interface's own output; the app moves the default to the chosen output when a sound starts",
+                             "select any sound once, or Settings -> Audio output"))
     usb_in = [n for n in g.sources() if n.name.startswith("alsa_input.usb-")]
     for n in usb_in[:2]:
-        twin = [sk for sk in sinks if sk.device_key and sk.device_key == n.device_key]
-        if twin:
-            on = (ctx.get("settings") or {}).get("guitar_out_interface", False)
-            out.append(Check("ok" if on else "info", "Audio", f"{n.display_name} has its own output",
-                             f"guitar presets play through it ({twin[0].display_name})" if on
-                             else "guitar presets play through the chosen output; if you listen through the interface, turn on Settings -> Guitar out through the interface (one clock, no drift)"))
-        else:
-            out.append(Check("info", "Audio", f"{n.display_name}: input only", "its clock and the NUC's card run apart: the guitar's delay can drift until a dropout resets it",
-                             "an interface with its own output (plugged to the mixer) avoids it; the app replugs a stalled interface by itself"))
+        out.append(Check("info", "Audio", f"{n.display_name}: its clock and the NUC's card run apart",
+                         "the guitar's delay can drift until a dropout resets it; the app replugs a stalled interface by itself"))
     eng = ctx.get("engine")
     xr = int(getattr(eng, "xruns_10min", 0) or 0) if eng is not None else 0
     if xr:

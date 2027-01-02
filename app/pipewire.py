@@ -167,13 +167,27 @@ class Graph:
                 return n
         return None
 
-    def find_sink(self, pattern: str) -> Node | None:
-        """First sink whose name/description/nick matches the regex (case-insensitive)."""
+    def input_device_sinks(self) -> list[Node]:
+        """The outputs built into USB input interfaces: the guitar interface's headphone jack, the Behringer's
+        line out, a USB microphone's headphone socket, the Titan 50's USB playback. They sit inside the box and
+        nothing listens there, so SoundJam never plays through one by itself; only Settings -> Audio output
+        naming the Titan reaches it. A USB speaker or DAC has no input and stays an ordinary output."""
+        capture = {n.device_key for n in self.sources() if n.device_key.startswith("usb-")}
+        return [n for n in self.sinks() if n.device_key and n.device_key in capture]
+
+    def playable_sinks(self) -> list[Node]:
+        """Every output the app may pick by itself (see input_device_sinks)."""
+        boxed = {n.id for n in self.input_device_sinks()}
+        return [n for n in self.sinks() if n.id not in boxed]
+
+    def find_sink(self, pattern: str, nodes: list[Node] | None = None) -> Node | None:
+        """First sink (of `nodes`; every sink when None) whose name/description/nick matches the regex
+        (case-insensitive)."""
         try:
             rx = re.compile(pattern, re.IGNORECASE)
         except re.error:
             rx = re.compile(re.escape(pattern), re.IGNORECASE)
-        for n in self.sinks():
+        for n in (self.sinks() if nodes is None else nodes):
             if any(rx.search(s or "") for s in (n.name, n.description, n.nick)):
                 return n
         return None
