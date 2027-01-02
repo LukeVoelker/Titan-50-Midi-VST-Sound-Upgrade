@@ -98,6 +98,14 @@ class Layout(Base):
         res = library.import_entry(entries["Guitar/*"], kits_file=self.kits)
         self.assertEqual(res["result"], "ok")
         self.assertEqual((res["nam"], res["irs"]), (1, 1))
+        self.assertIn("presets", res)
+        # a Guitar folder that an older version only counted (no presets in its record) is imported again, unchanged
+        e = entries["Guitar/*"]
+        old_state = {e.key: {"digest": e.digest, "result": "ok", "nam": 1, "irs": 1}}
+        todo, _waiting = library.pending(entries, old_state, entries, 999.0)
+        self.assertEqual([x.key for x in todo], ["Guitar/*"])
+        new_state = {e.key: {"digest": e.digest, "result": "ok", "presets": ["x"]}}
+        self.assertEqual(library.pending(entries, new_state, entries, 999.0)[0], [])
 
     def test_recent_files_mean_busy(self):
         d = self.pad()

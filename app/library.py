@@ -209,7 +209,8 @@ def pending(entries: dict[str, Entry], state: dict, previous: dict[str, Entry] |
     for key, e in entries.items():
         rec = state.get(key) or {}
         if not force and rec.get("digest") == e.digest:
-            continue
+            if not (e.kind == "Guitar" and "presets" not in rec):
+                continue                      # (a Guitar folder counted by an older version gets its presets now)
         if e.busy or previous is None:
             waiting += 1                      # first look, or files still being written: come back later
             continue
