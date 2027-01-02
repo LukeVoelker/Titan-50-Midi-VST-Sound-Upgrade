@@ -159,17 +159,27 @@ class BuildingRigs(unittest.TestCase):
         self.assertEqual(len(again.child("Params").children), 28)
 
     def test_state_without_a_saved_rig_is_the_binarys_own_format(self):
+        """What setStateInformation reads (from the v0.0.14 disassembly): "T3KB" + TONE3000State { schemaVersion,
+        inputMode, editor settings, active preset } with PARAMETERS (PARAM id/value), MidiMappings, ChainSnapshot."""
         custom = t3k.custom_data_for_spec({"name": "Built", "blocks": [{"kind": "nam", "file": str(self.nam), "title": "My Drive"}]}, t3k.StateTemplate())
         ctype, key, value = custom[0]
         self.assertEqual((ctype, key), (t3k.STATE_TYPE_STRING, "https://www.tone3000.com/plugin:StateString"))
         blob = base64.b64decode(value)
-        self.assertTrue(blob.startswith(b"T3KB"), "the plugin's state container, not the preset file's T3KH")
+        self.assertTrue(blob.startswith(b"T3KB"), "kStateMagic")
         tree, end = t3k.read_tree(blob, 4)
-        self.assertEqual((tree.name, end), ("T3KPreset", len(blob)))
+        self.assertEqual((tree.name, end), ("TONE3000State", len(blob)))
+        self.assertEqual(tree.props["schemaVersion"], 1)
+        self.assertEqual(tree.props["inputMode"], "left")
+        self.assertEqual(tree.props["activePresetName"], "Built")
+        self.assertEqual([c.name for c in tree.children], ["PARAMETERS", "MidiMappings", "ChainSnapshot"])
+        params = tree.child("PARAMETERS")
+        self.assertEqual(len(params.children), 28)
+        self.assertEqual(params.children[0].name, "PARAM")
+        self.assertEqual(set(params.children[0].props), {"id", "value"})
+        self.assertIsInstance(params.children[0].props["value"], float)
         self.assertEqual([b["name"] for b in t3k.chain_from_bytes(blob)], ["My Drive"])
-        again = t3k.replace_body(blob, t3k.build_body("second", []))
-        self.assertTrue(again.startswith(b"T3KB"))
-        self.assertEqual(t3k.find_tree(again, "T3KPreset").props["name"], "second")
+        snap = tree.child("ChainSnapshot")
+        self.assertEqual([len(l.children) for l in snap.children], [5, 5])
 
     def test_replace_body_inside_any_wrapper(self):
         old = t3k.build_body("old", [])
@@ -192,26 +202,41 @@ class BuildingRigs(unittest.TestCase):
         self.assertEqual(t3k.find_tree(spliced, "T3KPreset").props["name"], "new")
 
     def test_template_learned_from_a_saved_state_file(self):
+        """A rig the user saved from the plugin window, as Carla stores the plugin's state: its parameters, editor
+        settings and MIDI mappings carry into every generated state; the chain is ours."""
         local = t3k.make_block("nam", b'{"version":"0.7.0","metadata":{"name":"Saved local"}}', "Saved local")
         local.props["toneId"] = -1
-        saved = t3k.Tree("PluginState", {"v": 1}, [t3k.build_body("saved rig", [local])])
-        blob = t3k.write_tree(saved)
+        saved = t3k.build_state("saved rig", [local], input_mode="stereo")
+        saved.props["editorScale"] = 1.25
+        for p in saved.child("PARAMETERS").children:
+            if p.props["id"] == "outputLevel":
+                p.props["value"] = 0.42
+        saved.child("MidiMappings").children.append(t3k.Tree("Mapping", {"cc": 7, "targetId": "outputLevel"}))
+        blob = t3k.STATE_MAGIC + t3k.write_tree(saved)
         carxs = self.tmp / "TONE3000.carxs"
         carxs.write_text("<?xml version='1.0'?><CARLA-PRESET VERSION='2.0'><Info><Type>LV2</Type></Info><Data>"
-                         "<CustomData><Type>http://lv2plug.in/ns/ext/atom#Chunk</Type><Key>urn:juce:stateBinary</Key>"
+                         f"<CustomData><Type>{t3k.STATE_TYPE_STRING}</Type><Key>{t3k.STATE_KEY_DEFAULT}</Key>"
                          f"<Value>{base64.b64encode(blob).decode()}</Value></CustomData></Data></CARLA-PRESET>", encoding="utf-8")
         tpl = t3k.learn_from_carxs(carxs)
         self.assertIsNotNone(tpl)
-        self.assertEqual(tpl.custom_key, "urn:juce:stateBinary")
+        self.assertEqual(tpl.custom_key, t3k.STATE_KEY_DEFAULT)
         self.assertEqual(tpl.wrapper, blob)
+        self.assertEqual(tpl.body.name, "TONE3000State")
         self.assertIsNotNone(tpl.local_block)
         self.assertEqual(tpl.local_block.props["toneId"], -1)
         custom = t3k.custom_data_for_spec({"name": "Built", "blocks": [{"kind": "nam", "file": str(self.nam), "title": "My Drive"}]}, tpl)
         ctype, key, value = custom[0]
-        self.assertEqual((ctype, key), ("http://lv2plug.in/ns/ext/atom#Chunk", "urn:juce:stateBinary"))
+        self.assertEqual((ctype, key), (t3k.STATE_TYPE_STRING, t3k.STATE_KEY_DEFAULT))
         out = base64.b64decode(value)
-        tree, end = t3k.read_tree(out)
-        self.assertEqual((tree.name, end), ("PluginState", len(out)), "the saved state's wrapper, kept")
+        self.assertTrue(out.startswith(b"T3KB"))
+        tree, end = t3k.read_tree(out, 4)
+        self.assertEqual((tree.name, end), ("TONE3000State", len(out)))
+        self.assertEqual(tree.props["activePresetName"], "Built")
+        self.assertEqual(tree.props["inputMode"], "left", "mono: our spec's input mode, not the saved rig's")
+        self.assertEqual(tree.props["editorScale"], 1.25, "the saved rig's editor settings carry over")
+        params = {p.props["id"]: p.props["value"] for p in tree.child("PARAMETERS").children}
+        self.assertEqual(params["outputLevel"], 0.42, "the saved rig's parameters carry over")
+        self.assertEqual(tree.child("MidiMappings").children[0].props["cc"], 7)
         blocks = t3k.chain_from_bytes(out)
         self.assertEqual([b["name"] for b in blocks], ["My Drive"])
         blk = t3k.find_tree(out, "ChainBlock")
@@ -233,6 +258,9 @@ class BuildingRigs(unittest.TestCase):
         params = {p.props["id"]: p.props["value"] for p in built.child("Params").children}
         self.assertEqual(len(params), 28)
         self.assertEqual(params["outputBalance"], 0.5600000023841858)
+        state = t3k.build_state("from factory", [t3k.make_block("nam", self.nam.read_bytes(), "My Drive")], body)
+        sp = {p.props["id"]: p.props["value"] for p in state.child("PARAMETERS").children}
+        self.assertEqual(sp["outputBalance"], 0.5600000023841858, "a factory preset's parameters work as a state template too")
         data = t3k.write_preset(built)
         self.assertEqual(t3k.chain_blocks(t3k.read_preset(data)[1])[0]["name"], "My Drive")
 

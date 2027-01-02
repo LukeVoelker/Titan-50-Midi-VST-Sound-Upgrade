@@ -59,6 +59,28 @@ class FakeClick:
         pass
 
 
+class SlowClick(FakeClick):
+    """A click synth that takes `warm` seconds to come up after prepare(), like fluidsynth on the NUC."""
+
+    def __init__(self, clock, warm=0.8):
+        super().__init__()
+        self.clock, self.warm, self.ready_at, self.prepared = clock, warm, None, 0
+
+    def prepare(self):
+        self.prepared += 1
+        if self.ready_at is None:
+            self.ready_at = self.clock.t + self.warm
+        return self.pending
+
+    @property
+    def pending(self):
+        return self.ready_at is not None and self.clock.t < self.ready_at
+
+    def beat(self, kind="beat", volume=1.0, tone="woodblock"):
+        assert not self.pending, "a click before the synth was up"
+        self.beats.append((round(self.clock.t, 3), kind))
+
+
 def make(clock, **cfg):
     r, c = FakeRouter(clock), FakeClick()
     settings = {"looper": {"bpm": 120, "measures": 1, "beats_per_bar": 4, "beat_unit": 4, **cfg}}
@@ -158,6 +180,60 @@ class Recording(unittest.TestCase):
         self.assertEqual(L.cycle, 1)
         self.assertEqual([m[1] for m in r.sent[sent_before:]][:3], [36, 38, 42])
         self.assertGreaterEqual(c.beats.count("accent"), 3)
+
+    def test_count_in_waits_for_the_click_synth_then_runs_evenly(self):
+        """The first click of a boot used to fire before fluidsynth could sound and land late, the second on time:
+        a lurch on beat one. The count-in (and the take announced with it) now starts when the synth is up."""
+        clock = Clock()
+        r, c = FakeRouter(clock), SlowClick(clock, warm=0.8)
+        L = lp.Looper(r, c, {"looper": {"bpm": 120, "measures": 1, "beats_per_bar": 4, "beat_unit": 4}}, clock=clock)
+        L._save = lambda: None
+        L._ensure_thread = lambda: None
+        announced = []
+
+        class Audio:
+            active = True
+            def has_layers(self): return False
+            def start_take(self, t0, first): announced.append(round(t0, 3)); return True
+            def finish_take(self): pass
+            def discard_take(self): pass
+            def play(self, at, frm): pass
+            def stop(self): pass
+            def clear(self): pass
+        L.audio = Audio()
+        L.record()
+        self.assertEqual(L.state, lp.LoopState.COUNT_IN)
+        self.assertEqual(L.message, "Starting the click…")
+        self.assertEqual(announced, [], "the take is announced when the count-in really starts")
+        run_until(L, clock, 1000.0 + 0.5)
+        self.assertEqual(c.beats, [], "no click while the synth loads")
+        bar, beat, frac = L.position()
+        self.assertEqual((bar, beat), (0, 1), "the count-in has not begun")
+        self.assertLess(frac, 0.05)
+        run_until(L, clock, 1000.0 + 0.8 + 2.0 + 0.01)
+        self.assertEqual(L.message, "Recording")
+        times = [t for t, _ in c.beats[:4]]
+        self.assertEqual([k for _, k in c.beats[:4]], ["accent", "beat", "beat", "beat"])
+        gaps = [round(b - a, 2) for a, b in zip(times, times[1:])]
+        self.assertEqual(gaps, [0.5, 0.5, 0.5], "evenly spaced from the first click on")
+        self.assertGreaterEqual(times[0], 1000.8)
+        self.assertEqual(len(announced), 1)
+        self.assertAlmostEqual(announced[0], times[0] + 2.0, places=2, msg="bar 1 of the take follows the count-in bar")
+        self.assertEqual(L.state, lp.LoopState.RECORDING)
+
+    def test_count_in_gives_up_waiting_for_a_click_that_never_comes(self):
+        clock = Clock()
+        r, c = FakeRouter(clock), SlowClick(clock, warm=60.0)
+        L = lp.Looper(r, c, {"looper": {"bpm": 120, "measures": 1, "beats_per_bar": 4, "beat_unit": 4}}, clock=clock)
+        L._save = lambda: None
+        L._ensure_thread = lambda: None
+        c.beat = lambda kind="beat", volume=1.0, tone="woodblock": c.beats.append(kind)   # it sounds late, but it sounds
+        L.record()
+        run_until(L, clock, 1000.0 + lp.CLICK_WAIT_MAX + 0.1)
+        self.assertEqual(L.message, "Count-in")
+        self.assertEqual(c.beats, ["accent"])
+        L.stop()
+        self.assertFalse(L._click_wait)
 
     def test_armed_starts_on_the_first_hit_without_a_click_on_it(self):
         clock = Clock()

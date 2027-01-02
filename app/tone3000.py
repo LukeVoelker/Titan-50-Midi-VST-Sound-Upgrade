@@ -32,14 +32,21 @@ from pathlib import Path
 log = logging.getLogger("soundjam.tone3000")
 
 MAGIC = b"T3KH"                                     # a .t3kpreset: header tree + body tree
-STATE_MAGIC = b"T3KB"                               # the plugin's own state blob: the body tree alone (v0.0.14 binary)
+STATE_MAGIC = b"T3KB"                               # the plugin's own state blob (kStateMagic in the v0.0.14 binary)
+STATE_ROOT = "TONE3000State"
+# What the v0.0.14 binary writes in getStateInformation (read off its disassembly: every Identifier it builds):
+#   "T3KB" + ValueTree TONE3000State { schemaVersion 1, inputMode "left"|"right"|"dual"|"stereo", editorScale 1.0,
+#   editorStretch 1, editorExtraHeight 36, activePresetId, activePresetName } with children PARAMETERS (the
+#   AudioProcessorValueTreeState: PARAM { id, value }), MidiMappings, ChainSnapshot (the rig). setStateInformation
+#   refuses a schemaVersion above 1, replaces the parameters from PARAMETERS, restores the chain from ChainSnapshot.
+STATE_SCHEMA = 1
 TONE3000_URI = "https://www.tone3000.com/plugin"
 STATE_TYPE_CHUNK = "http://lv2plug.in/ns/ext/atom#Chunk"
 STATE_TYPE_STRING = "http://lv2plug.in/ns/ext/atom#String"
 # This JUCE build keeps the plugin state under <plugin URI>:StateString as a base64 string (the binary carries
 # "StateString" and builds "<uri>:<name>" keys the way its TTL's plug: prefix shows; no urn:juce:* keys exist in it).
 STATE_KEY_DEFAULT = TONE3000_URI + ":StateString"
-STATE_FORMAT = 2                                    # bumps regenerate every generated state (carla_state digest)
+STATE_FORMAT = 3                                    # bumps regenerate every generated state (carla_state digest)
 # a block's six-band EQ and the rig's 28 global parameters, as the factory rigs carry them
 EQ_BANDS = (("lowshelf", 100.0, 0.7099999785423279), ("bell", 250.0, 1.0), ("bell", 650.0, 1.0), ("bell", 1600.0, 1.0),
             ("bell", 3500.0, 1.0), ("highshelf", 8000.0, 0.7099999785423279))
@@ -291,29 +298,60 @@ def make_block(kind: str, data: bytes, title: str, *, slim: bool = True, mix: fl
     return Tree("ChainBlock", props, [eq_tree(), Tree("ModelCache", {}, [Tree("CachedModel", {"modelId": mid, "data": bytes(data)})])])
 
 
-def build_body(name: str, blocks: list[Tree], template: Tree | None = None) -> Tree:
-    """A mono T3KPreset: the blocks in the main lane (five slots, the rest empty inserts), an empty right lane, and
-    the global parameters of the template rig (or the factory defaults)."""
-    params = None
-    if template is not None:
-        p = template.child("Params")
-        if p is not None and p.children:
-            params = [(str(c.props.get("id")), c.props.get("value")) for c in p.children if c.props.get("id") is not None]
+def chain_snapshot(blocks: list[Tree]) -> Tree:
+    """A mono ChainSnapshot: the blocks in the main lane (five slots, the rest empty inserts), an empty right lane."""
     main = list(blocks)[:5]
     while len(main) < 5:
         main.append(insert_block())
     right = [insert_block("select-insert-right")] + [insert_block() for _ in range(4)]
-    snap = Tree("ChainSnapshot", {"stereoEnabled": False}, [Tree("ChainBlocks", {}, main), Tree("RightChainBlocks", {}, right)])
-    plist = Tree("Params", {}, [Tree("Param", {"id": k, "value": v}) for k, v in (params or list(PARAM_DEFAULTS))])
-    return Tree("T3KPreset", {"schemaVersion": 1, "name": name, "id": new_id()}, [snap, plist])
+    return Tree("ChainSnapshot", {"stereoEnabled": False}, [Tree("ChainBlocks", {}, main), Tree("RightChainBlocks", {}, right)])
+
+
+def _params_of(template: Tree | None) -> list[tuple[str, object]]:
+    """(id, value) pairs: the template's (a T3KPreset's Params or a state's PARAMETERS), else the factory defaults."""
+    if template is not None:
+        for kind, child, idkey in (("Params", "Param", "id"), ("PARAMETERS", "PARAM", "id")):
+            p = template.child(kind)
+            if p is not None and p.children:
+                out = [(str(c.props.get(idkey)), c.props.get("value")) for c in p.children if c.props.get(idkey) is not None]
+                if out:
+                    return out
+    return list(PARAM_DEFAULTS)
+
+
+def build_body(name: str, blocks: list[Tree], template: Tree | None = None) -> Tree:
+    """A mono T3KPreset (the .t3kpreset file format): the chain and the global parameters."""
+    plist = Tree("Params", {}, [Tree("Param", {"id": k, "value": v}) for k, v in _params_of(template)])
+    return Tree("T3KPreset", {"schemaVersion": 1, "name": name, "id": new_id()}, [chain_snapshot(blocks), plist])
+
+
+def build_state(name: str, blocks: list[Tree], template: Tree | None = None, input_mode: str = "left") -> Tree:
+    """The plugin's own state tree (what setStateInformation reads): parameters, MIDI mappings, the chain. With a
+    saved state as template its parameters and settings carry over; the chain and the name are ours. inputMode
+    "left": the guitar on the left input only - one chain, half the work of stereo."""
+    root_props = {"schemaVersion": STATE_SCHEMA, "inputMode": input_mode, "editorScale": 1.0, "editorStretch": 1, "editorExtraHeight": 36}
+    midi = Tree("MidiMappings")
+    if template is not None and template.name == STATE_ROOT:
+        for k, v in template.props.items():
+            if k not in ("activePresetId", "activePresetName", "schemaVersion"):
+                root_props[k] = v
+        root_props["inputMode"] = input_mode
+        m = template.child("MidiMappings")
+        if m is not None:
+            midi = m
+    root_props["activePresetId"] = new_id()
+    root_props["activePresetName"] = name
+    params = Tree("PARAMETERS", {}, [Tree("PARAM", {"id": k, "value": float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v})
+                                     for k, v in _params_of(template)])
+    return Tree(STATE_ROOT, root_props, [params, midi, chain_snapshot(blocks)])
 
 
 @dataclass
 class StateTemplate:
-    """How this plugin build keeps its state, learned from a rig the user saved from the plugin window: the LV2
-    property's type and key, the whole blob (the T3KPreset tree inside it is replaced), the rig (its parameters),
-    and a block that plays a local file when the saved rig has one (its conventions are copied). Without a saved
-    rig: what the v0.0.14 binary shows - key <uri>:StateString, an atom String holding base64 of "T3KB" + tree."""
+    """What a rig the user saved from the plugin window teaches: the LV2 property's type and key, its state tree
+    (root TONE3000State: parameters, settings, MIDI mappings carry over; the chain is replaced) and a block that
+    plays a local file when the saved rig has one (its conventions are copied). Without a saved rig: the format
+    read off the v0.0.14 binary - key <uri>:StateString, an atom String holding base64 of "T3KB" + TONE3000State."""
     custom_type: str = STATE_TYPE_STRING
     custom_key: str = STATE_KEY_DEFAULT
     wrapper: bytes | None = None
@@ -346,9 +384,9 @@ def learn_from_carxs(path: str | os.PathLike) -> StateTemplate | None:
             blob = base64.b64decode(val, validate=True)
         except Exception:  # noqa: BLE001
             continue
-        found = find_tree_span(blob, "T3KPreset")
+        found = find_tree_span(blob, STATE_ROOT) or find_tree_span(blob, "T3KPreset")
         if found:
-            return StateTemplate(ctype or STATE_TYPE_CHUNK, key or STATE_KEY_DEFAULT, blob, found[0], find_local_block(found[0]), str(path))
+            return StateTemplate(ctype or STATE_TYPE_STRING, key or STATE_KEY_DEFAULT, blob, found[0], find_local_block(found[0]), str(path))
     for chunk in root.iter("Chunk"):
         text = re.sub(r"\s+", "", chunk.text or "")
         if not text:
@@ -357,7 +395,7 @@ def learn_from_carxs(path: str | os.PathLike) -> StateTemplate | None:
             blob = base64.b64decode(text)
         except Exception:  # noqa: BLE001
             continue
-        found = find_tree_span(blob, "T3KPreset")
+        found = find_tree_span(blob, STATE_ROOT) or find_tree_span(blob, "T3KPreset")
         if found:
             return StateTemplate(STATE_TYPE_CHUNK, STATE_KEY_DEFAULT, blob, found[0], find_local_block(found[0]), str(path))
     return None
@@ -428,9 +466,16 @@ def replace_body(blob: bytes, body: Tree) -> bytes:
     return write_tree(body)
 
 
-def state_blob(body: Tree, tpl: StateTemplate | None = None) -> bytes:
+def state_blob(state: Tree, tpl: StateTemplate | None = None) -> bytes:
+    """The bytes the plugin's setStateInformation reads: "T3KB" + the TONE3000State tree (a saved state's own
+    wrapping is kept when it had one around the tree)."""
     tpl = tpl or StateTemplate()
-    return replace_body(tpl.wrapper, body) if tpl.wrapper else STATE_MAGIC + write_tree(body)
+    if tpl.wrapper and tpl.body is not None and tpl.body.name == STATE_ROOT:
+        found = find_tree_span(tpl.wrapper, STATE_ROOT)
+        if found:
+            _t, k, end = found
+            return tpl.wrapper[:k] + write_tree(state) + tpl.wrapper[end:]
+    return STATE_MAGIC + write_tree(state)
 
 
 def blocks_from_spec(spec: dict, tpl: StateTemplate | None = None) -> list[Tree]:
@@ -452,10 +497,11 @@ def custom_data_for_spec(spec: dict, tpl: StateTemplate | None = None) -> list[t
     """The LV2 state entries ([(type, key, base64 value)]) Carla restores before the plugin starts: a rig built from
     the spec's files, wrapped the way this plugin build keeps its state."""
     tpl = tpl or learn_template()
-    body = build_body(str(spec.get("name") or "SoundJam rig"), blocks_from_spec(spec, tpl), tpl.body)
-    blob = state_blob(body, tpl)
-    if not tpl.wrapper:
-        log.info("TONE3000 rig '%s': no saved rig to copy the state format from - using the binary's own (%s)", spec.get("name"), STATE_KEY_DEFAULT)
+    state = build_state(str(spec.get("name") or "SoundJam rig"), blocks_from_spec(spec, tpl), tpl.body,
+                        input_mode=str(spec.get("input_mode") or "left"))
+    blob = state_blob(state, tpl)
+    log.info("TONE3000 rig '%s': %d bytes of state (%s)", spec.get("name"), len(blob),
+             f"settings from {Path(tpl.source).parent.name}" if tpl.source else "the binary's own format, no saved rig")
     return [(tpl.custom_type, tpl.custom_key, base64.b64encode(blob).decode("ascii"))]
 
 
@@ -620,5 +666,5 @@ def rig_for_kit(kit: dict) -> tuple[list[tuple[str, str]], str]:
 
 __all__ = ["Tree", "read_tree", "write_tree", "read_preset", "write_preset", "find_tree", "find_tree_span", "chain_blocks",
            "chain_from_bytes", "chain_from_carxs", "describe", "rig_for_kit", "block_info", "make_block", "build_body",
-           "StateTemplate", "learn_from_carxs", "learn_template", "replace_body", "state_blob", "blocks_from_spec",
-           "custom_data_for_spec", "TONE3000_URI", "STATE_KEY_DEFAULT", "STATE_TYPE_CHUNK"]
+           "build_state", "chain_snapshot", "StateTemplate", "learn_from_carxs", "learn_template", "replace_body", "state_blob",
+           "blocks_from_spec", "custom_data_for_spec", "TONE3000_URI", "STATE_KEY_DEFAULT", "STATE_TYPE_CHUNK", "STATE_ROOT"]

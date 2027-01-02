@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -241,6 +242,25 @@ class LoopTakes(unittest.TestCase):
         self.assertTrue((sess.song.folder / tr.SONG_FILE).exists())
         self.assertTrue(sess.set_mode("song"))
         self.assertTrue(L.free)
+
+    def test_no_capture_links_is_retried_then_said(self):
+        """A record stream with nothing linked to it records silence: the engine's answer to the link command is
+        read, retried while the instrument's ports come up, and told after that."""
+        s, L, fc, msgs, settings = make_session(self.tmp)
+        for n in range(1, 4):
+            s._on_event({"ev": "links", "n": 0, "note": "nothing to record from"})
+            self.assertEqual(s._link_retries, n)
+        self.assertEqual(s.link_count, 0)
+        self.assertIn("input not connected", s.status_text)
+        self.assertEqual(msgs, [])
+        s._on_event({"ev": "links", "n": 0, "note": "nothing to record from"})
+        self.assertTrue(msgs and "Nothing to record from" in msgs[-1], msgs)
+        s._on_event({"ev": "links", "n": 2, "note": "2 links"})
+        self.assertEqual((s.link_count, s._link_retries), (2, 0))
+        self.assertIn("input 2 links", s.status_text)
+        s._on_event({"ev": "stall", "seconds": 0.7, "n": 1})
+        self.assertIn("1 input stall", s.status_text)
+        time.sleep(0.05)
 
     def test_source_selection_and_links(self):
         sess, L, client, msgs, settings = make_session(self.tmp)

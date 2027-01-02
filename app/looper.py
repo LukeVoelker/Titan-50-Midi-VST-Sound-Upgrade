@@ -43,6 +43,7 @@ START_TRIGGERS = (("hihat", "Hi-hat"), ("any", "Any hit"), ("pad", "Control pad"
 DEFAULT_HIHAT_NOTES = frozenset({42, 44, 46, 22, 26, 23, 86})
 DRUM_PORT_RE = re.compile(r"titan|simmons|drum|e-?kit|td-|alesis|roland.*td", re.IGNORECASE)   # MIDI ports that are drums
 PLAY_DELAY = 0.3              # audio playback starts this much after the tap (the pipes need a moment)
+CLICK_WAIT_MAX = 4.0          # a count-in waits at most this long for the click synth to come up
 BPM_MIN, BPM_MAX = 40.0, 240.0
 NOTE_OFF, NOTE_ON = 0x80, 0x90
 
@@ -202,6 +203,8 @@ class Looper:
         self._thread: threading.Thread | None = None
         self._capture_pad = False
         self._last_change = 0.0
+        self._click_wait = False       # count-in requested, click synth still coming up: bar 1 has not started
+        self._click_wait_until = 0.0
         if router is not None:
             router.add_output_listener(self._on_output)
             router.add_note_listener(self._on_note)
@@ -353,15 +356,36 @@ class Looper:
             now = self.clock()
             if self.cfg.count_in:
                 self.state = LoopState.COUNT_IN
-                self.message = "Count-in"
                 self._t0 = now
                 self._next_beat = 0
                 self.score = TimingScore()
-                self._announce_take(now + self.count_in_len)
+                # The click synth starts on first use and takes a moment on the NUC: a count-in that began before
+                # it could sound had its first click late and its second on time - a lurch on beat one. The
+                # count-in (and the take announced with it) now begins when the synth is up, CLICK_WAIT_MAX at most.
+                self._click_wait = bool(self.cfg.metronome) and self._click_prepare()
+                self._click_wait_until = now + CLICK_WAIT_MAX
+                if self._click_wait:
+                    self.message = "Starting the click…"
+                else:
+                    self.message = "Count-in"
+                    self._announce_take(now + self.count_in_len)
             else:
                 self._start_recording(now + (PLAY_DELAY if self.audio_active and self.has_layers else 0.0), announce=True)
         self._changed()
         self._ensure_thread()
+
+    def _click_prepare(self) -> bool:
+        """Start the click synth if needed; True while it is still coming up."""
+        prep = getattr(self.click, "prepare", None)
+        if not callable(prep):
+            return False
+        try:
+            return bool(prep())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _click_pending(self) -> bool:
+        return bool(getattr(self.click, "pending", False))
 
     def _announce_take(self, t0: float) -> None:
         """Tell the audio side when the take will start (count-in end) so it can line up the recording."""
@@ -412,6 +436,7 @@ class Looper:
                 if was == LoopState.COUNT_IN:
                     self.audio.discard_take()
                 self.audio.stop()
+            self._click_wait = False
             self.state = LoopState.STOPPED if self.has_loop else LoopState.IDLE
             self.message = "Stopped" if self.has_loop else ""
             self._silence()
@@ -535,6 +560,16 @@ class Looper:
             if not st.running:
                 return now + 1.0
             if st == LoopState.COUNT_IN:
+                if self._click_wait:
+                    if self._click_pending() and now < self._click_wait_until:
+                        self._t0 = now                      # bar 1 has not started: the count-in slides with now
+                        return now + 0.05
+                    self._click_wait = False
+                    self._t0 = now
+                    self._next_beat = 0
+                    self.message = "Count-in"
+                    self._announce_take(now + self.count_in_len)
+                    self._changed(force=True)
                 self._fire_clicks(now, self.cfg.beats_per_bar * (2 if int(self.cfg.count_in_bars) >= 2 else 1), self.cfg.metronome)
                 if now >= self._t0 + self.count_in_len:
                     self._start_recording(self._t0 + self.count_in_len)
@@ -656,7 +691,8 @@ class Looper:
             nxt = self.tick()
             wait = nxt - self.clock()
             if wait > 0:
-                time.sleep(min(0.004, wait))
+                # close to the next beat: 4 ms steps; far from it: 20 ms - a fifth of the wake-ups on a small CPU
+                time.sleep(min(0.004 if wait < 0.04 else 0.02, wait))
 
     def shutdown(self) -> None:
         self.stop()
@@ -665,4 +701,5 @@ class Looper:
 
 
 __all__ = ["Looper", "LoopSettings", "LoopState", "TimingScore", "TIME_SIGNATURES", "MEASURE_CHOICES", "MAX_MEASURES",
-           "START_TRIGGERS", "DEFAULT_HIHAT_NOTES", "PLAY_DELAY", "measure_choices", "nearest_measures", "pulses_per_bar"]
+           "START_TRIGGERS", "DEFAULT_HIHAT_NOTES", "PLAY_DELAY", "CLICK_WAIT_MAX", "measure_choices", "nearest_measures",
+           "pulses_per_bar"]

@@ -343,6 +343,12 @@ def import_entry(e: Entry, *, kits_file: Path, log_fn=log.info, run=subprocess.r
             out, ok = str(exc), False
         for line in out.strip().splitlines()[-12:]:
             log_fn("  " + line)
+        if ok:
+            try:                                           # the plugin list is cached for a day: a new plugin must show now
+                import fxchain
+                fxchain.installed_uris(refresh=True)
+            except Exception as exc:  # noqa: BLE001
+                log_fn(f"  plugin list not refreshed: {exc}")
         return {"result": "ok" if ok else "error",
                 "summary": f"{e.name} {'installed' if ok else 'could not be installed'}", "log": out[-4000:]}
     if e.is_archive:

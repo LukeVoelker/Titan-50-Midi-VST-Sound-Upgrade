@@ -397,6 +397,13 @@ hit, the engine keeps two seconds of history so that hit's attack is kept.
   never played. Start = count-in and record (or play, when layers exist), again = stop.
 * **Metronome**: a woodblock click (accent on 1) while recording and, if you like, while the loop plays (a small
   FluidSynth of its own on the main output). Its timing follows the audio engine's clock, so click and layers never drift.
+  The click synth starts when the Loop or Record page opens; a count-in asked for before it is up waits for it
+  ("Starting the click…", a second or two at most) instead of sounding its first click late and its second on time.
+* **Playback never waits for the input.** The layers are fed on the recorder's clock, not on the frames the record
+  stream delivers: a record stream with nothing linked to it (the instrument restarting after a preset change, no
+  source yet) used to freeze the playback - the looper and the Record page went silent - until the frames caught up.
+  A stall in the record stream is filled with silence and counted (the shared report's *Looper now* shows the count,
+  the input links and the click synth's state); a record stream that stays unlinked is retried and then said.
 * **Timing score**: every hit is measured against the nearest eighth note. 100 = within 10 ms, 0 = 70 ms or more off,
   with the average early/late bias; live while you record and play along, the last take's score stays on screen.
 
@@ -678,11 +685,16 @@ clean rig capture, head plus a cabinet IR from the folder). The **Misch** board 
 (compressor → Fender capture → cab → subtle chorus → slap delay), *Misch Drive* (a gentle Tube Screamer in front),
 *Misch Funk* (envelope filter), *Misch Solo* (compressor → octave → drive → envelope filter → Fender → cab → delay)
 and *Misch Lo-Fi* (the amp into a captured tape machine, then chorus and delay); reverb comes from the FX page.
-The captures run inside the TONE3000 plugin: SoundJam builds its rig state (`tone3000.py`, the same value-tree
-format as the factory rigs) and keeps it as the plugin's LV2 state, wrapped the way the plugin itself saved a rig
-from its window - so open the TONE3000 window once and press Back before expecting generated presets to load.
-A single-capture preset is a carla-single preset with a generated state; a preset with pedals around the capture
-is a rack project under `~/.config/soundjam/chains/nam/`. The shared report carries the saved rigs.
+The captures run inside the TONE3000 plugin: SoundJam builds the plugin's own state (`tone3000.py`): the bytes
+its `setStateInformation` reads, `"T3KB"` + a `TONE3000State` value tree holding the parameters (`PARAMETERS`), the
+input mode (left: one mono chain, half the work of stereo), the editor settings, the MIDI mappings and the rig
+(`ChainSnapshot`, the same tree the `.t3kpreset` files carry) - read off the v0.0.14 binary, since an earlier guess
+(the preset file's tree as the state) was ignored by the plugin and every generated preset played clean. The state
+is kept as the plugin's LV2 property `<plugin URI>:StateString` (an atom String of base64), the way the plugin's
+JUCE LV2 wrapper stores it. A rig saved from the plugin window becomes the template for the parameters, editor
+settings and MIDI mappings of every generated preset. A single-capture preset is a carla-single preset with a
+generated state; a preset with pedals around the capture is a rack project under `~/.config/soundjam/chains/nam/`.
+The shared report carries the saved rigs and the engine's `[Restore]` lines.
 
 ### Chains (effects + guitar rigs)
 

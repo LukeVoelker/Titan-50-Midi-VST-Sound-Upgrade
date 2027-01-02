@@ -2588,7 +2588,12 @@ class MainWindow(QMainWindow):
             "Recovery log (last 30)": "\n".join(recovery.recent(30)),
             "Looper now": f"{self.looper.state.value} · {self.looper.cfg.bpm:g} BPM · click while playing {'on' if self.looper.cfg.play_click else 'off'}"
                           f" · click while recording {'on' if self.looper.cfg.metronome else 'off'} · click volume {self.looper.cfg.click_volume:g}"
-                          f" · {'a loop exists' if self.looper.has_loop else 'no loop'}",
+                          f" · {'a loop exists' if self.looper.has_loop else 'no loop'}"
+                          f"\nclick synth: {'running' if self.click.running else 'not running'}"
+                          f"{' (ready after %.2f s)' % self.click.ready_after if self.click.ready_after else ''}"
+                          f"{' - ' + self.click.error if self.click.error else ''}"
+                          f"\naudio layers: {self.tracks.status_text or 'not started'}"
+                          f"{' - ' + self.tracks.error if self.tracks.error else ''}",
             "Safe mode": recovery.describe_safe_mode(self.safe_mode) if self.safe_mode else "off",
             "Touch / input": self.touch_note or "touch screen seen" if not self.windowed else "windowed",
             "Presets loaded": str(len(self.kits)), "Mode / page": f"{self.mode} / page index {self.pages.currentIndex()}"})
@@ -3020,6 +3025,8 @@ class MainWindow(QMainWindow):
         log.info("ui: page %s", name)                      # the shared report shows the last taps
         leaving_tuner = self.pages.currentIndex() == self.page_index["tuner"] and name != "tuner"
         self.pages.setCurrentIndex(self.page_index[name])
+        if name in ("loop", "record"):
+            self.click.warm()                              # the click synth is up before the first count-in
         lit = {"monitor": "settings", "health": "settings", "demos": "settings"}.get(name, name)
         for key, b in self.tab_btns.items():
             b.set_on(key == lit)
@@ -3054,7 +3061,13 @@ class MainWindow(QMainWindow):
 
     def toast(self, text: str, ms: int = 2500) -> None:
         """Short message at the top of the screen. Long texts (the 'not installed' hints) wrap to the screen
-        width instead of running off both edges, and stay up long enough to be read."""
+        width instead of running off both edges, and stay up long enough to be read. While a dialog is open the
+        message shows inside the dialog: the main window's label sat behind the modal, unseen (the measures lock
+        message was the one found that way)."""
+        modal = QApplication.activeModalWidget()
+        if modal is not None and modal is not self and modal.isVisible() and isinstance(modal, QDialog):
+            self._toast_in(modal, text, ms)
+            return
         lbl = self.toast_lbl
         max_w = self.width() - D.px(32)
         lbl.setWordWrap(False)
@@ -3068,6 +3081,31 @@ class MainWindow(QMainWindow):
         lbl.show()
         lbl.raise_()
         self._toast_timer.start(ms)
+
+    @staticmethod
+    def _toast_in(dialog: QDialog, text: str, ms: int) -> None:
+        """The same message as a label on top of an open dialog (styled like the main toast)."""
+        lbl = getattr(dialog, "_sj_toast", None)
+        if lbl is None:
+            lbl = QLabel("", dialog)
+            lbl.setObjectName("toast")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            timer = QTimer(dialog)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lbl.hide)
+            dialog._sj_toast, dialog._sj_toast_timer = lbl, timer
+        max_w = max(D.px(120), dialog.width() - D.px(24))
+        lbl.setWordWrap(False)
+        lbl.setText(text)
+        lbl.adjustSize()
+        if lbl.width() > max_w:
+            lbl.setWordWrap(True)
+            lbl.resize(max_w, lbl.heightForWidth(max_w))
+            ms = max(ms, min(9000, 1000 + 45 * len(text)))
+        lbl.move((dialog.width() - lbl.width()) // 2, D.px(8))
+        lbl.show()
+        lbl.raise_()
+        dialog._sj_toast_timer.start(ms)
 
     # ---- modes / presets ---------------------------------------------------
     def set_mode(self, mode: str) -> None:

@@ -1565,6 +1565,12 @@ class EngineManager(QObject):
                 pass
         return pids
 
+    # What a Carla rack prints when one of its plugins did not load (the rack keeps running without it): the
+    # preset plays, minus a stage, and nothing on screen said so - "some failed" with no trace in the UI.
+    PLUGIN_FAILURE_RX = re.compile(r"failed to (load|instantiate|add) (the )?plugin|plugin .* not found|could not find plugin|"
+                                   r"unable to load plugin|Failed to load DLL|lilv_plugin_instantiate|Unknown plugin|"
+                                   r"No such file or directory|state restore failed|failed to restore", re.I)
+
     def _pump_output(self, proc: subprocess.Popen, role: str) -> None:
         prefix = "" if role == "engine" else "[fx] "
         try:
@@ -1575,8 +1581,20 @@ class EngineManager(QObject):
                     continue
                 self._log.append(prefix + line)
                 self.log_line.emit(prefix + line)
+                if self.PLUGIN_FAILURE_RX.search(line):
+                    self._plugin_failure(prefix + line)
         except (ValueError, OSError):
             pass
+
+    def _plugin_failure(self, line: str) -> None:
+        """A plugin inside the chain failed: say so in the status warning (the top bar) and the log."""
+        short = line.strip()
+        if len(short) > 140:
+            short = short[:137] + "..."
+        log.warning("plugin trouble in '%s': %s", (self._kit or {}).get("name", "?"), short)
+        warning = self.status.warning or ""
+        if short not in warning:
+            self._set(warning=(warning + "; " if warning else "") + "plugin failed: " + short)
 
     def _kill_process(self, proc: subprocess.Popen) -> None:
         if proc.poll() is None:

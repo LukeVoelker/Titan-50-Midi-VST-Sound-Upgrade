@@ -1612,6 +1612,10 @@ class TakePage(QWidget):
         lp, s = self.lp, self.s
         cfg, st, song = lp.cfg, lp.state, s.song
         LS = loopermod.LoopState
+        # 20 redraws a second while the beat lamps move; 4 while the page just sits there (a small CPU)
+        want = 50 if (st.running or st == LS.ARMED) else 250
+        if self._timer.interval() != want:
+            self._timer.setInterval(want)
         bar, beat, frac = lp.position()
         self.lamps.set_state(cfg.beats_per_bar, beat, frac, st.running)
         self.bar.update()

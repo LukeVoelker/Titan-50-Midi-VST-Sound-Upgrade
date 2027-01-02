@@ -46,6 +46,24 @@ class Clock(unittest.TestCase):
         c.update(time.monotonic(), 1_000_000 - 4800)             # an anchor that would jump 0.1 s back
         self.assertGreaterEqual(c.now(), a)
 
+    def test_a_stalled_stream_does_not_freeze_the_clock(self):
+        """The capture stream stops for two seconds (its links gone while a preset restarts) and comes back with
+        its frame count two seconds short: the clock used to stand still until wall time caught up - the looper's
+        beats froze. Now it runs on from where it was."""
+        c = tc.AudioClock(RATE)
+        c.update(mono=100.0, frame=0)
+        c.update(mono=101.0, frame=RATE)
+        self.assertAlmostEqual(c.from_mono(101.0), 101.0)
+        c.update(mono=103.0, frame=RATE + 4800)                  # two seconds later, only 0.1 s of frames arrived
+        self.assertEqual(c.jumps, 1)
+        self.assertAlmostEqual(c.from_mono(103.0), 103.0, places=6, msg="the clock runs on, no two-second freeze")
+        self.assertAlmostEqual(c.from_mono(104.0), 104.0, places=6)
+        self.assertAlmostEqual(c.to_mono(c.from_mono(104.5)), 104.5, places=6)
+        # small drift is still followed, not re-based
+        c.update(mono=105.0, frame=RATE + 4800 + int(1.99 * RATE))
+        self.assertEqual(c.jumps, 1)
+        self.assertAlmostEqual(c.from_mono(105.0), 104.99, places=6)
+
 
 @unittest.skipUnless(np is not None, "numpy not installed")
 class InProcess(unittest.TestCase):

@@ -72,6 +72,10 @@ class TracksSession:
         self.busy = ""                            # "exporting" / "preview" while a background job runs
         self.monitoring = False
         self._monitor_links: list = []
+        self.link_note = ""                       # the engine's last word on the capture links ("2 links", "nothing to record from")
+        self.link_count: int | None = None
+        self.stalls = 0
+        self._link_retries = 0
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self) -> bool:
@@ -115,7 +119,12 @@ class TracksSession:
         rt = self.client.rt
         if rt is None:
             return "aligning audio…"
-        return f"audio layers on · {'measured' if self.client.rt_measured else 'estimated'} alignment {rt / tr.RATE * 1000:.0f} ms"
+        text = f"audio layers on · {'measured' if self.client.rt_measured else 'estimated'} alignment {rt / tr.RATE * 1000:.0f} ms"
+        if self.link_count is not None:
+            text += f" · input {self.link_note}" if self.link_count else " · input not connected"
+        if self.stalls:
+            text += f" · {self.stalls} input stall{'s' if self.stalls != 1 else ''}"
+        return text
 
     # ---- the current song --------------------------------------------------
     def _open_current(self) -> None:
@@ -286,6 +295,12 @@ class TracksSession:
             elif kind == "gone":
                 self.error = "the audio layer engine stopped"
                 self.on_message(self.error)
+                self.on_change()
+            elif kind == "links":
+                self._links_made(int(ev.get("n", 0) or 0), str(ev.get("note") or ""))
+            elif kind == "stall":
+                self.stalls = int(ev.get("n", self.stalls + 1) or 0)
+                log.warning("tracks capture stalled %.2f s (stall %d)", float(ev.get("seconds", 0) or 0), self.stalls)
                 self.on_change()
             elif kind == "error" and ev.get("msg"):
                 log.warning("tracks engine: %s", ev["msg"])
@@ -831,6 +846,21 @@ class TracksSession:
                 self.on_message("Could not route the input to the speakers")
         elif not want and self.monitoring:
             self.monitor(False)
+
+    def _links_made(self, n: int, note: str) -> None:
+        """The engine linked (or could not link) its record stream. Nothing linked while recording the instrument
+        means a take of silence: the engine's ports may simply not be up yet, so try again a few times, then say so."""
+        self.link_count, self.link_note = n, note
+        log.info("tracks capture input: %s (%s)", note or n, self.source_label())
+        if n == 0 and self.source_key == "instrument" and self.engine is not None and self.active:
+            self._link_retries += 1
+            if self._link_retries <= 3:
+                threading.Timer(2.0 * self._link_retries, self.apply_links).start()
+            elif self._link_retries == 4:
+                self.on_message("Nothing to record from yet: the instrument has no audio output in PipeWire (" + (note or "no links") + ")")
+        else:
+            self._link_retries = 0
+        self.on_change()
 
     def apply_links(self) -> None:
         """(Re)connect the engine's capture input to the chosen source. Call again when the instrument changes."""

@@ -67,6 +67,8 @@ PIPE_BYTES = 128 * 1024        # playback pipe capacity (a safety margin; the fe
 AHEAD_FRAMES = 4096            # how far the feeder renders ahead of the capture clock (85 ms): the layers' delay, known exactly
 DEVICE_LATENCY_FRAMES = 512    # what the sound card adds in and out (two periods + USB headroom, about 10 ms)
 POS_EVERY_S = 0.04             # position reports (a small CPU: half as many JSON lines per second as before)
+STALL_S = 0.5                  # capture this far behind the clock: the stream stalled (links gone, graph paused) - silence fills the gap
+IDLE_CAPTURE_S = 0.25          # no capture this long: the feeder reports positions itself
 RAM_TAKE_S = 20 * 60           # an open-ended take is mirrored in RAM up to this long, so it plays the moment it ends
 OUT_NODE, IN_NODE = "SoundJam-Tracks-Out", "SoundJam-Tracks-In"
 
@@ -443,6 +445,8 @@ class Engine:
         self.in_peak = [0.0, 0.0]
         self.out_peak = [0.0, 0.0]
         self._last_pos_emit = 0.0
+        self.stalls = 0                 # capture stalls seen (filled with silence)
+        self.stalled_frames = 0
         self.running = False
         self._threads: list[threading.Thread] = []
         self._writer_threads: list[threading.Thread] = []
@@ -459,6 +463,13 @@ class Engine:
         """Capture frame index that was produced at wall-clock time `mono`."""
         m, c = self._cap_time
         return int(round(c + (mono - m) * self.rate + self.io.capture_latency_frames))
+
+    def expected_captured(self, mono: float) -> int:
+        """Capture frames the clock says should have been read by wall-clock time `mono`: the last read, carried
+        on at the sample rate. The feeder paces on this, not on the frames themselves - a capture stream that
+        goes quiet (its links gone while a preset restarts, the graph paused) must never stop the playback."""
+        m, c = self._cap_time
+        return int(c + (mono - m) * self.rate)
 
     def playback_at(self, mono: float) -> int:
         """Playback frame index that reaches the output at wall-clock time `mono`."""
@@ -658,7 +669,8 @@ class Engine:
 
     def links(self, ports: list) -> None:
         n, note = self.io.link_capture(ports)
-        self.emit({"ev": "links", "n": n, "note": note})
+        log.info("capture links: %s (%s)", note, ports)
+        self.emit({"ev": "links", "n": n, "note": note, "ports": ports})
 
     # ---- feeder side -------------------------------------------------------
     def render_block(self, n: int | None = None):
@@ -711,12 +723,37 @@ class Engine:
         return out
 
     # ---- reader side -------------------------------------------------------
+    def _fill_stall(self, missing: int, mono: float) -> None:
+        """The capture stream delivered nothing for `missing` frames while the clock moved on: the frames are
+        gone (a stream without links produces nothing), so silence stands in for them. Keeps the capture index
+        in step with wall time - the feeder's pacing, the clock the UI and the looper run on, and a take's
+        alignment all rest on that. Caller holds the lock."""
+        self.stalls += 1
+        self.stalled_frames += missing
+        c0 = self.captured
+        zeros = np.zeros((min(missing, len(self.history)), 2), np.float32)
+        idx = (c0 + missing - len(zeros) + np.arange(len(zeros))) % len(self.history)
+        self.history[idx] = 0.0
+        rec = self.rec
+        if rec is not None and not rec.done:
+            p = self.timeline_of_capture(c0)
+            for off in range(0, missing, len(zeros) or missing):
+                rec.put(p + off, zeros[: missing - off])
+            if rec.complete:
+                self._finish_recording()
+        self.captured += missing
+        log.warning("capture stalled: %.2f s without input, filled with silence (stall %d)", missing / self.rate, self.stalls)
+        self.emit({"ev": "stall", "seconds": round(missing / self.rate, 3), "n": self.stalls})
+
     def on_capture(self, block) -> None:
         n = len(block)
         if n == 0:
             return
         mono = self.io.now()
         with self.lock:
+            missing = self.expected_captured(mono) - (self.captured + n)
+            if missing > STALL_S * self.rate:
+                self._fill_stall(int(missing), mono)
             c0 = self.captured
             self.captured += n
             self._cap_time = (mono, self.captured)
@@ -738,14 +775,26 @@ class Engine:
                 rec.put(p, block)
                 if rec.complete:
                     self._finish_recording()
-            if mono - self._last_pos_emit >= POS_EVERY_S:
-                self._last_pos_emit = mono
-                f = self.captured + self.io.capture_latency_frames - self.rt_frames()
-                self.emit({"ev": "pos", "mono": mono, "f": int(f), "pos": int(f - self.origin) if self.playing else None,
-                           "playing": self.playing, "cycle": self.cycle,
-                           "rec": (self.rec.written if self.rec is not None and not self.rec.done else None),
-                           "in": [round(self.in_peak[0], 4), round(self.in_peak[1], 4)],
-                           "out": [round(self.out_peak[0], 4), round(self.out_peak[1], 4)]})
+            self._emit_pos(mono, self.captured)
+
+    def _emit_pos(self, mono: float, captured: int) -> None:
+        """A position report (at most every POS_EVERY_S). Caller holds the lock."""
+        if mono - self._last_pos_emit < POS_EVERY_S:
+            return
+        self._last_pos_emit = mono
+        f = captured + self.io.capture_latency_frames - self.rt_frames()
+        self.emit({"ev": "pos", "mono": mono, "f": int(f), "pos": int(f - self.origin) if self.playing else None,
+                   "playing": self.playing, "cycle": self.cycle,
+                   "rec": (self.rec.written if self.rec is not None and not self.rec.done else None),
+                   "in": [round(self.in_peak[0], 4), round(self.in_peak[1], 4)],
+                   "out": [round(self.out_peak[0], 4), round(self.out_peak[1], 4)]})
+
+    def _idle_capture_pos(self, mono: float) -> None:
+        """No capture for IDLE_CAPTURE_S (nothing linked to the record stream yet, or it stalled): the feeder
+        keeps the position reports coming from the clock, so the pages and the looper's clock keep moving.
+        Caller holds the lock."""
+        if mono - self._cap_time[0] >= IDLE_CAPTURE_S:
+            self._emit_pos(mono, self.expected_captured(mono))
 
     # ---- running -----------------------------------------------------------
     def step(self) -> None:
@@ -765,11 +814,16 @@ class Engine:
             # The playback stream stays a fixed AHEAD_FRAMES ahead of the capture clock. Left to the pipe's
             # backpressure it queued the whole pipe (340 ms): every layer was heard a third of a second after the
             # mixer made it, and the alignment estimate had that much to guess at when the burst was not found.
+            # The clock is the capture's last read carried on at the sample rate, never the raw frame count: paced
+            # on the frames, a record stream with nothing linked to it (the instrument restarting, no source yet)
+            # froze the playback until it caught up - the looper and the Record page went silent.
             while self.running:
+                mono = self.io.now()
                 with self.lock:
-                    ahead = self.fed - self.captured
-                if self.captured > 0 and ahead > AHEAD_FRAMES:
-                    time.sleep(0.003)
+                    ahead = self.fed - self.expected_captured(mono)
+                    self._idle_capture_pos(mono)
+                if ahead > AHEAD_FRAMES:
+                    time.sleep(min(0.003, max(0.0005, (ahead - AHEAD_FRAMES) / self.rate)))
                     continue
                 try:
                     self.io.write(self.render_block())

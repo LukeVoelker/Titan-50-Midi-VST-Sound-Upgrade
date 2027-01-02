@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -182,6 +183,54 @@ class LoopLayers(unittest.TestCase):
             self.assertGreater(rec["frames"], 0)
             self.assertFalse(eng.playing)
             finish(eng)
+
+
+class StallingIO(te.FakeIO if np is not None else object):
+    """Realtime fake whose capture goes dead between the two `stall` times (seconds after start), like a record
+    stream whose links vanished: nothing arrives, and nothing is queued up for later."""
+
+    def __init__(self, rate=RATE, round_trip=RT, stall=(0.4, 1.0)):
+        super().__init__(rate, round_trip=round_trip, realtime=True)
+        self.stall = stall
+        self.stalled = False
+
+    def available(self):
+        t = time.monotonic() - self._t0
+        if self.stall[0] <= t < self.stall[1]:
+            self.stalled = True
+            return 0
+        if self.stalled:                                  # back, with no backlog: the stall's frames never existed
+            self.stalled = False
+            self.captured = int(t * self.rate) - self.capture_latency_frames
+        return super().available()
+
+
+@unittest.skipUnless(np is not None, "numpy not installed")
+class DeadCapture(unittest.TestCase):
+    def test_playback_keeps_going_while_the_capture_stream_is_dead(self):
+        """Paced on raw capture frames, the feeder stopped when the record stream stopped (its links gone while a
+        preset restarted): the looper and the Record page fell silent until the frames caught up. Paced on the
+        clock it plays on; the stall is filled with silence and the position reports keep coming."""
+        io = StallingIO(stall=(0.3, 0.9))
+        events = []
+        eng = te.Engine(io, RATE, 512, emit=events.append)
+        eng.start()
+        try:
+            time.sleep(0.15)
+            eng.play(0)
+            t0, played0 = time.monotonic(), io.played
+            time.sleep(1.1)                                    # spans the dead 0.6 s
+            dt = time.monotonic() - t0
+            rate = (io.played - played0) / dt
+            self.assertGreater(rate, RATE * 0.85, f"the feeder kept feeding through the stall ({rate:.0f} frames/s)")
+            self.assertGreaterEqual(eng.stalls, 1, "the stall was noticed")
+            wall = int((time.monotonic() - io._t0) * RATE) - io.capture_latency_frames
+            self.assertLess(abs(eng.captured - wall), 0.25 * RATE, "silence filled the gap: the capture index follows the clock")
+            during = [e for e in events if e.get("ev") == "pos" and io._t0 + 0.45 <= e["mono"] <= io._t0 + 0.85]
+            self.assertGreater(len(during), 3, "positions were reported while nothing was captured")
+            self.assertTrue(any(e.get("ev") == "stall" for e in events))
+        finally:
+            eng.shutdown()
 
 
 @unittest.skipUnless(np is not None, "numpy not installed")

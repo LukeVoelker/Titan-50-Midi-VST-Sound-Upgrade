@@ -161,6 +161,12 @@ class SimBase(unittest.TestCase):
             self.spawned.append(st.pid)
 
     def tearDown(self):
+        # A test case is not a QObject: Qt cannot drop this connection when the test goes away, and the manager's
+        # threads may still report while they wind down - a status emitted into a dead test crashed the run.
+        try:
+            self.engine.status_changed.disconnect(self._track)
+        except (RuntimeError, TypeError):
+            pass
         self.engine.shutdown()
         # nothing we started may survive
         deadline = time.monotonic() + 3

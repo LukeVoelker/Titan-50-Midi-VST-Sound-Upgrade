@@ -35,8 +35,13 @@ ENGINE_PY = APP_DIR / "tracks_engine.py"
 RATE = 48000
 
 
+JUMP_S = 0.25      # an anchor this far from where the clock was heading is a stall or a restart, not drift: re-base
+
+
 class AudioClock:
-    """Seconds locked to the audio stream. now() never goes backwards."""
+    """Seconds locked to the audio stream. now() never goes backwards, and never freezes: an anchor that lands
+    far from where the clock was heading (the capture stream stalled, then came back; the engine restarted) moves
+    the base so the clock runs on from where it was instead of standing still until wall time catches up."""
 
     def __init__(self, rate: int = RATE):
         self.rate = rate
@@ -44,6 +49,7 @@ class AudioClock:
         self._anchor: tuple[float, int] | None = None   # (mono, playback frame at the output then)
         self._last = 0.0
         self._lock = threading.Lock()
+        self.jumps = 0
 
     @property
     def locked(self) -> bool:
@@ -53,6 +59,13 @@ class AudioClock:
         with self._lock:
             if self._base is None:
                 self._base = mono - frame / self.rate
+            elif self._anchor is not None:
+                m, f = self._anchor
+                heading = self._base + (f + (mono - m) * self.rate) / self.rate
+                landing = self._base + frame / self.rate
+                if abs(landing - heading) > JUMP_S:
+                    self._base += heading - landing
+                    self.jumps += 1
             self._anchor = (mono, frame)
 
     def reset(self) -> None:
