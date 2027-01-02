@@ -39,8 +39,11 @@ ExecStartPre=/bin/sleep 1
 ExecStart=/usr/local/bin/soundjam-kiosk
 Restart=always
 RestartSec=2
-# the UI, the compositor and the samplers' non-realtime threads a notch ahead of background daemons
+# the UI, the compositor and the samplers' non-realtime threads a notch ahead of background daemons; their disk
+# reads first in the queue (bfq on a spinning disk honours this)
 Nice=-5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=0
 # A frozen screen heals too: the app writes a heartbeat file from its UI thread every 20 s (app/recovery.py) and the
 # service's main process (kiosk/supervise.py) feeds this watchdog while the heartbeat is fresh; a UI thread that
 # hangs for a few minutes gets the kiosk restarted. The pings must come from the main PID: the kiosk's other

@@ -324,13 +324,55 @@ class TrackState:
         self.frames = len(data)
 
 
+class QueuedWavWriter:
+    """A WAV writer with its own thread: the capture thread hands blocks over in RAM and returns at once, the disk
+    is written behind it. A spinning disk that stalls for a moment then costs nothing but a little RAM - a stall in
+    the capture thread would have overrun the capture stream and dropped samples out of the take."""
+
+    def __init__(self, path: Path, rate: int):
+        import queue
+        self._q: "queue.Queue" = queue.Queue()
+        self._writer = tr.WavWriter(path, rate)
+        self._frames = 0
+        self._error: Exception | None = None
+        self._thread = threading.Thread(target=self._drain, name="take-writer", daemon=True)
+        self._thread.start()
+
+    def _drain(self) -> None:
+        while True:
+            seg = self._q.get()
+            if seg is None:
+                break
+            try:
+                self._writer.write(seg)
+            except Exception as exc:  # noqa: BLE001
+                self._error = exc
+
+    def write(self, seg) -> None:
+        self._frames += len(seg)
+        self._q.put(np.array(seg, dtype=np.float32, copy=True))
+
+    @property
+    def queued(self) -> int:
+        return self._q.qsize()
+
+    def close(self) -> int:
+        self._q.put(None)
+        self._thread.join(timeout=60)
+        close = getattr(self._writer, "close", None)
+        frames = close() if callable(close) else self._writer.frames
+        if self._error is not None:
+            log.warning("take writer: %s", self._error)
+        return int(frames if isinstance(frames, int) else self._frames)
+
+
 class Recording:
     def __init__(self, rid: str, path: Path, start: int, frames: int, loop: bool, rate: int):
         self.id, self.path, self.start, self.frames, self.loop = rid, path, start, frames, loop
         self.written = 0
         self.done = False
         self.buffer = np.zeros((frames, 2), np.float32) if frames else None
-        self.writer = None if frames else tr.WavWriter(path, rate)
+        self.writer = None if frames else QueuedWavWriter(path, rate)
         self.note = ""
 
     def put(self, p: int, block) -> None:

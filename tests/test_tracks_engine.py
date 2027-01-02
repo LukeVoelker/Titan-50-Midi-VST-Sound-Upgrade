@@ -291,3 +291,23 @@ class Mixing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QueuedWriter(unittest.TestCase):
+    def test_blocks_reach_the_file_in_order(self):
+        import tempfile
+        import numpy as np
+        import tracks as tr
+        import tracks_engine as te
+        d = Path(tempfile.mkdtemp(prefix="soundjam-qw-"))
+        w = te.QueuedWavWriter(d / "take.wav", 48000)
+        blocks = [np.full((256, 2), i / 10.0, np.float32) for i in range(1, 6)]
+        for b in blocks:
+            w.write(b)
+        frames = w.close()
+        self.assertEqual(frames, 5 * 256)
+        data, rate = tr.read_wav(d / "take.wav")
+        self.assertEqual((len(data), rate), (1280, 48000))
+        self.assertAlmostEqual(float(data[0, 0]), 0.1, places=5)
+        self.assertAlmostEqual(float(data[-1, 1]), 0.5, places=5)
+

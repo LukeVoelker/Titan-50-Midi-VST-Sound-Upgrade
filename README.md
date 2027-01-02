@@ -482,7 +482,10 @@ engine runs at a time, and 4 GB is there to be used. The kernel is told to read 
 posix_fadvise): at boot the app's and Qt's libraries, after start and after every preset change the last preset of
 each library and the neighbours of the current one, plus the engines and plugin bundles, within a share of the
 free memory, so kit switches and sample streams come from the page cache. A compressed swap in RAM (zram, 30 %,
-zstd) stands ahead of the disk swap file. The recorder's
+zstd) stands ahead of the disk swap file. A **spinning disk** gets the bfq scheduler with the kiosk first in its
+queue, 4 MB of read-ahead, small early write-backs (no hundred-MB flushes that stall every read), no nightly file
+index or man-page scans, no rsyslog; a long take is written by its own thread from RAM, so a disk stall can never
+drop a sample out of a recording. The recorder's
 playback stream is kept 85 ms ahead of the capture clock (it used to queue a whole 340 ms pipe, which was the delay
 between a hit and its layer, and the unknown the alignment had to guess when the calibration burst was not found).
 

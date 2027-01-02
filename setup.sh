@@ -434,6 +434,19 @@ if [ -f /etc/default/zramswap ] || command -v zramctl >/dev/null 2>&1; then   # 
     systemctl restart zramswap.service >/dev/null 2>&1 || true
 fi
 install -m 644 "$SRC_DIR/config/udev/99-soundjam-wifi.rules" /etc/udev/rules.d/99-soundjam-wifi.rules
+# ---- a spinning disk: bfq + read-ahead now (the udev rule covers the next boot), and nothing that scans the disk
+# at night (the file index, man pages, the Pro client) or writes every log line twice (rsyslog: the journal keeps it)
+install -m 644 "$SRC_DIR/config/udev/60-soundjam-disk.rules" /etc/udev/rules.d/60-soundjam-disk.rules
+for q in /sys/block/sd*/queue /sys/block/hd*/queue; do
+    [ -f "$q/rotational" ] || continue
+    if [ "$(cat "$q/rotational")" = "1" ]; then
+        grep -q bfq "$q/scheduler" 2>/dev/null && echo bfq > "$q/scheduler" 2>/dev/null || true
+        echo 4096 > "$(dirname "$q")/bdi/read_ahead_kb" 2>/dev/null || true
+    fi
+done
+for u in plocate-updatedb.timer mlocate.timer man-db.timer ua-timer.timer rsyslog.service; do
+    systemctl disable --now "$u" >/dev/null 2>&1 || true
+done
 for d in /sys/class/net/wl*; do [ -d "$d" ] && iw dev "$(basename "$d")" set power_save off 2>/dev/null; done || true
 # ---- an appliance boots into the instrument, not into servers: the units below only cost boot time (up to 30 s
 # on this NUC), RAM (kdump reserves 320 MB of 4 GB) and random disk/CPU bursts that end as dropouts. Updates

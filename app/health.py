@@ -892,6 +892,18 @@ def check_tuning(ctx: dict) -> list[Check]:
     for d in sorted(Path("/sys/class/net").glob("wl*")):
         if "on" in _run(["iw", "dev", d.name, "get", "power_save"]).lower().split("power save:")[-1][:6]:
             missing.append(f"Wi-Fi power saving on ({d.name})")
+    for q in sorted(Path("/sys/block").glob("sd*")):
+        if small(str(q / "queue" / "rotational")) == "1":
+            sched = small(str(q / "queue" / "scheduler"))
+            if "[bfq]" not in sched:
+                missing.append(f"{q.name} is a spinning disk without bfq")
+            try:
+                if int(small(str(q / "bdi" / "read_ahead_kb")) or 0) < 2048:
+                    missing.append(f"{q.name}: small read-ahead")
+            except ValueError:
+                pass
+    if _run(["systemctl", "is-active", "rsyslog.service"]).strip() == "active":
+        missing.append("rsyslog writes every log line twice")
     if missing:
         return [Check("warn", "Audio", f"dropout guards missing: {len(missing)}", "; ".join(missing)[:160],
                       "soundjam update applies them; the kernel ones need a reboot", "update")]

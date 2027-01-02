@@ -1,0 +1,4 @@
+# SoundJam: a spinning disk (rotational) gets the bfq scheduler (it honours the kiosk's I/O priority) and a big
+# read-ahead (sample streams are long sequential reads); an SSD keeps the kernel's default (mq-deadline / none)
+ACTION=="add|change", KERNEL=="sd[a-z]|hd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq", ATTR{bdi/read_ahead_kb}="4096"
+ACTION=="add|change", KERNEL=="sd[a-z]|hd[a-z]", ATTR{queue/rotational}=="0", ATTR{bdi/read_ahead_kb}="1024"
