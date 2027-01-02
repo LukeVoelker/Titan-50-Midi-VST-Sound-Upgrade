@@ -133,11 +133,22 @@ class BuildingRigs(unittest.TestCase):
         self.nam.write_text(json.dumps({"version": "0.7.0", "metadata": {"gear_type": "pedal", "name": "My Drive"}, "weights": [0.0] * 20}), encoding="utf-8")
 
     def test_block_and_body_read_back(self):
-        blk = t3k.make_block("nam", self.nam.read_bytes(), "My Drive")
+        blk = t3k.make_block("nam", self.nam.read_bytes(), "My Drive", gear="pedal")
         self.assertEqual(blk.props["type"], "nam")
         self.assertEqual(blk.props["slimSize"], 1.0, "Lite by default")
-        self.assertEqual(blk.props["toneId"], 0)
+        self.assertGreater(blk.props["toneId"], 1_000_000_000, "a tone id of our own, far above the server's")
         self.assertEqual(blk.child("ModelCache").children[0].props["modelId"], blk.props["activeModelId"])
+        tj = json.loads(blk.props["toneJson"])
+        self.assertEqual(tj["id"], blk.props["toneId"])
+        self.assertEqual([m["id"] for m in tj["models"]], [blk.props["activeModelId"]], "the plugin looks the active model up here")
+        self.assertEqual(tj["models"][0]["tone_id"], tj["id"])
+        self.assertEqual((tj["format"], tj["gear"]), ("nam", "pedal"))
+        for key in ("user", "makes", "tags", "models_count", "a2_models_count", "irs_count", "license"):
+            self.assertIn(key, tj)
+        ir = t3k.make_block("ir", b"RIFF....WAVEfmt ", "Cab", gear="cab")
+        tji = json.loads(ir.props["toneJson"])
+        self.assertEqual((tji["format"], tji["gear"], tji["irs_count"], tji["models"][0]["architecture_version"]), ("ir", "cab", 1, None))
+        self.assertEqual(t3k.block_info(t3k.make_block("nam", self.nam.read_bytes(), "Rig", gear="rig"))["kind"], "amp", "amp-cab reads as an amp")
         body = t3k.build_body("Test rig", [blk])
         again, _ = t3k.read_tree(t3k.write_tree(body))
         blocks = t3k.chain_blocks(again)
@@ -203,7 +214,10 @@ class BuildingRigs(unittest.TestCase):
         self.assertEqual((tree.name, end), ("PluginState", len(out)), "the saved state's wrapper, kept")
         blocks = t3k.chain_from_bytes(out)
         self.assertEqual([b["name"] for b in blocks], ["My Drive"])
-        self.assertEqual(t3k.find_tree(out, "ChainBlock").props["toneId"], -1, "the saved rig's convention for a local file is copied")
+        blk = t3k.find_tree(out, "ChainBlock")
+        tj = json.loads(blk.props["toneJson"])
+        self.assertEqual((blk.props["toneId"], [m["id"] for m in tj["models"]]), (tj["id"], [blk.props["activeModelId"]]),
+                         "tone id, description and model list agree even when a saved rig's block was the template")
         state_dir = self.tmp / "states"
         (state_dir / "kit-a").mkdir(parents=True)
         (state_dir / "kit-a" / "SoundJam_Sampler.carxs").write_text(carxs.read_text(encoding="utf-8"), encoding="utf-8")

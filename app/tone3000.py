@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import struct
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -234,26 +235,42 @@ def eq_tree() -> Tree:
                 [Tree("Band", {"type": t, "freqHz": f, "gainDb": 0.0, "q": q}) for t, f, q in EQ_BANDS])
 
 
-GEAR_TYPES = {"pedal": "pedal", "amp": "amp", "rig": "full rig", "cab": "ir", "space": "ir", "ir": "ir"}
+GEAR_WORDS = {"pedal": "pedal", "amp": "amp", "rig": "amp-cab", "cab": "cab", "space": "space", "ir": "cab"}
 
 
-def local_tone_json(title: str, kind: str, template: str | None = None, gear: str = "") -> str:
-    """The block's tone description for a file of our own: the saved rig's convention when one was seen, else the
-    smallest thing the panel (and the plugin's block name) can read; `gear` (pedal / amp / rig) names the kind."""
-    gear_type = GEAR_TYPES.get(gear, gear) or ("ir" if kind == "ir" else "")
+def tone_id_for(data: bytes) -> int:
+    """A stable positive tone id for a file of our own, far above the server's range (model ids: model_id_for)."""
+    return 1_500_000_000 + (int.from_bytes(hashlib.sha1(b"tone" + data).digest()[:4], "big") % 500_000_000)
+
+
+def local_tone_json(title: str, kind: str, template: str | None = None, gear: str = "", data: bytes = b"",
+                    tone_id: int | None = None, model_id: int | None = None, a2: bool = True) -> str:
+    """The block's tone description for a file of our own, shaped like the server's tone JSON the factory rigs
+    carry: on restore the plugin looks the block's active model up in this description's "models" list ("Active
+    model ... not in stored tone JSON" -> "needs fetch" -> an empty block), so the model is listed here, pointing
+    at the data kept in the block's ModelCache. A saved rig's own convention wins when one was seen."""
+    mid = model_id if model_id is not None else model_id_for(data)
+    tid = tone_id if tone_id is not None else tone_id_for(data)
+    now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+    is_ir = kind == "ir"
+    gear_word = GEAR_WORDS.get(gear, gear) or ("cab" if is_ir else "pedal")
+    model = {"id": mid, "tone_id": tid, "user_id": "soundjam", "created_at": now, "updated_at": now, "name": title,
+             "model_url": "", "size": None, "architecture_version": None if is_ir else ("2" if a2 else "1")}
     if isinstance(template, str) and template.strip():
         try:
             doc = json.loads(template)
             if isinstance(doc, dict):
-                doc["title"] = title
-                if gear_type:
-                    doc["gear_type"] = gear_type
+                doc.update({"id": tid, "title": title, "models": [model], "gear": gear_word, "format": "ir" if is_ir else "nam"})
                 return json.dumps(doc)
         except ValueError:
             pass
-    doc = {"id": 0, "title": title, "custom": True}
-    if gear_type:
-        doc["gear_type"] = gear_type
+    doc = {"id": tid, "user_id": "soundjam", "title": title, "description": "from the SoundJam Library", "created_at": now,
+           "updated_at": now, "published_at": now, "images": [], "is_public": False, "links": [], "models_count": 1,
+           "favorites_count": 0, "downloads_count": 0, "license": "t3k", "sizes": None,
+           "a1_models_count": 0 if (is_ir or a2) else 1, "a2_models_count": 0 if (is_ir or not a2) else 1,
+           "irs_count": 1 if is_ir else 0, "custom_models_count": 0, "is_favorite": False,
+           "user": {"id": "soundjam", "username": "soundjam", "avatar_url": "", "display_name": "SoundJam", "is_verified": False, "url": ""},
+           "makes": [], "tags": [], "url": "", "format": "ir" if is_ir else "nam", "gear": gear_word, "models": [model]}
     return json.dumps(doc)
 
 
@@ -261,15 +278,16 @@ def make_block(kind: str, data: bytes, title: str, *, slim: bool = True, mix: fl
                gear: str = "") -> Tree:
     """One rig block playing `data` (a .nam file's bytes, or an impulse response WAV for kind "ir")."""
     mid = model_id_for(data)
+    tid = tone_id_for(data)
+    a2 = b"SlimmableContainer" in data[:4096] or b'"architecture_version":"2"' in data[:4096]
     props: dict = {}
     if local_template is not None:
         props = {k: v for k, v in local_template.props.items()}
     props.update({"id": new_id(), "type": "ir" if kind == "ir" else "nam", "enabled": True, "normalize": True,
                   "slimSize": 1.0 if slim else 0.0, "irStereo": False, "inputGain": 0.5, "outputGain": 0.5, "mix": float(mix),
-                  "activeModelId": mid})
-    if local_template is None or "toneId" not in props:
-        props["toneId"] = 0
-    props["toneJson"] = local_tone_json(title, kind, props.get("toneJson") if local_template is not None else None, gear)
+                  "activeModelId": mid, "toneId": tid})
+    props["toneJson"] = local_tone_json(title, kind, props.get("toneJson") if local_template is not None else None, gear,
+                                        data, tid, mid, a2)
     return Tree("ChainBlock", props, [eq_tree(), Tree("ModelCache", {}, [Tree("CachedModel", {"modelId": mid, "data": bytes(data)})])])
 
 
@@ -462,7 +480,8 @@ def _title_from_json(text: str) -> tuple[str, str]:
         title = str(meta.get("name") or meta.get("gear_model") or meta.get("gear_make") or "")
         return title, str(meta.get("gear_type") or "")
     if isinstance(doc, dict):
-        return str(doc.get("title") or doc.get("name") or ""), str(doc.get("gear_type") or doc.get("category") or doc.get("type") or "")
+        return (str(doc.get("title") or doc.get("name") or ""),
+                str(doc.get("gear_type") or doc.get("gear") or doc.get("category") or doc.get("type") or ""))
     return "", ""
 
 
@@ -490,7 +509,7 @@ def block_info(block: Tree) -> dict | None:
                 break
     if btype == "ir":
         kind = "cab"
-    elif gear.lower().startswith("amp") or (not gear and AMP_WORDS.search(name or "")):
+    elif gear.lower().startswith("amp") or gear.lower() in ("combo", "head") or (not gear and AMP_WORDS.search(name or "")):
         kind = "amp"
     elif gear.lower() in ("pedal", "preamp", "outboard", "full rig", "fullrig"):
         kind = "amp" if gear.lower() in ("full rig", "fullrig") else "pedal"

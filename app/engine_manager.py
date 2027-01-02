@@ -1363,8 +1363,10 @@ class EngineManager(QObject):
         sink = None
         note = ""
 
+        from config import DEFAULT_SETTINGS
+
         def first(key: str) -> pw.Node | None:
-            pats = patterns.get(key) or []
+            pats = patterns.get(key) or DEFAULT_SETTINGS["sink_patterns"].get(key) or []
             for pat in (pats if isinstance(pats, list) else [pats]):
                 hit = graph.find_sink(pat, playable)
                 if hit is not None:
@@ -1408,6 +1410,10 @@ class EngineManager(QObject):
             if fb is None or fb.id not in playable_ids:
                 fb = playable[0] if playable else None
             if fb is not None:
+                if fb.name.startswith("alsa_output.pci-") and pref in ("auto", "analog", "hdmi", "both"):
+                    if fb.id != self._last_sink_id:
+                        log.info("audio output '%s': nothing matched, the NUC's own card plays (%s)", pref, fb.display_name)
+                    return fb, ""                          # the NUC's own card: nothing worth a banner
                 return fb, f"{label} not found - using {fb.display_name}"
         return None, f"{label} not found - no audio output available"
 

@@ -350,6 +350,10 @@ class OutputModes(unittest.TestCase):
         sink, note = self.manager("both")._resolve_sink(self.graph(), {})
         self.assertEqual(sink.id, 10)
         self.assertIn("not there yet", note)
+        em = self.manager("auto")
+        em.settings["sink_patterns"] = {"titan": r"simmons|titan"}          # an old settings file without the analog patterns
+        sink, note = em._resolve_sink(self.graph("unknown", hdmi=False), {})
+        self.assertEqual((sink.id, note), (10, ""), "the NUC's own card plays without a banner")
         self.assertEqual(self.manager("hdmi")._resolve_sink(self.graph(), {})[0].id, 11)
         self.assertEqual(self.manager("analog")._resolve_sink(self.graph("no"), {})[0].id, 10, "analog never drifts to HDMI")
 
