@@ -12,15 +12,6 @@
       "problemMatcher": []
     },
     {
-      "label": "SoundJam 7-inch",
-      "detail": "The same at 1024x600 (the 7-inch panel)",
-      "type": "shell",
-      "command": "${workspaceFolder}\\windows\\SoundJam.cmd --size 1024x600",
-      "options": { "cwd": "${workspaceFolder}" },
-      "presentation": { "reveal": "silent", "panel": "dedicated", "close": true, "showReuseMessage": false },
-      "problemMatcher": []
-    },
-    {
       "label": "Stop SoundJam",
       "detail": "Close the SoundJam window(s) started from here",
       "type": "shell",
