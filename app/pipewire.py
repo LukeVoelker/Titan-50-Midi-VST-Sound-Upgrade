@@ -176,15 +176,17 @@ class Graph:
         return [r for r in self.routes.get(sink.device_id, []) if str(r.get("direction", "")).lower().startswith("out")]
 
     def jack_state(self, sink: Node | None) -> str:
-        """'plugged' / 'unplugged' / 'unknown': is something in the analog jack (headphones / line-out route)?"""
-        for r in self.output_routes(sink):
-            name = f"{r.get('name', '')} {r.get('description', '')}".lower()
-            if "headphone" in name or "lineout" in name or "line-out" in name or "line out" in name:
-                av = str(r.get("available", "unknown")).lower()
-                if av == "yes":
-                    return "plugged"
-                if av == "no":
-                    return "unplugged"
+        """'plugged' / 'unplugged' / 'unknown': is something in the analog jack? Only the route that is actually
+        playing counts (a codec's idle headphone route saying "no" while its line-out plays must not silence it);
+        "unknown" (no jack sense at all) is treated as plugged by the callers."""
+        routes = self.output_routes(sink)
+        active = [r for r in routes if r.get("active")]
+        for r in active or routes:
+            av = str(r.get("available", "unknown")).lower()
+            if av == "yes":
+                return "plugged"
+            if av == "no" and active:
+                return "unplugged"
         return "unknown"
 
     def input_device_sinks(self) -> list[Node]:

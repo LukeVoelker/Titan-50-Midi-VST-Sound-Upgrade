@@ -353,18 +353,28 @@ class OutputModes(unittest.TestCase):
         self.assertEqual(self.manager("hdmi")._resolve_sink(self.graph(), {})[0].id, 11)
         self.assertEqual(self.manager("analog")._resolve_sink(self.graph("no"), {})[0].id, 10, "analog never drifts to HDMI")
 
-    def test_old_default_becomes_auto_once(self):
+    def test_the_jack_is_the_default_and_the_auto_move_is_undone_once(self):
         import config
         s = config.load_settings()
-        s["audio_output"], s["audio_output_auto_once"] = "analog", False
+        s["audio_output"], s["audio_output_auto_once"], s["audio_output_auto_undone"] = "auto", True, False
+        config.save_settings(s)
+        self.assertEqual(config.load_settings()["audio_output"], "analog", "the earlier move to auto is put back")
+        s = config.load_settings()
+        s["audio_output"] = "auto"                        # chosen on purpose now: stays
         config.save_settings(s)
         self.assertEqual(config.load_settings()["audio_output"], "auto")
-        s = config.load_settings()
-        s["audio_output"] = "analog"                      # chosen on purpose now: stays
+        s["audio_output"] = "analog"
         config.save_settings(s)
-        self.assertEqual(config.load_settings()["audio_output"], "analog")
-        s["audio_output"] = "auto"
-        config.save_settings(s)
+        self.assertEqual(config.DEFAULT_SETTINGS["audio_output"], "analog")
+
+    def test_jack_sense_follows_the_playing_route_only(self):
+        import pipewire as pw
+        routes = [{"index": 0, "direction": "Output", "name": "analog-output-headphones", "description": "Headphones", "available": "no"},
+                  {"index": 1, "direction": "Output", "name": "analog-output-lineout", "description": "Line Out", "available": "unknown"}]
+        dev = {"id": 5, "type": "PipeWire:Interface:Device", "info": {"props": {}, "params": {"EnumRoute": routes, "Route": [routes[1]]}}}
+        g = pw._parse_dump([dev, self.node(10, "alsa_output.pci-0000_00_1b.0.analog-stereo", "Audio/Sink", **{"device.id": 5})])
+        self.assertEqual(g.jack_state(g.nodes[10]), "unknown", "the line-out is playing and has no sense: not unplugged")
+        self.assertEqual(self.manager("auto")._resolve_sink(g, {})[0].id, 10)
 
 
 class PerPresetLatency(unittest.TestCase):

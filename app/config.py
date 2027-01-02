@@ -100,8 +100,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
     # Fixed on the NUC's 3.5 mm jack ("analog"); "titan" or an explicit PipeWire
     # node.name are still accepted in settings.json for other setups.
-    "audio_output": "auto",
-    "audio_output_auto_once": False,    # the old default "analog" becomes "auto" once (the NUC's screen has speakers)
+    "audio_output": "analog",
+    "audio_output_auto_once": False,    # (an earlier build moved "analog" to "auto" once; audio_output_auto_undone puts it back)
+    "audio_output_auto_undone": False,
     "sink_patterns": {
         # Regular expressions (case-insensitive) against node.name / description /
         # nick; a list is tried in order.
@@ -255,9 +256,10 @@ def load_settings() -> dict[str, Any]:
         except (TypeError, ValueError):
             by_type[kind] = "auto"
     merged["latency_by_type"] = by_type
-    if merged.get("audio_output") == "analog" and not merged.get("audio_output_auto_once"):
-        merged["audio_output"] = "auto"                     # saved from the old default, never chosen: jack when plugged, else screen
+    if merged.get("audio_output") == "auto" and merged.get("audio_output_auto_once") and not merged.get("audio_output_auto_undone"):
+        merged["audio_output"] = "analog"                   # that move silenced a jack whose sense said "nothing plugged in"
     merged["audio_output_auto_once"] = True
+    merged["audio_output_auto_undone"] = True
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less
