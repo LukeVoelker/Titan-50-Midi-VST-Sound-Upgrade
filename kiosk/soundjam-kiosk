@@ -3,6 +3,7 @@
 # Starts a minimal compositor (Cage/Wayland by default, Openbox/X11 optional)
 # that runs nothing but the SoundJam touch UI, fullscreen, no cursor, no keyboard needed.
 set -u
+shopt -s execfail 2>/dev/null || true      # a failed exec falls through to the next line instead of ending the script
 
 CONF=/etc/soundjam/kiosk.conf
 [ -r "$CONF" ] && . "$CONF"
@@ -79,8 +80,9 @@ ensure_vt1() {
 # while the app's heartbeat is fresh, and on a stop ends the app before the compositor (a clean exit, not an abort).
 SUPERVISE=("$APP_DIR/kiosk/supervise.py")
 supervise() {
-    if [ -f "${SUPERVISE[0]}" ] && command -v python3 >/dev/null 2>&1; then
+    if [ -f "${SUPERVISE[0]}" ] && command -v python3 >/dev/null 2>&1 && python3 -c "import signal, socket, subprocess" >/dev/null 2>&1; then
         exec python3 "${SUPERVISE[0]}" -- "$@"
+        log "supervisor could not start - running $1 directly"
     fi
     exec "$@"
 }
@@ -90,6 +92,11 @@ run_cage() {
     export QT_QPA_PLATFORM=wayland
     export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
     [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
+    if ! command -v cage >/dev/null 2>&1; then
+        log "cage is not installed (an update removed it?) - run: soundjam update   (or: sudo apt install cage)"
+        sleep 5
+        exit 1
+    fi
     log "starting cage"
     ensure_vt1
     handover_splash

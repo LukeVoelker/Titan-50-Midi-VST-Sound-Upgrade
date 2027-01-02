@@ -646,11 +646,26 @@ fi
 install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
 install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
 # No X on the Wayland kiosk: Cage 0.2.1 aborts when an X window goes away, and Carla opens one on ':0' by itself
-# (TONE3000 and the other plugin presets) whatever DISPLAY says. Without the Xwayland binary no X window can exist;
-# plugin windows belong to the X11 kiosk (openbox), which runs a real Xorg and never needed Xwayland.
-if [ "${BACKEND:-cage}" = "cage" ] && dpkg-query -W -f='${Status}' xwayland 2>/dev/null | grep -q 'install ok installed'; then
-    log "removing xwayland: no X windows on the Cage kiosk (they crash the compositor)"
-    $APT remove -y xwayland >/dev/null 2>&1 || warn "could not remove xwayland - plugin presets may still crash the screen"
+# (TONE3000 and the other plugin presets) whatever DISPLAY says. The Xwayland binary is put aside with dpkg-divert
+# (never `apt remove`: the cage package may depend on xwayland, and apt would take the compositor with it), so no
+# X window can exist; the compositor itself starts as before. The X11 kiosk (openbox) runs a real Xorg and never
+# needed Xwayland; there the binary is put back.
+if [ "${BACKEND:-cage}" = "cage" ]; then
+    if [ -x /usr/bin/Xwayland ] && ! dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
+        log "putting Xwayland aside: no X windows on the Cage kiosk (they crash the compositor)"
+        dpkg-divert --package soundjam --divert /usr/bin/Xwayland.soundjam-off --rename --add /usr/bin/Xwayland >/dev/null 2>&1 \
+            || warn "could not put Xwayland aside - plugin presets may still crash the screen"
+    fi
+elif dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
+    dpkg-divert --package soundjam --rename --remove /usr/bin/Xwayland >/dev/null 2>&1 || true
+fi
+# the compositor itself must be there (an earlier update removed xwayland with apt, which can take cage along)
+if [ "${BACKEND:-cage}" = "cage" ] && ! command -v cage >/dev/null 2>&1 && [ "$SKIP_APT" -eq 0 ]; then
+    warn "cage (the Wayland kiosk compositor) is missing - installing it again"
+    $APT install -y --no-install-recommends cage || warn "cage could not be installed: the screen cannot start (network? then: sudo apt install cage)"
+    if [ -x /usr/bin/Xwayland ] && ! dpkg-divert --list /usr/bin/Xwayland 2>/dev/null | grep -q soundjam; then
+        dpkg-divert --package soundjam --divert /usr/bin/Xwayland.soundjam-off --rename --add /usr/bin/Xwayland >/dev/null 2>&1 || true
+    fi
 fi
 # self-healing state (app/recovery.py): the crash handler (root) and the app (kiosk user) both write here
 install -d -m 775 -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" /var/lib/soundjam/recovery
