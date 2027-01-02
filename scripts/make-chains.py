@@ -55,6 +55,12 @@ REVERB_HALL = ("Hall Reverb", [r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zit
 REVERB_PLATE = ("Plate Reverb", [r"urn:dragonfly:plate", r"urn:dragonfly:hall", r"calf.*Reverb$", r"gx_zita_rev1"], True, {})
 COMP = ("Compressor", [r"gx_compressor", r"calf.*Compressor$", r"x42.*darc", r"lsp.*compressor_stereo", r"zam.*ZamComp"], False, {})
 EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False, {})
+# bass DI: a firm compressor, a little low shelf, the mud around 500 Hz eased, then the limiter
+BASS_COMP = ("Compressor", [r"calf.*Compressor$", r"gx_compressor", r"x42.*darc", r"lsp.*compressor_stereo", r"zam.*ZamComp"], False,
+             {"calf": {"threshold": 0.18, "ratio": 4.0, "attack": 12.0, "release": 140.0, "makeup": 1.8, "mix": 1.0}})
+BASS_EQ = ("EQ", [r"calf.*Equalizer5Band", r"gx_barkgraphiceq", r"lsp.*para_equalizer_x8_stereo", r"zam.*ZamEQ2"], False,
+           {"calf": {"ls_active": 1.0, "ls_level": 1.26, "ls_freq": 80.0, "p1_active": 1.0, "p1_level": 0.79, "p1_freq": 500.0, "p1_q": 1.0,
+                     "hs_active": 1.0, "hs_level": 0.89, "hs_freq": 5000.0}})
 TREM = ("Tremolo", [r"gx_tremolo", r"gx_tubetremelo", r"calf.*Pulsator"], False,
         {"gx_tremolo": {"depth": 0.6, "freq": 5.0, "mode": 1.0, "dry_wet": 60.0}})
 LIMIT = ("Limiter", [r"x42.*dpl", r"calf.*Limiter$", r"lsp.*limiter_stereo", r"zam.*ZaMaximX2"], False, {})
@@ -81,7 +87,7 @@ CHAINS: dict[str, tuple[str, list]] = {
     "guitar-crunch":        ("Crunch", [TS, AMP_CRUNCH, CAB_MARSHALL]),
     "guitar-lead":          ("Lead + Delay", [DIST, AMP_LEAD, CAB_MARSHALL, DELAY]),
     "guitar-tremolo":       ("Tremolo", [AMP, CAB, TREM]),
-    "bass-di":              ("Bass DI + Comp", [COMP, EQ, LIMIT]),
+    "bass-di":              ("Bass DI + Comp", [BASS_COMP, BASS_EQ, LIMIT]),
     # master FX menu (the FX button lists every fx-* chain that could be built)
     "fx-tape-echo":     ("Tape Echo", [TAPE]),
     "fx-digital-delay": ("Digital Delay", [DDELAY]),

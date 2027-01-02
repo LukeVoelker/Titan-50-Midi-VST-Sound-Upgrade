@@ -286,6 +286,19 @@ class KitsFile(unittest.TestCase):
         self.assertTrue(config.save_kit_order("keys", ids))
         self.assertEqual([k["id"] for k in config.load_kits() if k["type"] == "keys"], ids)
 
+    def test_short_titles(self):
+        self.assertEqual(config.short_title("MT Power Drum Kit 2", "drums"), "MT Power")
+        self.assertEqual(config.short_title("AVL Red Zeppelin", "drums"), "Red Zeppelin")
+        self.assertEqual(config.short_title("Arctic Pad: Digitone Fjord", "keys"), "Digitone Fjord")
+        self.assertEqual(config.short_title("Omnichord Sonic Strings (synth)", "keys"), "Synth Strings")
+        self.assertEqual(config.short_title("Pianobook Dulcimer Dreams (SFZ)", "keys"), "Pianobook Dulcimer")
+        self.assertEqual(config.short_title("Big Room Drums of Doom V2", "drums"), "Big Room")
+        self.assertEqual(config.short_title("Grand Piano", "keys"), "Grand Piano")
+        self.assertLessEqual(len(config.short_title("An Extraordinarily Long Instrument Name Here", "keys")), 18)
+        kits = [config._normalise_kit({"name": n, "engine": "sfizz", "path": "x.sfz"}, i, "keys") for i, n in
+                enumerate(["Mellotron Strings", "Mellotron Strings (alt take)"])]
+        self.assertEqual([k["short"] for k in kits], ["Mellotron Strings", "Mellotron Strings"])
+
     def test_settings_roundtrip(self):
         s = config.load_settings()
         s["latency_frames"] = 64

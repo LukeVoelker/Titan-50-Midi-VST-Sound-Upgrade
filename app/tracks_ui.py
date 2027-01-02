@@ -1189,7 +1189,9 @@ class OptionsDialog(QDialog):
     # -- actions
     def _locked(self) -> bool:
         if self.lp.has_loop:
-            self.win.toast("This piece has layers: tempo, signature and length are fixed (New starts a fresh one)")
+            # said inside the dialog: a toast on the main window stays hidden behind this modal dialog
+            self.fixed_lbl.setText("Layers recorded: bars, tempo and signature are fixed · New starts a fresh piece")
+            self.fixed_lbl.setStyleSheet(f"color: {M.ACCENT}; font-weight: bold;")
             return True
         return False
 
@@ -1282,6 +1284,9 @@ class OptionsDialog(QDialog):
             self.bars_head.setText("Bars" if p in (2, 4) else f"Bars  (phrases of {p} in {cfg.beats_per_bar}/{cfg.beat_unit})")
             for n, b in self.m_btns.items():
                 b.set_on(n == cfg.measures)
+                b.setEnabled(not lp.has_loop)                  # greyed while the piece has layers
+        for b in self.ts_btns.values():
+            b.setEnabled(not lp.has_loop)
         for key, b in self.start_btns.items():
             b.set_on((key == "countin") if cfg.count_in else (key == cfg.start_trigger))
         note = cfg.control_note
@@ -1295,7 +1300,11 @@ class OptionsDialog(QDialog):
         import click as clickmod
         self.tone_btn.setText("Tone: " + clickmod.TONE_LABELS.get(cfg.click_tone, cfg.click_tone))
         self.vol_lbl.setText(f"{int(round(cfg.click_volume * 100))} %")
-        self.fixed_lbl.setText("tempo, signature and length are fixed: this piece has layers" if lp.has_loop else "")
+        if not lp.has_loop:
+            self.fixed_lbl.setText("")
+            self.fixed_lbl.setStyleSheet("")
+        elif not self.fixed_lbl.text():
+            self.fixed_lbl.setText("tempo, signature and length are fixed: this piece has layers")
         click = self.win.click
         bits = ["click " + ("on" if click.running else ("ready" if click.available else "silent: " + (click.error or "no fluidsynth")))]
         if self.s.started:

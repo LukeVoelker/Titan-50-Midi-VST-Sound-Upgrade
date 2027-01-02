@@ -95,20 +95,23 @@ class Classification(unittest.TestCase):
         self.assertEqual([b["title"][:18] for b in clean.blocks], ["Fender Twin Reverb"])
         self.assertEqual(rs["Misch Solo"].before, ["comp:funk", "octave:pog", "ts:lead", "filter:solo"])
         self.assertGreater(rs["Misch Solo"].blocks[0]["input"], clean.blocks[0]["input"], "the solo board drives the Fender harder")
-        sd1 = rs["Boss SD-1 → Edge Amp"]
+        sd1 = rs["SD-1"]
         self.assertEqual(sd1.after, ["amp:edge"], "a drive capture into an amp at the edge of breakup; the Guitarix amp has its own cabinet")
         self.assertEqual(sd1.blocks[0]["input"], 0.62, "drives are hit harder")
-        self.assertFalse(rs["Rig: Bright"].is_rack, "a whole rig plays alone")
-        self.assertEqual(rs["Clean Amp → Tascam Porta (lo-fi)"].before, ["amp:clean"])
+        self.assertFalse(rs["Bright"].is_rack, "a whole rig plays alone")
+        self.assertEqual(rs["Porta"].before, ["amp:clean"])
+        self.assertEqual(rs["Porta"].after, ["chorus:wow"])
+        self.assertEqual(rs["Donner"].after, ["amp:clean", "delay:analog"], "a captured delay pedal gets a real echo after the amp")
+        self.assertTrue(all(len(n.split()) <= 3 for n in rs), f"short names: {[n for n in rs if len(n.split()) > 3]}")
         self.assertTrue(all(sum(1 for b in r.blocks if b["kind"] == "nam") <= 1 for r in rs.values()), "one neural capture per preset")
         self.assertNotIn("cab", [r.slot for r in rs.values() if r.name.startswith("cab")], "impulses are not presets")
 
     def test_recipes_big_cpu_chain_captures(self):
         rs = {r.name: r for r in namlib.recipes(self.caps, small=False)}
-        twin = rs["Fender Twin Reverb + cab"]
+        twin = rs["Twin"]
         self.assertFalse(twin.is_rack)
         self.assertEqual([b["kind"] for b in twin.blocks], ["nam", "ir"], "the head and the folder's cabinet IR in one rig")
-        pedal = next(r for n, r in rs.items() if n.startswith("Boss SD-1"))
+        pedal = rs["SD-1"]
         self.assertEqual(len([b for b in pedal.blocks if b["kind"] == "nam"]), 2, "pedal capture into the clean rig capture")
 
 
@@ -139,7 +142,7 @@ class Writing(unittest.TestCase):
         fx, _ = namlib.rack_xml(funk, namlib.default_uris(), custom)
         froot = ET.fromstring(fx)
         self.assertEqual([p.findtext("Info/Name") for p in froot.findall("Plugin")][:3], ["Compressor", "TS push", "Envelope Filter"])
-        sd1 = next(r for r in namlib.recipes(caps, small=True) if r.name.startswith("Boss SD-1"))
+        sd1 = next(r for r in namlib.recipes(caps, small=True) if r.name == "SD-1")
         sx, _ = namlib.rack_xml(sd1, namlib.default_uris(), custom)
         amp = [p for p in ET.fromstring(sx).findall("Plugin") if p.findtext("Info/Name") == "Edge Amp"][0]
         knobs = {p.findtext("Symbol"): p.findtext("Value") for p in amp.findall("Data/Parameter")}
@@ -163,10 +166,10 @@ class Writing(unittest.TestCase):
         names = [k["name"] for k in doc["guitar"]]
         self.assertEqual(names[0], "Own chain")
         self.assertIn("Misch Clean", names)
-        self.assertIn("Rig: Bright", names)
+        self.assertIn("Bright", names)
         gen = [k for k in doc["guitar"] if k.get("generated") == namlib.GENERATED]
         self.assertEqual(len(gen), len(names) - 1)
-        rig = next(k for k in gen if k["name"] == "Rig: Bright")
+        rig = next(k for k in gen if k["name"] == "Bright")
         self.assertEqual(rig["engine"], "carla")
         self.assertEqual(rig["carla_state"]["tone3000"]["blocks"][0]["kind"], "nam")
         rack = next(k for k in gen if k["name"] == "Misch Clean")
@@ -187,7 +190,7 @@ class Writing(unittest.TestCase):
         namlib.sync(self.kits, self.lib, small=True, uris=namlib.default_uris(), out_dir=self.chains)
         caps = namlib.scan(self.lib)
         doc = json.loads(self.kits.read_text(encoding="utf-8"))
-        sd1 = next(k for k in doc["guitar"] if k["name"].startswith("Boss SD-1"))
+        sd1 = next(k for k in doc["guitar"] if k["name"] == "SD-1")
         choices = namlib.choices_for(sd1, caps)
         self.assertTrue(all(c.kind == "pedal" for c in choices))
         self.assertEqual(choices[0].model, "Boss SD-1", "its own gear first")
@@ -195,7 +198,7 @@ class Writing(unittest.TestCase):
         entry = namlib.swap_capture(self.kits, sd1["id"], other, uris=namlib.default_uris(), out_dir=self.chains)
         self.assertEqual(entry["nam"]["blocks"][0]["file"], str(other.path))
         self.assertIn("Echo square", Path(entry["path"]).read_text(encoding="utf-8"))
-        rig = next(k for k in doc["guitar"] if k["name"] == "Rig: Bright")
+        rig = next(k for k in doc["guitar"] if k["name"] == "Bright")
         b2 = next(c for c in caps if c.stem == "Bright 2 - SM57")
         entry = namlib.swap_capture(self.kits, rig["id"], b2, uris=namlib.default_uris(), out_dir=self.chains)
         self.assertEqual(entry["carla_state"]["tone3000"]["blocks"][0]["file"], str(b2.path))
@@ -215,8 +218,15 @@ class RealLibrary(unittest.TestCase):
         rs = namlib.recipes(caps, small=True)
         names = [r.name for r in rs]
         self.assertIn("Misch Solo", names)
-        self.assertIn("Peavey 5150 + cab", names)
-        self.assertTrue(any(n.startswith("Echo square (Donner)") for n in names))
+        self.assertIn("5150", names)
+        self.assertIn("Donner", names)
+        self.assertIn("Orange Burst", names)
+        self.assertIn("Mistress", names)
+        self.assertTrue(all(len(n.split()) <= 3 for n in names), [n for n in names if len(n.split()) > 3])
+        by_name = {r.name: r for r in rs}
+        self.assertEqual(by_name["CE-1"].after, ["amp:clean", "chorus:ce", "verb:touch"], "a captured chorus gets real movement")
+        self.assertEqual(by_name["MF-101"].after, ["filter:funk", "amp:clean"], "the envelope filter sits between the Moog's drive and the amp")
+        self.assertEqual(by_name["LadyBug"].after, ["amp:clean", "verb:spring"])
         self.assertTrue(all(sum(1 for b in r.blocks if b["kind"] == "nam") <= 1 for r in rs))
         groups = namlib.groups(caps)
         self.assertNotIn("pedal:Mode", groups, "the metadata-less Mode files join the maker's group")

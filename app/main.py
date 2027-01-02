@@ -791,7 +791,7 @@ class KitButton(QPushButton):
         self.setProperty("missing", "true" if state == "missing" else "false")
         engine = engine_label(self.kit)
         suffix = {"active": "  ●  playing", "loading": "  loading...", "failed": "  ✕ failed"}.get(state, "")
-        text = f"{self.kit['name']}\n{engine}{suffix}"
+        text = f"{self.kit.get('short') or self.kit['name']}\n{engine}{suffix}"
         if state == "missing":
             text += "\n↓ not downloaded"
         self.setText(text)
@@ -975,7 +975,7 @@ class KitBrowser(QWidget):
         suffix = {"active": "   ●  playing", "loading": "   loading...", "failed": "   ✕ failed",
                   "missing": "   ↓ not downloaded"}.get(state, "")
         star = "★ " if self.is_fav(kit["id"]) else ""
-        return f"{star}{kit['name']}    ·  {engine}{suffix}"
+        return f"{star}{kit.get('short') or kit['name']}    ·  {engine}{suffix}"
 
     def current_kit(self) -> dict | None:
         """The kit the ★ button acts on: the selected list row, else the playing one."""
@@ -3301,15 +3301,15 @@ class MainWindow(QMainWindow):
             if chain:
                 blocks += ChainVisualizer.blocks_from_carxp(str(chain))
         src = "Guitar in" if kit.get("audio_in") else ("MIDI in" if kit.get("type") != "guitar" else "Input")
-        self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src, note)
-        short = kit["name"].split(" NAM")[0].split(":")[0][:14]
+        self.chain_visualizer.set_chain(kit.get("short") or kit["name"], blocks or ["(chain)"], src, note)
+        short = (kit.get("short") or kit["name"]).split(" NAM")[0].split(":")[0][:14]
         self.chain_visualizer.set_plugin_button(f"Open {short} window" if engine == "carla" else None)
         if kit.get("generated") == namlib.GENERATED:
             title = namlib.current_title(kit)
             self.chain_visualizer.set_capture_button("Capture: " + (title[:26] + "…" if len(title) > 27 else title) if title else "Capture…")
             if not note and (kit.get("nam") or {}).get("note"):
                 note = str(kit["nam"]["note"])
-                self.chain_visualizer.set_chain(kit["name"], blocks or ["(chain)"], src, note)
+                self.chain_visualizer.set_chain(kit.get("short") or kit["name"], blocks or ["(chain)"], src, note)
         else:
             self.chain_visualizer.set_capture_button(None)
         if st.state == EngineState.RUNNING:

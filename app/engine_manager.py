@@ -671,7 +671,7 @@ class EngineManager(QObject):
         if (not force and self.status.state == EngineState.RUNNING and not show_ui
                 and self._show_ui == show_ui and self.same_process(self._kit, kit)):
             self._kit = kit
-            self._set(detail=self.status.detail, kit_id=kit["id"], kit_name=kit["name"], engine=kit["engine"])
+            self._set(detail=self.status.detail, kit_id=kit["id"], kit_name=kit.get("short") or kit["name"], engine=kit["engine"])
             self.settings["last_kit"] = kit["id"]
             save_settings(self.settings)
             log.info("hot-swapped to '%s' (engine reused)", kit["name"])
@@ -680,7 +680,7 @@ class EngineManager(QObject):
         gen = self._gen
         self._kit = kit
         self._show_ui = show_ui
-        self._set(EngineState.STARTING, "Starting...", kit_id=kit["id"], kit_name=kit["name"],
+        self._set(EngineState.STARTING, "Starting...", kit_id=kit["id"], kit_name=kit.get("short") or kit["name"],
                   engine=kit["engine"], warning="", pid=None)
         threading.Thread(target=self._run_start, args=(kit, gen, show_ui),
                          name="engine-start", daemon=True).start()

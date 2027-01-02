@@ -299,6 +299,40 @@ def ensure_user_kits_file() -> Path:
     return KITS_FILE
 
 
+# Short names for the lists (one or two words): the full name stays in kits.json, in dialogs and in the logs.
+SHORT_TITLES = {
+    "MT Power Drum Kit 2": "MT Power", "GM Studio Kit": "Studio Kit", "AVL Black Pearl": "Black Pearl", "AVL Red Zeppelin": "Red Zeppelin",
+    "Salamander Kit": "Salamander", "DRSKit (DrumGizmo)": "DRSKit", "Crocell Kit (DrumGizmo)": "Crocell", "Lorenzo's Drums V1": "Lorenzo's",
+    "DK Cassette Drums": "Cassette Drums", "Omni-84 Rhythm Box": "Rhythm Box", "My VST Kit (example)": "My VST Kit",
+    "Matt's Fender Rhodes": "Rhodes", "Arctic Pad: Digitone Fjord": "Digitone Fjord", "Arctic Pad: Op1 Antartide": "Op1 Antartide",
+    "Omni-84 Chords": "Omni Chords", "Omni-84 Chords (Looped)": "Omni Looped", "Omni-84 SonicStrings": "Omni Strings",
+    "Omni-84 AutoStrum": "Omni Strum", "Omni-84 Keyboard": "Omni Keys", "Omni-84 Bass": "Omni Bass",
+    "Omnichord Strum (synth)": "Synth Strum", "Omnichord Chords (synth)": "Synth Chords", "Omnichord Sonic Strings (synth)": "Synth Strings",
+    "Mellotron M300 Strings": "M300 Strings", "E-Piano + Chorus": "E-Piano Chorus", "setBfree Organ (LV2)": "setBfree",
+    "ZynAddSubFX (LV2)": "Zyn", "Salamander Grand (SFZ)": "Salamander Grand", "TONE3000 NAM Rig": "TONE3000", "Your own chain": "Own chain",
+    "Clean + Chorus": "Clean Chorus", "Lead + Delay": "Lead Delay", "Bass DI + Comp": "Bass DI",
+}
+_SKIP_WORDS = re.compile(r"^(the|a|of|and|with|for|by|v\d+|lv2|vst3?|sfz|synth|example|kit|drumkit|library|pack|edition|free|demo)$", re.I)
+
+
+def short_title(name: str, kind: str = "") -> str:
+    """One or two words for a preset: the curated name, else the name without brackets, prefixes ("Arctic Pad:")
+    and filler words, cut to two words."""
+    if name in SHORT_TITLES:
+        return SHORT_TITLES[name]
+    text = re.sub(r"\(.*?\)|\[.*?\]", " ", name)
+    if ":" in text:
+        text = text.split(":", 1)[1]
+    text = re.sub(r"\s*[+·•|/]\s*", " ", text)
+    words = [w for w in text.split() if not _SKIP_WORDS.match(w)]
+    if len(words) > 2 and kind == "drums":
+        words = [w for w in words if w.lower() not in ("drums", "drum", "kit", "kits")] or words
+    if len(words) > 2 and kind == "keys":
+        words = [w for w in words if w.lower() not in ("piano", "keys", "keyboard")] or words
+    short = " ".join(words[:2]) if words else name
+    return short if len(short) <= 18 else short[:17].rstrip() + "…"
+
+
 def _normalise_kit(raw: dict, index: int, default_type: str = "drums") -> dict | None:
     """Validate one preset entry; returns None (and logs) if it is unusable."""
     if not isinstance(raw, dict):
@@ -328,6 +362,7 @@ def _normalise_kit(raw: dict, index: int, default_type: str = "drums") -> dict |
     kit.setdefault("midi_map", {})
     kit.setdefault("env", {})
     kit["id"] = kit.get("id") or slugify(kit["name"])
+    kit["short"] = str(kit.get("short") or short_title(str(kit["name"]), kit["type"]))
     kit["available"], kit["missing_hint"] = preset_availability(kit)
     return kit
 
@@ -438,6 +473,18 @@ def load_kits() -> list[dict]:
             n += 1
         seen.add(kit["id"])
         kits.append(kit)
+    # two presets with the same short name: the second and later ones get a word back from their full names
+    shorts: dict[str, int] = {}
+    for kit in kits:
+        shorts[kit["short"]] = shorts.get(kit["short"], 0) + 1
+    seen_short: dict[str, int] = {}
+    for kit in kits:
+        if shorts[kit["short"]] > 1:
+            n = seen_short.get(kit["short"], 0)
+            seen_short[kit["short"]] = n + 1
+            if n:
+                extra = [w for w in re.sub(r"[()\[\]]", " ", str(kit["name"])).split() if w.lower() not in kit["short"].lower().split()]
+                kit["short"] = f"{kit['short']} {extra[0]}" if extra else f"{kit['short']} {n + 1}"
     return kits
 
 

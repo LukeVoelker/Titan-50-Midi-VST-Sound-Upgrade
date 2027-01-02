@@ -348,10 +348,13 @@ STAGES = {
     "delay":  ("Delay", [r"calf.*VintageDelay", r"gx_digital_delay", r"gx_delay_stereo", r"gx_tubedelay"]),
     "verb":   ("Reverb", [r"calf.*Reverb$", r"urn:dragonfly:room", r"gx_zita_rev1", r"gx_reverb_stereo"]),
     "trem":   ("Tremolo", [r"gx_tremolo", r"calf.*Pulsator"]),
+    "flange": ("Flanger", [r"calf.*Flanger$", r"gx_flanger"]),
+    "phase":  ("Phaser", [r"calf.*Phaser$", r"gx_phaser"]),
 }
 TITLES = {("amp", "clean"): "Clean Amp", ("amp", "edge"): "Edge Amp", ("amp", "crunch"): "Crunch Amp", ("amp", "lead"): "Lead Amp",
-          ("delay", "slap"): "Slap Delay", ("ts", "push"): "TS push", ("ts", "crunch"): "TS crunch", ("ts", "lead"): "TS lead",
-          ("chorus", "warble"): "Warble", ("verb", "hall"): "Hall"}
+          ("amp", "fuzz"): "Fuzz Amp", ("delay", "slap"): "Slap Delay", ("delay", "analog"): "Analog Delay", ("ts", "push"): "TS push",
+          ("ts", "crunch"): "TS crunch", ("ts", "lead"): "TS lead", ("chorus", "warble"): "Warble", ("chorus", "wow"): "Wow",
+          ("verb", "hall"): "Hall", ("verb", "spring"): "Spring", ("verb", "touch"): "Room"}
 # How players set these (knob names are the plugins' LV2 symbols; values in the plugins' own units):
 #   Tube Screamer into an amp at the edge of breakup: low drive, level up - the classic way to push an amp into crunch;
 #   standalone crunch: drive two o'clock, level near unity. Edge-of-breakup amp: gain a third up, mids forward.
@@ -386,11 +389,71 @@ VOICES = {
     ("verb", "room"):   {"calf": {"decay_time": 1.6, "room_size": 1.0, "amount": 0.18, "dry": 1.0, "predelay": 15.0, "hf_damp": 5000.0, "bass_cut": 300.0, "treble_cut": 6000.0}},
     ("verb", "hall"):   {"calf": {"decay_time": 2.4, "room_size": 2.0, "amount": 0.22, "dry": 1.0, "predelay": 25.0, "hf_damp": 4500.0, "bass_cut": 300.0, "treble_cut": 6000.0}},
     ("trem", "sine"):   {"gx_tremolo": {"depth": 0.6, "freq": 5.0, "mode": 1.0, "dry_wet": 60.0}},
+    # a louder clean Fender: what a fuzz wants behind it
+    ("amp", "fuzz"):    {"gx_amp": {"PreGain": 3.0, "Distortion": 20.0, "Drive": 0.3, "model": 0.0, "t_model": 23.0, "c_model": 6.0, "Presence": 5.5,
+                                    "Bass": 0.5, "Middle": 0.5, "Treble": 0.5, "MasterGain": 1.0, "HIGHGAIN": 0.0}},
+    # a captured chorus pedal is only its preamp colour (a capture holds no movement): the movement comes from here
+    ("chorus", "ce"):   {"calf": {"mod_depth": 3.5, "mod_rate": 0.8, "amount": 0.5, "dry": 1.0, "voices": 2.0, "stereo": 120.0}},
+    ("chorus", "wow"):  {"calf": {"mod_depth": 2.0, "mod_rate": 0.6, "amount": 0.3, "dry": 1.0, "voices": 2.0}},
+    ("flange", "classic"): {"calf": {"min_delay": 0.5, "mod_depth": 5.0, "mod_rate": 0.3, "feedback": 0.55, "amount": 0.7, "dry": 1.0, "stereo": 90.0}},
+    ("phase", "classic"): {"calf": {"base_freq": 800.0, "mod_depth": 5000.0, "mod_rate": 0.4, "feedback": 0.4, "stages": 6.0, "amount": 0.7, "dry": 1.0}},
+    ("delay", "analog"): {"calf": {"timing": 1.0, "ms": 420.0, "feedback": 0.35, "amount": 0.3, "dry": 1.0, "medium": 2.0, "mix_mode": 0.0, "width": 0.0}},
+    ("verb", "spring"): {"calf": {"decay_time": 1.3, "room_size": 0.0, "amount": 0.35, "dry": 1.0, "predelay": 0.0, "hf_damp": 3500.0, "bass_cut": 250.0,
+                                  "treble_cut": 5000.0, "diffusion": 0.7}},
+    ("verb", "touch"):  {"calf": {"decay_time": 1.3, "room_size": 1.0, "amount": 0.12, "dry": 1.0, "predelay": 12.0, "hf_damp": 5000.0, "bass_cut": 300.0,
+                                  "treble_cut": 6000.0}},
 }
-# what a captured pedal wants behind it: drives and fuzzes an amp at the edge of breakup, everything else a clean one
-AMP_FOR_FAMILY = {"drive": "edge", "boost": "edge", "fuzz": "edge"}
-# how hard the capture is hit (the block's input gain, 0.5 = as captured): drives and fuzzes harder, like a Strat turned up
-INPUT_FOR_FAMILY = {"drive": 0.62, "boost": 0.58, "fuzz": 0.62, "lofi": 0.55, "amp": 0.55, "rig": 0.52}
+# what each kind of captured pedal gets around it: (the amp behind it, stages after the amp, how hard the capture is
+# hit: the block's input gain, 0.5 = as captured). Captures hold no movement and no echo, so a captured chorus,
+# flanger, phaser or delay pedal is its preamp colour plus the real effect after it.
+FAMILY_TREATMENT = {
+    "drive":   ("edge",   [], 0.62),
+    "boost":   ("crunch", [], 0.58),
+    "fuzz":    ("fuzz",   [], 0.66),
+    "comp":    ("clean",  ["delay:slap", "verb:touch"], 0.5),
+    "chorus":  ("clean",  ["chorus:ce", "verb:touch"], 0.52),
+    "flanger": ("clean",  ["flange:classic"], 0.52),
+    "phaser":  ("clean",  ["phase:classic"], 0.52),
+    "tape":    ("clean",  ["chorus:subtle", "verb:touch"], 0.55),
+    "delay":   ("clean",  ["delay:analog"], 0.55),
+    "reverb":  ("clean",  ["verb:spring"], 0.52),
+    "filter":  ("clean",  [], 0.55),                # the envelope filter goes between the capture and the amp
+    "lofi":    ("clean",  ["chorus:wow"], 0.55),    # the amp first, the machine after it, a little wow
+    "other":   ("clean",  [], 0.5),
+}
+AMP_FOR_FAMILY = {k: v[0] for k, v in FAMILY_TREATMENT.items()}
+INPUT_FOR_FAMILY = {k: v[2] for k, v in FAMILY_TREATMENT.items()}
+INPUT_FOR_FAMILY.update({"amp": 0.55, "rig": 0.52})
+
+# short names for the list: the gear's own name in one or two words (his library first, then a general rule)
+SHORT_NAMES = [
+    (r"king of tone", "King of Tone"), (r"\bsd-?1\b", "SD-1"), (r"\bce[- ]?2w?\b|ce-2", "CE-2w"), (r"\bce[- ]?1\b|\bce1\b", "CE-1"),
+    (r"cali76", "Cali76"), (r"centaur|klon", "Centaur"), (r"\bdeco\b", "Deco"), (r"shoe gazer", "Shoe Gazer"), (r"dm-?2w", "DM-2w"),
+    (r"donner|echo square", "Donner"), (r"stage king", "Stage King"), (r"echolette", "Echolette"), (r"echosonic", "Echosonic"),
+    (r"mistress", "Mistress"), (r"tube screamer clone|ts-?9\b", "TS clone"), (r"ts-?808|tubescreamer 808|808", "TS808"),
+    (r"texas flood|jahn custom", "Texas Flood"), (r"lady ?bug", "LadyBug"), (r"mf delay|minifooger", "MF Delay"), (r"mf-?101", "MF-101"),
+    (r"orange burst|orange explosion|awkward mods", "Orange Burst"), (r"panasonic|rr-qr", "Panasonic"), (r"5150", "5150"), (r"plasma", "Plasma"),
+    (r"atlas", "Atlas"), (r"sr-?300", "SR-300"), (r"\bporta\b", "Porta"), (r"tascam 414|\b414\b", "Tascam 414"), (r"\bva-?2\b", "VA-2"),
+    (r"twin reverb|\btwin\b|red.?face", "Twin"), (r"bright thick", "Bright Thick"), (r"bright pushed", "Bright Pushed"),
+    (r"girth thick", "Girth Thick"), (r"\bbright\b", "Bright"), (r"\bgirth\b", "Girth"),
+]
+BRAND_WORDS = re.compile(r"^(boss|ibanez|electro-?harmonix|ehx|analogman|behringer|gamechanger|audio|strymon|moog|jahn|custom|devi|ever|fx|"
+                         r"awkward|mods|modded|caline|souce|source|tascam|panasonic|standard|peavey|yamaha|fender|ray|butts|digitech|mxr|"
+                         r"dunlop|keeley|wampler|jhs|walrus|earthquaker|zvex|fulltone|xotic|marshall|vox|mesa|laney|clone|style|pedal|"
+                         r"digital|voice|recorder|mini|studio|preamp|super|deluxe|compact|late|60s|70s|1970s|1990|reel-to-reel|mkii|mk2|"
+                         r"block|letter|the|a|of|and|on|in)$", re.I)
+
+
+def short_name(cap: "Capture") -> str:
+    """One or two words that name the gear: "SD-1", "Texas Flood", "Bright Thick"."""
+    text = f"{cap.model} {cap.stem} {cap.make}".lower()
+    for rx, name in SHORT_NAMES:
+        if re.search(rx, text):
+            return name
+    words = [w for w in re.split(r"[\s/,()]+", re.sub(r"\(.*?\)|\[.*?\]", " ", cap.label)) if w and not BRAND_WORDS.match(w)]
+    if not words:
+        words = cap.label.split()
+    return " ".join(words[:2]) or cap.stem[:14]
 
 
 def split_stage(spec: str) -> tuple[str, str]:
@@ -498,12 +561,19 @@ def recipes(caps: list[Capture], small: bool = True) -> list[Recipe]:
     cab_ir = None if small else _cab_ir(caps)
     seen_slugs: set[str] = set()
 
+    seen_names: set[str] = set()
+
     def add(r: Recipe) -> None:
         base, n = r.slug, 2
         while r.slug in seen_slugs:
             r.slug = f"{base}-{n}"
             n += 1
         seen_slugs.add(r.slug)
+        base_name, n = r.name, 2
+        while r.name in seen_names:
+            r.name = f"{base_name} {n}"
+            n += 1
+        seen_names.add(r.name)
         out.append(r)
 
     def block(c: Capture, mix: float = 1.0, push: float = 0.0) -> dict:
@@ -517,31 +587,39 @@ def recipes(caps: list[Capture], small: bool = True) -> list[Recipe]:
         rep = representative(members)
         kind = rep.kind
         label = rep.label or rep.stem
+        name = short_name(rep)
         if kind == "rig":
-            add(Recipe(f"{label}", slugify(f"nam-{label}"), rep.family, key, [block(rep)], slot="rig",
-                       note="amp and cabinet in one capture"))
+            add(Recipe(name, slugify(f"nam-{name}"), rep.family, key, [block(rep)], slot="rig",
+                       note=f"{label}: amp and cabinet in one capture"))
         elif kind == "amp":
             cab = "cab:marshall" if re.search(r"5150|marshall|jcm|plexi|mesa|rectifier|engl|high.?gain", f"{rep.stem} {rep.model}", re.I) else "cab:twin"
             if cab_ir is not None:
-                add(Recipe(f"{label} + cab", slugify(f"nam-{label}-cab"), "amp", key, [block(rep), block(cab_ir)], slot="amp"))
+                add(Recipe(name, slugify(f"nam-{name}-cab"), "amp", key, [block(rep), block(cab_ir)], slot="amp", note=f"{label} head into the folder's cabinet IR"))
             else:
-                add(Recipe(f"{label} + cab", slugify(f"nam-{label}-cab"), "amp", key, [block(rep)], after=[cab], slot="amp"))
+                add(Recipe(name, slugify(f"nam-{name}-cab"), "amp", key, [block(rep)], after=[cab], slot="amp", note=f"{label} head into a Guitarix cabinet"))
         elif kind == "pedal" and rep.family == "lofi":
             # tape machines, voice recorders, cassette decks: the amp goes in first, the capture colours the result
+            voice, extras, _gain = FAMILY_TREATMENT["lofi"]
             if rig_for_pedals is not None:
-                add(Recipe(f"{rig_for_pedals.model} → {label} (lo-fi)", slugify(f"nam-lofi-{label}"), "lofi", key,
-                           [block(rig_for_pedals), block(rep)], slot="pedal"))
+                add(Recipe(name, slugify(f"nam-lofi-{name}"), "lofi", key, [block(rig_for_pedals), block(rep)], after=list(extras),
+                           slot="pedal", note=f"{rig_for_pedals.model} into the captured {label}"))
             else:
-                add(Recipe(f"Clean Amp → {label} (lo-fi)", slugify(f"nam-lofi-{label}"), "lofi", key, [block(rep)],
-                           before=["amp:clean"], slot="pedal"))
+                add(Recipe(name, slugify(f"nam-lofi-{name}"), "lofi", key, [block(rep)], before=[f"amp:{voice}"], after=list(extras),
+                           slot="pedal", note=f"a clean amp into the captured {label}, a little wow after"))
         elif kind == "pedal":
+            voice, extras, _gain = FAMILY_TREATMENT.get(rep.family, FAMILY_TREATMENT["other"])
+            after_t3k = (["filter:funk"] if rep.family == "filter" else [])
             if rig_for_pedals is not None:
-                add(Recipe(f"{label} → {rig_for_pedals.model}", slugify(f"nam-{label}"), rep.family, key,
-                           [block(rep), block(rig_for_pedals)], slot="pedal"))
+                add(Recipe(name, slugify(f"nam-{name}"), rep.family, key, [block(rep), block(rig_for_pedals)], after=after_t3k + list(extras),
+                           slot="pedal", note=f"{label} into the {rig_for_pedals.model} capture"))
             else:
-                voice = AMP_FOR_FAMILY.get(rep.family, "clean")
-                add(Recipe(f"{label} → {'Edge' if voice == 'edge' else 'Clean'} Amp", slugify(f"nam-{label}"), rep.family, key, [block(rep)],
-                           after=[f"amp:{voice}"], slot="pedal", note="an amp at the edge of breakup: the pedal pushes it" if voice == "edge" else ""))
+                amp_words = {"edge": "an amp at the edge of breakup - the pedal pushes it", "crunch": "a crunch amp, the boost on top",
+                             "fuzz": "a loud clean Fender, the fuzz's favourite", "clean": "a clean amp"}[voice]
+                tail = {"chorus": ", the chorus movement after it", "flanger": ", the flange after it", "phaser": ", the phase after it",
+                        "delay": ", an analog-style echo after it", "reverb": ", a spring after it", "comp": ", slap and a little room",
+                        "tape": ", a touch of double-tracking", "filter": " after the envelope filter"}.get(rep.family, "")
+                add(Recipe(name, slugify(f"nam-{name}"), rep.family, key, [block(rep)], after=after_t3k + [f"amp:{voice}"] + list(extras),
+                           slot="pedal", note=f"{label} into {amp_words}{tail}"))
         # cabinet and room impulses are not presets of their own
 
     # ---- the Tom Misch boards: compressor -> (drive / octave / filter) -> Fender -> cab -> modulation -> delay -> reverb

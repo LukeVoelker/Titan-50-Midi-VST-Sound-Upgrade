@@ -318,13 +318,21 @@ the note, the cents and the nearest string. It runs next to the playing rig, so 
 anything. (The first version hosted the x42 Tuna plugin in jalv; jalv's console build only prints while a plugin
 window is open, so it never worked on the kiosk.)
 
+## Short names, everywhere
+
+The lists and the top bar show every preset as one or two words (`config.short_title`: a curated list for the
+built-in presets, else the name without brackets, prefixes and filler words, cut to two); the full name stays in
+kits.json, in dialogs and in the logs. Two presets that would share a short name get one word of their full name
+back. The capture presets are named after the gear itself ("SD-1", "Texas Flood", "Bright Thick").
+
 ## Looper, layers and the demo recorder
 
 **Record page takes play back the moment they end.** An open-ended take (the Record page, unlike a loop layer of a
 fixed length) is written to disk as it is recorded and, since 2027-01-02, mirrored in RAM at the same time (up to
 twenty minutes a take); when it ends the engine plays it from that mirror at once, and every later take stacks on
 top while the earlier ones play, the way layered voice memos work. Before this the finished take was saved and
-listed but never loaded for playback until the piece was opened again. The metronome's sound is in the page's
+listed but never loaded for playback until the piece was opened again. While a piece has layers its bars, tempo and signature are fixed (the layers were cut to them); the Settings
+dialog greys those buttons out and says so in its header, and *New* starts a fresh piece. The metronome's sound is in the page's
 *Settings* dialog under *Click*: the *Tone* button cycles woodblock, claves, cowbell, hi-hat, clap, triangle and
 sticks (heard as you tap), and − / + set its volume; the count-in length and whether the click plays while
 recording and while the loop plays are next to it. The click is a small FluidSynth of its own (16 voices, no
