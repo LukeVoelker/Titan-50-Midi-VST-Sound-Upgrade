@@ -2706,6 +2706,13 @@ class MainWindow(QMainWindow):
         self.library.imported.connect(self.on_library_imported)
         self.library.failed.connect(self.on_library_failed)
         QTimer.singleShot(12000, self.library.start)
+        ver = updates.version_string()
+        if self.settings.get("library_scanned_version") != ver:
+            # a new version: one full scan of the Library by itself, so a change in how presets are made reaches the
+            # folders that were copied in earlier (the watcher alone only sees folders that changed)
+            self.settings["library_scanned_version"] = ver
+            config.save_settings(self.settings)
+            QTimer.singleShot(25000, lambda: self.library.rescan(force=True))
         # over-the-air updates: is GitHub ahead of what is installed? (45 s after start, then hourly)
         self.updates.result.connect(self.on_update_check)
         self._update_toast_pending = False
