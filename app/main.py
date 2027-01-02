@@ -3871,7 +3871,8 @@ class MainWindow(QMainWindow):
             self.toast("Load a plugin preset first (TONE3000, Decent Sampler, AVL drums…)")
             return
         if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and not config.DEMO:
-            self.toast("Plugin windows need the X11 screen system: Settings → System check explains the switch", 6000)
+            self.toast("Plugin windows need the rebuilt Cage screen system (Settings → System check, the 'plugin windows' row); "
+                       "Software update builds it", 7000)
             return
         if minutes is None and not plugin_window.bar_possible():
             choice = ConfirmDialog.ask(
