@@ -15,3 +15,6 @@ tests/sim/sim-state.json*
 
 # parallel worker checkouts made by the coding assistant
 .claude/worktrees/
+
+# Windows demo launcher (windows/SoundJam.cmd): its own Python environment
+venv-win/

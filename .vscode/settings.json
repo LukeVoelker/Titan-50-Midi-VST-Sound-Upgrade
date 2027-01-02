@@ -1,0 +1,10 @@
+{
+  // Task Buttons (spencerwmiles.vscode-task-buttons): the status-bar buttons that run the tasks in tasks.json
+  "VsCodeTaskButtons.showCounter": false,
+  "VsCodeTaskButtons.tasks": [
+    { "label": "$(play) SoundJam", "task": "SoundJam", "tooltip": "Start SoundJam in a window (demo mode)" },
+    { "label": "$(device-desktop) 7-inch", "task": "SoundJam 7-inch", "tooltip": "SoundJam at 1024x600" },
+    { "label": "$(debug-stop)", "task": "Stop SoundJam", "tooltip": "Close the SoundJam window" },
+    { "label": "$(beaker)", "task": "SoundJam tests", "tooltip": "Run the test suites" }
+  ]
+}
