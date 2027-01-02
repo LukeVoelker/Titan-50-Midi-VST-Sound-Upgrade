@@ -456,7 +456,7 @@ class CpuWatch(unittest.TestCase):
         from engine_manager import EngineManager, EngineState
         import config
         settings = config.load_settings()
-        settings["latency_frames"], settings["latency_by_kit"] = 128, {}
+        settings["latency_frames"], settings["latency_by_kit"], settings["latency_auto"] = 128, {}, True
         em = EngineManager(settings)
         em._kit = {"name": "NAM Rig", "engine": "carla", "audio_in": "guitar", "latency": 256}
         em.status.state = EngineState.RUNNING

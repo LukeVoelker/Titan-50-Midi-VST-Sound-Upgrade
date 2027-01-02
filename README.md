@@ -40,7 +40,7 @@ keyboard, and runs **guitar pedal / amp chains** from a USB guitar interface.
 * **Favourites**: star any preset; the Titan's kit buttons (MIDI program change) pick them in your order.
 * **Tuner** tab, a blinking **MIDI socket** that goes solid when a device is connected, **Wi-Fi** from the panel
   (a Settings row with the network and signal, a chooser, the password on the screen) and signal bars at the top right.
-* **Tuner** in the guitar pane (x42 Tuna through jalv, fed from the guitar interface).
+* **Tuner** in the guitar pane and as a tab (SoundJam's own pitch tracker on a capture of the guitar interface).
 * Grid or **list view** of each library with move up / move down to organise sounds; the order is saved.
 * Output: Settings → *Audio output* - **NUC 3.5 mm jack** (the default), **auto** (the jack when something is plugged into it, else the screen's speakers over HDMI; the sense of the route that is playing decides, checked every few seconds; a jack without sense counts as plugged), **Screen speakers (HDMI)**, **Jack + screen speakers together** (a combined PipeWire output, `config/pipewire/30-soundjam-both.conf`, one block of extra delay on that output), or the Titan 50's USB audio. The System check lists the outputs with their jack sense.
 * **Mellotron** tapes (free Plogue sforzatron / Taijiguy M400 library) and **Omnichord** voices
@@ -311,9 +311,12 @@ root helper is `kiosk/soundjam-wifi` (netplan + wpa_supplicant; `iw` for the sca
 
 ## Tuner
 
-Guitar page → **Tuner** in the side panel: the x42 *Tuna* pitch tracker runs in `jalv`, linked straight from the
-guitar interface (in parallel with the rig, so you can keep the amp on), and the panel shows the note, the cents
-needle (green within 5 cents), the frequency and the nearest string. **Done tuning** gives the panel back to the rig.
+Guitar page → **Tuner** in the side panel, or the **Tuner** tab: SoundJam records the guitar interface with
+`pw-cat` (one channel, 20 ms blocks) and finds the pitch itself - a normalised autocorrelation on a 4096-sample
+window, the earliest clear peak so the fundamental wins over its sub-octaves, ten readings a second - then shows
+the note, the cents and the nearest string. It runs next to the playing rig, so you can tune without switching
+anything. (The first version hosted the x42 Tuna plugin in jalv; jalv's console build only prints while a plugin
+window is open, so it never worked on the kiosk.)
 
 ## Looper, layers and the demo recorder
 

@@ -28,12 +28,21 @@ class Pitch(unittest.TestCase):
         self.assertEqual(tuner.nearest_string(330.0), "e")
         self.assertEqual(tuner.nearest_string(0), "")
 
-    def test_parse_jalv_lines(self):
-        self.assertEqual(tuner.parse_line("freq_out = 329.631"), ("freq_out", 329.631))
-        self.assertEqual(tuner.parse_line("cent = -12.5"), ("cent", -12.5))
-        self.assertEqual(tuner.parse_line("strobe=1e-3"), ("strobe", 0.001))
-        self.assertIsNone(tuner.parse_line("Plugin:       http://gareus.org/oss/lv2/tuna#one"))
-        self.assertIsNone(tuner.parse_line(""))
+    def test_detect_pitch_on_strings(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(4096) / rate
+        for name, f0 in tuner.GUITAR_STRINGS:
+            # a plucked-string-like tone: fundamental plus weaker harmonics, a little noise
+            x = (np.sin(2 * np.pi * f0 * t) + 0.5 * np.sin(2 * np.pi * 2 * f0 * t) + 0.3 * np.sin(2 * np.pi * 3 * f0 * t)
+                 + 0.01 * np.random.default_rng(1).standard_normal(t.size)) * 0.1
+            got = tuner.detect_pitch(x, rate)
+            self.assertLess(abs(1200 * np.log2(got / f0)), 3.0, f"{name}: {got:.2f} Hz for {f0}")
+        self.assertEqual(tuner.detect_pitch(np.zeros(4096), rate), 0.0, "silence")
+        self.assertEqual(tuner.detect_pitch(0.0005 * np.random.default_rng(2).standard_normal(4096), rate), 0.0, "noise floor")
+        loud_second = 0.1 * (0.4 * np.sin(2 * np.pi * 110 * t) + np.sin(2 * np.pi * 220 * t))
+        got = tuner.detect_pitch(loud_second, rate)
+        self.assertLess(abs(1200 * np.log2(got / 110.0)), 5.0, "a louder second harmonic still reads as the fundamental")
 
     def test_reading(self):
         r = tuner.Reading(246.94, 1.0)

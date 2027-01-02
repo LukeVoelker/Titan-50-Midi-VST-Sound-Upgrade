@@ -2071,7 +2071,6 @@ class SettingsPage(QWidget):
         self.r_lat_drums = add(left, SettingRow("Drums block size", lambda: self._pick_type_latency("drums")))
         self.r_lat_keys = add(left, SettingRow("Keys block size", lambda: self._pick_type_latency("keys")))
         self.r_lat_guitar = add(left, SettingRow("Guitar block size", lambda: self._pick_type_latency("guitar")))
-        self.r_lat_auto = add(left, SettingRow("Raise the samples (128 → 256) of a preset that cannot keep up", lambda: self._flip("latency_auto", self.r_lat_auto), toggle=True))
         self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
         self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
         self.r_vis = add(left, SettingRow("Kit and keyboard picture", lambda: (self._flip("show_visualizer", self.r_vis), win.apply_visualizer()), toggle=True))
@@ -2109,12 +2108,23 @@ class SettingsPage(QWidget):
 
     # ---- values ------------------------------------------------------------
     def _sink_entries(self) -> list[tuple[str, str]]:
-        entries = [("auto", "Jack when plugged, else screen speakers"), ("analog", "NUC 3.5 mm jack"),
-                   ("hdmi", "Screen speakers (HDMI)"), ("both", "Jack + screen speakers together"), ("titan", "Titan 50 USB")]
-        for _id, name, desc in self.win.engine.known_sinks()[:4]:
+        """The NUC's jack first; the screen-speaker modes only when PipeWire shows an HDMI output next to the
+        jack (one sound card offers analog or HDMI, not both, unless its profile exposes every output)."""
+        known = self.win.engine.known_sinks()
+        hdmi = any("hdmi" in name.lower() for _id, name, _desc in known)
+        entries = [("analog", "NUC 3.5 mm jack")]
+        if hdmi:
+            entries += [("auto", "Jack when plugged, else screen speakers"), ("hdmi", "Screen speakers (HDMI)"),
+                        ("both", "Jack + screen speakers together")]
+        entries.append(("titan", "Titan 50 USB"))
+        for _id, name, desc in known[:4]:
             if name == "soundjam_both" or "pci-" in name:
                 continue                                   # the modes above cover the NUC's own outputs
             entries.append((name, (desc or name)[:34]))
+        current = self.win.settings.get("audio_output", "analog")
+        if current not in dict(entries) and current in ("auto", "hdmi", "both"):
+            entries.insert(1, (current, {"auto": "Jack when plugged, else screen speakers", "hdmi": "Screen speakers (HDMI)",
+                                         "both": "Jack + screen speakers together"}[current] + " (no HDMI output now)"))
         return entries
 
     def refresh(self) -> None:
@@ -2125,7 +2135,6 @@ class SettingsPage(QWidget):
         self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")
         self.r_kbdrums.set_value("simple layout · every octave" if s.get("keyboard_drums", "simple") == "simple" else "GM notes as sent")
         self._refresh_latency_rows()
-        self.r_lat_auto.set_on(bool(s.get("latency_auto", True)))
         self.r_fx.set_value(fxchain.describe_master(s))
         self.r_autoload.set_on(s.get("autoload_last_kit", True))
         self.r_vis.set_on(s.get("show_visualizer", True))
@@ -3025,7 +3034,7 @@ class MainWindow(QMainWindow):
         if self.tuner.running:
             return
         if not self.tuner.available:
-            self.toast("Tuner needs jalv and x42-plugins (setup.sh installs them)", 4000)
+            self.toast("Tuner needs pw-cat and numpy (setup.sh installs them)", 4000)
             return
         if self.tuner.start():
             self._tuner_page_started = True
@@ -3966,7 +3975,7 @@ class MainWindow(QMainWindow):
             self.chain_visualizer.tuner_btn.setText("Tuner")
             return
         if not self.tuner.available:
-            self.toast("Tuner needs jalv and x42-plugins (setup.sh installs them)", 4000)
+            self.toast("Tuner needs pw-cat and numpy (setup.sh installs them)", 4000)
             return
         if self.tuner.start():
             self.vis_stack.setCurrentIndex(3)

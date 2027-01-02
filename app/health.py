@@ -38,7 +38,6 @@ TOOLS = [
     ("drumgizmo", "DRSKit and Crocell drum kits", "warn"),
     ("carla-single", "plugins: TONE3000, MT Power Drum Kit, Omni-84, Decent Sampler", "warn"),
     ("carla-rack", "guitar chains and the live master effects", "warn"),
-    ("jalv", "the guitar tuner", "warn"),
     ("ffmpeg", "FLAC export and the startup song", "warn"),
     ("rsync", "USB import", "warn"),
     ("git", "updates", "warn"),

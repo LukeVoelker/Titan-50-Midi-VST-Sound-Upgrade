@@ -97,7 +97,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
                                     # on a small CPU; or one of LATENCY_CHOICES
     "sample_rate": 48000,
     "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
-    "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
+    "latency_auto": False,          # the block size never changes by itself (the CPU watch still says when a preset is too heavy)
+    "latency_auto_off_once": False,
     # Fixed on the NUC's 3.5 mm jack ("analog"); "titan" or an explicit PipeWire
     # node.name are still accepted in settings.json for other setups.
     "audio_output": "analog",
@@ -260,6 +261,9 @@ def load_settings() -> dict[str, Any]:
         merged["audio_output"] = "analog"                   # that move silenced a jack whose sense said "nothing plugged in"
     merged["audio_output_auto_once"] = True
     merged["audio_output_auto_undone"] = True
+    if not merged.get("latency_auto_off_once"):
+        merged["latency_auto"] = False                      # the automatic step-up was taken out of Settings (the user's call)
+        merged["latency_auto_off_once"] = True
     if merged.get("startup_sound_volume") == 0.5:          # the old default, saved into every settings.json: too loud
         merged["startup_sound_volume"] = DEFAULT_SETTINGS["startup_sound_volume"]
     if (merged.get("sfizz") or {}).get("preload_size") in (8192, 16384):   # the old defaults, saved: the new ones drop out less
