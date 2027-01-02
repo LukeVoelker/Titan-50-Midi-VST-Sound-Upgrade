@@ -312,7 +312,7 @@ class Failures(SimBase):
         pump(self.engine, 1.0)
         self.assertEqual(self.engine.status.state, em.EngineState.FAILED)
         self.assertEqual(len(restarts), 3, restarts)
-        self.assertIn("(3/3)", restarts[-1])
+        self.assertIn("restarting (3)", restarts[-1])          # the third quick restart; the next waits 30 s (recovery back-off)
 
     def test_missing_file_is_reported_before_spawn(self):
         em.SIM_ENGINES = None
@@ -396,7 +396,7 @@ class Routing(SimBase):
         self.assertIn("14 engine channels summed", self.engine.status.warning)
         # the command line is what DrumGizmo expects
         cmd = self.engine.recent_log()[0]
-        self.assertIn(f"-i jackmidi -I midimap={fake_file('midimap.xml')} -o jackaudio -s -S limit=768M,chunk_size=1024", cmd)
+        self.assertIn(f"-i jackmidi -I midimap={fake_file('midimap.xml')} -o jackaudio -s -S limit=1536M,chunk_size=2048", cmd)
 
     def test_router_port_appearing_late_is_linked_by_health_check(self):
         pwsim.set_knob("router_port", False, STATE)
@@ -551,7 +551,7 @@ class ChainsAndGuitar(SimBase):
             # off: back to a direct engine -> sink link
             self.engine.set_master_fx("off")
             self.assertTrue(wait_for(lambda: ("SoundJam_Sampler:left", "titan:playback_FL") in pwsim.describe_links(STATE)
-                                     and len(self.engine._procs) == 1, timeout=10, engine=self.engine))
+                                     and len(self.engine._procs) == 1 and self.engine.status.fx == "", timeout=10, engine=self.engine))
             self.assertEqual(self.engine.status.fx, "")
             self.assertEqual(self.settings["master_fx"], "off")
         finally:
