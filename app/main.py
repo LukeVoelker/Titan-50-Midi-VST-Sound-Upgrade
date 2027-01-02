@@ -1754,7 +1754,7 @@ class MonitorPage(QWidget):
             return
         if config.update_kit_midi_notes(kit["id"], self.map_in, self.map_out):
             kit.setdefault("midi_map", {}).setdefault("notes", {})[str(self.map_in)] = self.map_out
-            self.win.router.set_map(kit["midi_map"])
+            self.win.router.set_map(kit["midi_map"], kit.get("type", "drums"))
             self.win.toast(f"Saved: {self.map_in} → {self.map_out}")
         else:
             self.win.toast("Could not write kits.json")
@@ -1765,7 +1765,7 @@ class MonitorPage(QWidget):
             return
         if config.update_kit_midi_notes(kit["id"], self.map_in, None):
             kit.get("midi_map", {}).get("notes", {}).pop(str(self.map_in), None)
-            self.win.router.set_map(kit.get("midi_map"))
+            self.win.router.set_map(kit.get("midi_map"), kit.get("type", "drums"))
             self.map_out = self.map_in
             self._update_labels()
             self.win.toast(f"Mapping for {self.map_in} removed")
@@ -2040,6 +2040,7 @@ class SettingsPage(QWidget):
         left = column("Sound and instrument")
         self.r_output = add(left, SettingRow("Audio output", self._pick_sink))
         self.r_midi = add(left, SettingRow("MIDI input", self._pick_midi))
+        self.r_kbdrums = add(left, SettingRow("Keyboard plays drums", self._pick_keyboard_drums))
         self.r_latency = add(left, SettingRow("Latency", self._pick_latency))
         self.r_fx = add(left, SettingRow("Master effects", lambda: win.show_page("fx")))
         self.r_autoload = add(left, SettingRow("Load the last preset at start", lambda: self._flip("autoload_last_kit", self.r_autoload), toggle=True))
@@ -2089,6 +2090,7 @@ class SettingsPage(QWidget):
         self.r_output.set_value(dict(self._sink_entries()).get(current, str(current)))
         exact = s.get("midi_input_exact") or ""
         self.r_midi.set_value((exact.split(":")[0] if ":" in exact else exact) if exact else "all devices (auto)")
+        self.r_kbdrums.set_value("simple layout · every octave" if s.get("keyboard_drums", "simple") == "simple" else "GM notes as sent")
         frames = int(s.get("latency_frames", 128))
         self.r_latency.set_value(f"{frames} samples · {frames / s.get('sample_rate', 48000) * 1000:.1f} ms")
         self.r_fx.set_value(fxchain.describe_master(s))
@@ -2157,6 +2159,15 @@ class SettingsPage(QWidget):
         key = ListDialog.pick(self.win, "MIDI input", opts, self.win.settings.get("midi_input_exact") or "")
         if key is not None:
             self.win.router.set_input_selection(key)
+            config.save_settings(self.win.settings)
+            self.refresh()
+
+    def _pick_keyboard_drums(self) -> None:
+        key = ListDialog.pick(self.win, "A drum kit from the keyboard", [
+            ("Simple layout: C kick · D snare · E F hats · G A B toms · black keys clap rim crash ride", "simple"),
+            ("General MIDI: the notes as the keyboard sends them", "gm")], self.win.settings.get("keyboard_drums", "simple"))
+        if key is not None:
+            self.win.settings["keyboard_drums"] = key
             config.save_settings(self.win.settings)
             self.refresh()
 
@@ -2478,13 +2489,16 @@ class MainWindow(QMainWindow):
         enginemod.SAFE_MODE = bool(self.safe_mode)
         self.app_error.connect(lambda msg: self.toast("Something went wrong, SoundJam goes on: " + msg, 6000))
         recovery.install_excepthook(self.app_error.emit)
-        wd_ms = recovery.watchdog_interval_ms()
-        if wd_ms:                                           # "the screen is not frozen" for systemd's watchdog
-            self._wd_timer = QTimer(self)
-            self._wd_timer.setInterval(wd_ms)
-            self._wd_timer.timeout.connect(lambda: recovery.sd_notify("WATCHDOG=1"))
-            self._wd_timer.start()
-            recovery.sd_notify("WATCHDOG=1")
+        # "the UI thread is alive": a heartbeat file every 20 s; the kiosk's main process (kiosk/supervise.py) feeds
+        # systemd's watchdog while it is fresh (its own pings would be ignored: the app is not in the unit's cgroup)
+        self._hb_timer = QTimer(self)
+        self._hb_timer.setInterval(recovery.HEARTBEAT_S * 1000)
+        self._hb_timer.timeout.connect(recovery.heartbeat)
+        if not config.DEMO and sys.platform.startswith("linux"):
+            self._hb_timer.start()
+            recovery.heartbeat()
+            log.info("heartbeat: %s every %d s (watchdog %s)", recovery.heartbeat_path(), recovery.HEARTBEAT_S,
+                     f"{recovery.watchdog_usec() // 1000000} s" if recovery.watchdog_usec() else "not set in this environment")
         self._display_watch = recovery.DisplayWatch(recovery.connectors())
         self._display_timer = QTimer(self)
         self._display_timer.setInterval(10000)
@@ -2766,6 +2780,9 @@ class MainWindow(QMainWindow):
         if kit is not None and kit.get("available", True):
             self._splash(0.5, f"Loading {kit['name']}")
             QTimer.singleShot(900, lambda: self.select_kit(kit, user_tap=False))
+            # the screen is ready as soon as the kit is *loading* (its button spins): a big DrumGizmo or plugin kit
+            # takes 20-60 s and the loading bar used to sit at 95 % all that time
+            QTimer.singleShot(1600, lambda: self._splash(1.0, "Ready"))
         else:
             QTimer.singleShot(1200, lambda: self._splash(1.0, "Ready"))
         if self.splash is None:
@@ -3053,7 +3070,7 @@ class MainWindow(QMainWindow):
         if user_tap and self.settings.get("startup_sound_stop_on_tap", False):
             self.stop_startup_sound()
         self.router.all_notes_off()
-        self.router.set_map(kit.get("midi_map"))
+        self.router.set_map(kit.get("midi_map"), kit.get("type", "drums"))
         self._sync_looper_kit(kit)
         by_type = self.settings.setdefault("last_kit_by_type", {})
         if by_type.get(kit.get("type", "drums")) != kit["id"]:
@@ -3935,7 +3952,7 @@ def main() -> int:
                 pass
         if win.settings.get("startup_sound_stop_on_show", True):
             win.stop_startup_sound()
-    QTimer.singleShot(400, end_presplash)
+    QTimer.singleShot(1500, end_presplash)             # the app's own splash is on screen for sure by then: no black frame
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     if hasattr(signal, "SIGTERM"):
         # close the window properly (engines, looper, tracks engine stopped) instead of a bare quit

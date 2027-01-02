@@ -67,6 +67,23 @@ handover_splash() {
 if [ "${TOUCHRESET:-1}" = "1" ] && [ -x /usr/local/bin/soundjam-touchreset ]; then
     sudo -n /usr/local/bin/soundjam-touchreset 2>&1 | while read -r line; do log "touchreset: $line"; done
 fi
+# The compositor needs the session on console 1 to be the active one; after an update typed on console 2 it is
+# not, Cage waits ten seconds for it and gives up ("Timeout waiting session to become active"). Switch first.
+ensure_vt1() {
+    if [ "$(cat /sys/class/tty/tty0/active 2>/dev/null)" != "tty1" ]; then
+        sudo -n /usr/bin/chvt 1 2>/dev/null || chvt 1 2>/dev/null || true
+        sleep 0.3
+    fi
+}
+# The main process of the service: kiosk/supervise.py runs the compositor as its child, feeds systemd's watchdog
+# while the app's heartbeat is fresh, and on a stop ends the app before the compositor (a clean exit, not an abort).
+SUPERVISE=("$APP_DIR/kiosk/supervise.py")
+supervise() {
+    if [ -f "${SUPERVISE[0]}" ] && command -v python3 >/dev/null 2>&1; then
+        exec python3 "${SUPERVISE[0]}" -- "$@"
+    fi
+    exec "$@"
+}
 run_cage() {
     export XDG_SESSION_TYPE=wayland
     export WLR_LIBINPUT_NO_DEVICES=1          # start even if the touch panel is not plugged in yet
@@ -74,9 +91,10 @@ run_cage() {
     export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
     [ -n "${WLR_RENDERER:-}" ] && export WLR_RENDERER
     log "starting cage"
+    ensure_vt1
     handover_splash
     # -d: no client side decorations, -s: allow VT switching (Ctrl+Alt+F2 for maintenance)
-    exec cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
+    supervise cage -d -s -- "$APP_DIR/kiosk/run-app.sh"
 }
 case "$BACKEND" in
     cage|wayland)
@@ -91,12 +109,13 @@ case "$BACKEND" in
         export XDG_SESSION_TYPE=x11
         export QT_QPA_PLATFORM=xcb
         log "starting X11/openbox"
+        ensure_vt1
         handover_splash
-        exec startx "$APP_DIR/kiosk/xinitrc" -- vt1 -nocursor -keeptty -quiet
+        supervise startx "$APP_DIR/kiosk/xinitrc" -- vt1 -nocursor -keeptty -quiet
         ;;
     none)
         # no compositor: run the app directly (for an existing desktop session)
-        exec "$APP_DIR/kiosk/run-app.sh" --windowed
+        supervise "$APP_DIR/kiosk/run-app.sh" --windowed
         ;;
     *)
         log "unknown BACKEND '$BACKEND' in $CONF"

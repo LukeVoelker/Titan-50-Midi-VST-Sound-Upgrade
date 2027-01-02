@@ -443,6 +443,40 @@ def restart_audio_stack(timeout: float = 20.0) -> bool:
     return wait_for_daemon(timeout)
 
 
+_FORMAT_TOKEN = re.compile(r"^(S8|U8|S16|S24|S24_32|S32|F32|F64|ALAW|ULAW)(LE|BE|P)?$|^(MIDI|DSP)$")
+
+
+def parse_pw_top(text: str) -> dict[str, int]:
+    """node name -> dropouts (the ERR column) from `pw-top -b` output. Columns: S ID QUANT RATE WAIT BUSY W/Q B/Q
+    ERR FORMAT NAME; followers carry a '+ ' before the name; FORMAT is up to three tokens or nothing."""
+    out: dict[str, int] = {}
+    for ln in text.splitlines():
+        parts = ln.split()
+        if len(parts) < 9 or parts[0] not in ("S", "R", "I", "E", "C") or not parts[1].isdigit():
+            continue
+        try:
+            err = int(parts[8])
+        except ValueError:
+            continue
+        rest = parts[9:]
+        if rest and _FORMAT_TOKEN.match(rest[0]):
+            rest = rest[3:] if len(rest) >= 3 and rest[1].isdigit() else rest[1:]
+        name = " ".join(rest).lstrip("+ ").strip() or f"node {parts[1]}"
+        out[name] = out.get(name, 0) + err
+    return out
+
+
+def xrun_counts(timeout: float = 4.0) -> dict[str, int]:
+    """Dropouts (xruns) per PipeWire node since the node started (pw-top); {} when pw-top is not there."""
+    if DEMO:
+        return {}
+    try:
+        res = run_tool("pw-top", ["-b", "-n", "1"], timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return {}
+    return parse_pw_top(res.stdout or "") if res.returncode == 0 else {}
+
+
 def system_power(action: str) -> bool:
     """action: 'poweroff' | 'reboot' (systemd; needs polkit/sudo-less permission for the kiosk user)."""
     if DEMO:

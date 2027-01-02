@@ -169,7 +169,7 @@ if [ "$SKIP_APT" -eq 0 ]; then
     PLUGINS="avldrums.lv2 guitarix-lv2 calf-plugins dragonfly-reverb x42-plugins zam-plugins lsp-plugins-lv2 jalv
              setbfree zynaddsubfx-lv2 amsynth synthv1-lv2 samplv1-lv2 mda-lv2 swh-lv2"
     if [ "$BACKEND" = "cage" ]; then
-        KIOSK="cage qt6-wayland libgl1-mesa-dri libegl1 libgles2 libxkbcommon0 xwayland"
+        KIOSK="cage qt6-wayland libgl1-mesa-dri libegl1 libgles2 libxkbcommon0"
     else
         # modesetting (in -core) drives the NUC's Intel graphics; the legacy wrapper lets the session user start
         # Xorg from the kiosk service (Xwrapper.config below)
@@ -361,7 +361,7 @@ install -m 755 "$SRC_DIR/kiosk/soundjam-usb" /usr/local/bin/soundjam-usb
 install -m 755 "$SRC_DIR/kiosk/soundjam-touchreset" /usr/local/bin/soundjam-touchreset
 install -m 755 "$SRC_DIR/kiosk/soundjam-wifi" /usr/local/bin/soundjam-wifi
 install -m 755 "$SRC_DIR/kiosk/soundjam-crashinfo" /usr/local/bin/soundjam-crashinfo
-printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/local/bin/soundjam-crashinfo, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt\n' \
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/soundjam-touchcal, /usr/local/bin/soundjam-update, /usr/local/bin/soundjam-usb, /usr/local/bin/soundjam-touchreset, /usr/local/bin/soundjam-wifi, /usr/local/bin/soundjam-crashinfo, /usr/bin/plymouth quit --retain-splash, /usr/bin/rm -f /var/lib/soundjam/last-crash.txt, /usr/bin/chvt 1\n' \
     "$SOUNDJAM_USER" > /etc/sudoers.d/soundjam
 chmod 440 /etc/sudoers.d/soundjam
 rm -f /etc/sudoers.d/soundjam-touchcal
@@ -645,6 +645,13 @@ fi
 # login prompt on tty1 (getty@tty1 prints /run/soundjam/issue instead of /etc/issue)
 install -m 644 "$SRC_DIR/systemd/soundjam-kiosk-failed.service" /etc/systemd/system/
 install -m 755 "$SRC_DIR/kiosk/soundjam-kiosk-failed" /usr/local/bin/soundjam-kiosk-failed
+# No X on the Wayland kiosk: Cage 0.2.1 aborts when an X window goes away, and Carla opens one on ':0' by itself
+# (TONE3000 and the other plugin presets) whatever DISPLAY says. Without the Xwayland binary no X window can exist;
+# plugin windows belong to the X11 kiosk (openbox), which runs a real Xorg and never needed Xwayland.
+if [ "${BACKEND:-cage}" = "cage" ] && dpkg-query -W -f='${Status}' xwayland 2>/dev/null | grep -q 'install ok installed'; then
+    log "removing xwayland: no X windows on the Cage kiosk (they crash the compositor)"
+    $APT remove -y xwayland >/dev/null 2>&1 || warn "could not remove xwayland - plugin presets may still crash the screen"
+fi
 # self-healing state (app/recovery.py): the crash handler (root) and the app (kiosk user) both write here
 install -d -m 775 -o "$SOUNDJAM_USER" -g "$SOUNDJAM_USER" /var/lib/soundjam/recovery
 chown -R "$SOUNDJAM_USER" /var/lib/soundjam/recovery 2>/dev/null || true

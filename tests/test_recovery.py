@@ -113,6 +113,7 @@ class Display(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(DRM, ignore_errors=True)
         Path(DRM).mkdir()
+        recovery.DRM_DIR = Path(DRM)                   # recovery may have been imported (by midi_router) before our env var
 
     def test_connectors_read_sysfs(self):
         _connector("HDMI-A-1", "connected", True)

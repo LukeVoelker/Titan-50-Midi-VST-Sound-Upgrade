@@ -55,6 +55,28 @@ class VelocityTable(unittest.TestCase):
 
 
 class Routing(unittest.TestCase):
+    def test_drums_from_a_keyboard(self):
+        """A drum kit from a keyboard gets the simple per-octave layout; drum controllers and the GM setting do not."""
+        r, out = make_router(None)
+        r.set_map(None, "drums")
+        r._route([0x90, 60, 100], "Keystation 49:Keystation 49 MIDI 1 28:0")   # middle C -> kick
+        self.assertEqual(out.sent[-1][:2], [0x90, 36])
+        r._route([0x80, 60, 0], "Keystation 49:Keystation 49 MIDI 1 28:0")     # its note-off follows the remap
+        self.assertEqual(out.sent[-1][:2], [0x80, 36])
+        r._route([0x90, 74, 100], "Keystation 49:Keystation 49 MIDI 1 28:0")   # D two octaves up -> snare
+        self.assertEqual(out.sent[-1][:2], [0x90, 38])
+        r._route([0x90, 66, 100], "Keystation 49:Keystation 49 MIDI 1 28:0")   # F# -> crash
+        self.assertEqual(out.sent[-1][:2], [0x90, 49])
+        r._route([0x99, 60, 100], "Titan 50:Titan 50 MIDI 1 24:0")             # the Titan is never remapped
+        self.assertEqual(out.sent[-1][:2], [0x99, 60])
+        r.set_map(None, "keys")                                                # a piano: notes as played
+        r._route([0x90, 60, 100], "Keystation 49:Keystation 49 MIDI 1 28:0")
+        self.assertEqual(out.sent[-1][:2], [0x90, 60])
+        r.set_map(None, "drums")
+        r._settings["keyboard_drums"] = "gm"
+        r._route([0x90, 60, 100], "Keystation 49:Keystation 49 MIDI 1 28:0")
+        self.assertEqual(out.sent[-1][:2], [0x90, 60])
+
     def test_identity_passthrough(self):
         r, out = make_router(None)
         r._route([0x99, 38, 100])

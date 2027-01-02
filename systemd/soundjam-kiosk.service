@@ -39,11 +39,12 @@ ExecStartPre=/bin/sleep 1
 ExecStart=/usr/local/bin/soundjam-kiosk
 Restart=always
 RestartSec=2
-# A frozen screen heals too: the app pings this watchdog from its UI thread every minute (app/recovery.py); when
-# the UI thread hangs for three minutes systemd restarts the kiosk. NotifyAccess=all because the app is a child
-# of the compositor, not the main process.
-WatchdogSec=180
-NotifyAccess=all
+# A frozen screen heals too: the app writes a heartbeat file from its UI thread every 20 s (app/recovery.py) and the
+# service's main process (kiosk/supervise.py) feeds this watchdog while the heartbeat is fresh; a UI thread that
+# hangs for a few minutes gets the kiosk restarted. The pings must come from the main PID: the kiosk's other
+# processes live in the login session (PAMName=login), outside this unit's cgroup, so theirs would be ignored.
+WatchdogSec=300
+NotifyAccess=main
 TimeoutStopSec=12
 KillMode=mixed
 

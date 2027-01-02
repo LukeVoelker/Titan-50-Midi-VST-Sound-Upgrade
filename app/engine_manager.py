@@ -170,6 +170,9 @@ def base_env(settings: dict, show_ui: bool = False) -> dict:
     if not show_ui:
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
+        # Carla puts DISPLAY=:0 back by itself when it is unset (which is why the Cage kiosk has no Xwayland any
+        # more: setup.sh); Qt's offscreen platform keeps the engines' own windows off the compositor too
+        env["QT_QPA_PLATFORM"] = "offscreen"
     home = str(Path.home())
     env.setdefault("LV2_PATH", f"{home}/.lv2:/usr/lib/lv2:/usr/local/lib/lv2:/usr/lib/x86_64-linux-gnu/lv2")
     env.setdefault("VST_PATH", f"{home}/.vst:{home}/.vst/yabridge:/usr/lib/vst:/usr/local/lib/vst:/usr/lib/x86_64-linux-gnu/vst")
@@ -505,6 +508,10 @@ class EngineManager(QObject):
         self._retry: tuple[dict, float] | None = None   # (kit, monotonic time) of a restart that waits its turn
         self._pw_fail = 0                 # pw-dump failures in a row seen by the health tick
         self._last_pw_restart = 0.0
+        self._xrun_hist: deque[tuple[float, int]] = deque(maxlen=200)   # (time, total dropouts) every ~6 s
+        self.xruns_10min = 0              # dropouts in the last ten minutes (System check, crash report)
+        self.xrun_nodes: dict[str, int] = {}
+        self._last_latency_bump = 0.0
         self._last_sink_id: int | None = None
         self._known_sinks: list[tuple[int, str, str]] = []
 
@@ -976,11 +983,46 @@ class EngineManager(QObject):
                     detail = re.sub(r"trying again in \d+ s", f"trying again in {int(due - now)} s", self.status.detail or "")
                     if detail != self.status.detail:
                         self._set(detail=detail)
-            # every third tick (~6 s): verify links and refresh the sink list
+            # every third tick (~6 s): verify links and refresh the sink list; every tick for the first 20 s of a
+            # preset (a MIDI or audio port that shows up late is wired within 2 s, not 6); dropouts counted
+            fresh = self._run_since is not None and now - self._run_since < 20
+            if self._tick % 3 == 0 or fresh:
+                self._relink_safe(refresh_sinks=self._tick % 3 == 0)
             if self._tick % 3 == 0:
-                self._relink_safe(refresh_sinks=True)
+                self._watch_xruns(now)
         finally:
             self._health_lock.release()
+
+    XRUN_LIMIT = 20                       # dropouts in ten minutes before the latency steps up by itself
+
+    def _watch_xruns(self, now: float) -> None:
+        """PipeWire's dropout counters, summed, once per ~6 s. Many within ten minutes at a tight latency -> the
+        latency steps up one size by itself (Settings -> Latency puts it back), at most once per ten minutes."""
+        try:
+            counts = pw.xrun_counts()
+        except Exception:  # noqa: BLE001
+            return
+        if not counts:
+            return
+        total = sum(counts.values())
+        self._xrun_hist.append((now, total))
+        while len(self._xrun_hist) > 2 and now - self._xrun_hist[0][0] > 600:
+            self._xrun_hist.popleft()
+        recent = max(0, total - self._xrun_hist[0][1])
+        self.xruns_10min = recent
+        self.xrun_nodes = {k: v for k, v in counts.items() if v}
+        if recent >= self.XRUN_LIMIT and self.settings.get("latency_auto", True) and now - self._last_latency_bump > 600 \
+                and self.status.state == EngineState.RUNNING:
+            from config import LATENCY_CHOICES
+            frames = int(self.settings.get("latency_frames", 128))
+            bigger = next((c for c in sorted(LATENCY_CHOICES) if c > frames), None)
+            if bigger:
+                self._last_latency_bump = now
+                recovery.note("audio", f"{recent} dropouts in 10 min at {frames} samples: latency raised to {bigger} "
+                              f"(Settings -> Latency puts it back; worst: {', '.join(f'{k} {v}' for k, v in sorted(self.xrun_nodes.items(), key=lambda kv: -kv[1])[:3])})")
+                self._xrun_hist.clear()
+                self._set(warning=f"{recent} dropouts: latency raised to {bigger} samples")
+                self.set_latency(bigger)
 
     def _relink_safe(self, refresh_sinks: bool = False) -> None:
         try:

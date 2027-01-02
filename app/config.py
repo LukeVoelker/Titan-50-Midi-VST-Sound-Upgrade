@@ -55,6 +55,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "latency_frames": 128,          # 64 / 128 / 256 (see LATENCY_CHOICES)
     "sample_rate": 48000,
     "force_quantum": True,          # pin the PipeWire graph quantum to latency_frames
+    "latency_auto": True,           # many dropouts in ten minutes -> the latency steps up one size by itself
     # Fixed on the NUC's 3.5 mm jack ("analog"); "titan" or an explicit PipeWire
     # node.name are still accepted in settings.json for other setups.
     "audio_output": "analog",
@@ -83,6 +84,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # keyboard, both). "." = everything except loopback/virtual ports.
     "midi_input_pattern": ".",
     "midi_input_exact": "",                   # exact port name chosen in Settings (wins if set)
+    "keyboard_drums": "simple",               # a drum kit from a keyboard: "simple" layout on every octave, or "gm" (notes as sent)
     # ---- engines ---------------------------------------------------------
     "engine_load_timeout_s": 240,   # big DrumGizmo kits can take a while to open
     "engine_auto_restart": True,    # relaunch an engine that crashed (max 3 times / minute)

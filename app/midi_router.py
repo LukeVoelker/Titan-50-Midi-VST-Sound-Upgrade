@@ -65,6 +65,9 @@ except ImportError:  # pragma: no cover - demo / non-Linux preview
     rtmidi = None
 
 # ALSA clients that are never a drum pad or keyboard
+DRUM_PORT_RE = re.compile(r"titan|simmons|drum|e-?kit|td-|alesis|roland.*td", re.IGNORECASE)   # MIDI ports that are drums
+# a drum kit from a keyboard: the pitch class of any key -> a General MIDI drum note (the kit's own map then applies)
+KEYBOARD_DRUM_LAYOUT = {0: 36, 1: 39, 2: 38, 3: 37, 4: 42, 5: 46, 6: 49, 7: 45, 8: 51, 9: 47, 10: 53, 11: 50}
 IGNORED_INPUTS = ("Midi Through", MIDI_CLIENT_NAME, "RtMidi", "Virtual Raw MIDI", "VirMIDI", "PipeWire")
 
 # General MIDI percussion names (for the monitor / visualiser)
@@ -255,6 +258,7 @@ class MidiRouter(QObject):
         super().__init__(parent)
         self._settings = settings
         self._table = RouteTable(None)
+        self._kit_type: str | None = None
         self._lock = threading.Lock()
         self._midi_out = None
         self._inputs: dict[str, object] = {}        # port name -> rtmidi.MidiIn
@@ -327,12 +331,25 @@ class MidiRouter(QObject):
         return getattr(rtmidi, "API_LINUX_ALSA", getattr(rtmidi, "API_UNSPECIFIED", 0))
 
     # ---- public API --------------------------------------------------------
-    def set_map(self, midi_map: dict | None) -> None:
+    def set_map(self, midi_map: dict | None, kit_type: str | None = None) -> None:
         table = RouteTable(midi_map)
         with self._lock:
             self._table = table
             self._active_out.clear()
-        log.info("route table updated (identity=%s)", table.is_identity)
+            if kit_type is not None:
+                self._kit_type = kit_type
+        log.info("route table updated (identity=%s, %s)", table.is_identity, self._kit_type or "?")
+
+    def keyboard_drum_note(self, note: int, source: str) -> int:
+        """A drum kit played from a keyboard (any MIDI input that is not a drum controller): the kit's main sounds on
+        every octave - C kick, D snare, E closed hat, F open hat, G A B toms, black keys clap / rim / crash / ride /
+        bell - instead of the General MIDI spread a keyboard player would have to hunt for. Settings: keyboard_drums
+        'simple' (this) or 'gm' (notes as sent). Drum controllers (Titan, e-kits) are never touched."""
+        if self._kit_type != "drums" or self._settings.get("keyboard_drums", "simple") != "simple":
+            return note
+        if DRUM_PORT_RE.search(source or ""):
+            return note
+        return KEYBOARD_DRUM_LAYOUT[note % 12]
 
     def send_preset_change(self, midi_map: dict | None = None) -> None:
         """Bank select + program change for presets that pick a sound inside the engine."""
@@ -594,7 +611,7 @@ class MidiRouter(QObject):
             note, vel = msg[1], msg[2]
             is_on = st == 0x90 and vel > 0
             if is_on:
-                base = note
+                base = self.keyboard_drum_note(note, source)
                 if t.hihat and note in t.hihat.pad_notes and t.hihat.mode in ("notes", "both"):
                     base = t.hihat.pick_note(self._hh_pos)
                 out_note = t.note_out[base]

@@ -194,6 +194,7 @@ class Actions(unittest.TestCase):
         pump(50)
         d._count_in_bars(2)
         d._tone()
+        win.looper.set_option("click_volume", 1.0)      # a known start (another suite may have moved it)
         d._click_volume(-2)
         d._ts(3, 4)
         d._measures(3)
@@ -267,6 +268,7 @@ class Actions(unittest.TestCase):
             pump(50)
         finally:
             main.ListDialog.pick = orig
+        win.settings["plugin_ui_auto"] = False          # another suite may have left it on in the shared settings file
         page.r_plugin_auto.click()
         pump(30)
         self.assertTrue(win.settings.get("plugin_ui_auto"))
@@ -287,6 +289,8 @@ class Actions(unittest.TestCase):
         m = win.settings["master"]
         self.assertEqual((m["echo"], m["reverb"]), ("tape", "hall"))
         self.assertIn("Tape", fxchain.describe_master(win.settings))
+        fx._mutes["echo"] = False                      # a known start (another suite may have left it muted)
+        fx.echo_mute.set_muted(False)
         fx._toggle_mute("ECHO")
         fx.apply()
         self.assertTrue(win.settings["master"]["echo_mute"])

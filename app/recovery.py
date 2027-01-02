@@ -170,6 +170,24 @@ def watchdog_interval_ms() -> int:
     return max(1000, usec // 3000) if usec else 0
 
 
+HEARTBEAT_S = 20              # the UI thread writes the heartbeat this often
+
+
+def heartbeat_path() -> Path:
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TEMP") or "/tmp") / "soundjam-heartbeat"
+
+
+def heartbeat() -> None:
+    """'The UI thread is alive': the kiosk's main process (kiosk/supervise.py) feeds systemd's watchdog only while
+    this file is fresh. Written every 20 s from a GUI timer; its content is our pid, so a stop can end the app
+    first."""
+    try:
+        p = heartbeat_path()
+        p.write_text(f"{os.getpid()} {int(time.time())}\n", encoding="utf-8")
+    except OSError as exc:
+        log.debug("heartbeat not written: %s", exc)
+
+
 def sd_notify(state: str = "WATCHDOG=1") -> bool:
     """Tell systemd something (a datagram on NOTIFY_SOCKET; an '@' address is in the abstract namespace)."""
     addr = os.environ.get("NOTIFY_SOCKET")

@@ -233,6 +233,9 @@ More SFZ instruments: <https://sfzinstruments.github.io> (drop the folder into `
 
 ## Using it
 
+* A drum kit plays from the **keyboard** too: Settings → *Keyboard plays drums* gives every octave the same simple
+  layout (C kick, D snare, E closed hat, F open hat, G A B toms, black keys clap / rim / crash / ride / bell), or the
+  General MIDI notes as sent. Drum controllers (the Titan) are never remapped by this.
 * Top bar: **Drums / Keys / Guitar** library switch, **Tuner**, the MIDI socket (blinks while no device is connected,
   solid when one is; a tap names the devices), what is playing, RAM, CPU and the CPU temperature (green, yellow from
   72 °C, red from 85 °C, from whatever sensor the machine has), and the **Wi-Fi bars** at the far right (four bars by
@@ -448,8 +451,15 @@ Share button offers both when GitHub is not connected yet.
 The instrument puts things right by itself and keeps a record of it (Settings → System check → **Recovery** rows,
 crash report section 9 *What healed itself*, `soundjam recovery`):
 
-- **a frozen screen**: the app pings systemd's watchdog from its UI thread; when that thread hangs for three minutes
-  the kiosk is restarted (splash, then the UI, within a minute);
+- **a frozen screen**: the app writes a heartbeat from its UI thread every 20 s and the kiosk's main process
+  (`kiosk/supervise.py`) feeds systemd's watchdog while it is fresh; when the UI thread hangs for five minutes the
+  kiosk is restarted (splash, then the UI, within a minute). The same process ends the app before the compositor on
+  every stop, so updates and restarts end cleanly instead of counting as crashes;
+- **no X on the Cage kiosk**: Carla-hosted presets (TONE3000 and friends) open an X11 window by themselves and Cage
+  0.2.1 aborts when that window goes away (that was the "crash when I enter Drums or Keys"); setup.sh removes
+  Xwayland from the Cage kiosk, so no X window can exist; plugin windows belong to the X11 kiosk (`--x11`);
+- **console 1**: the launcher switches back to console 1 before starting the compositor (after an update typed on
+  console 2, Cage waited ten seconds for the session and gave up);
 - **crash loops** no longer end in a dead screen. After several crashes in ten minutes the crash handler works in
   rounds: round 1 restarts at once in **safe mode** (no last preset, no plugin windows, no master effects, no startup
   song: most loops are one preset or one plugin); round 2 **undoes an update younger than a day** (the previous version

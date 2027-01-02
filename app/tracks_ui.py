@@ -1894,7 +1894,7 @@ class HealthPage(QWidget):
             devices = [(d.name(), str(d.type()).rsplit(".", 1)[-1]) for d in QInputDevice.devices()]
         except Exception:  # noqa: BLE001
             devices = []
-        ctx = {"settings": win.settings, "kits": list(win.kits), "engine_status": win.status, "router": win.router, "looper": win.looper,
+        ctx = {"settings": win.settings, "kits": list(win.kits), "engine_status": win.status, "engine": win.engine, "router": win.router, "looper": win.looper,
                "input_devices": devices, "touch_note": getattr(win, "touch_note", ""),
                "tracks": getattr(win, "tracks", None),
                "updates_text": None}

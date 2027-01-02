@@ -190,6 +190,14 @@ def check_audio(ctx: dict) -> list[Check]:
         out.append(Check("ok", "Audio", "audio inputs: " + ", ".join(f"{n.display_name} ({len(n.audio_outputs())} ch)" for n in usb_in[:3])))
     else:
         out.append(Check("info", "Audio", "no USB audio interface connected", "guitar and line recording need one (Behringer, mixer)"))
+    eng = ctx.get("engine")
+    xr = int(getattr(eng, "xruns_10min", 0) or 0) if eng is not None else 0
+    if xr:
+        frames = (ctx.get("settings") or {}).get("latency_frames", 128)
+        worst = sorted((getattr(eng, "xrun_nodes", {}) or {}).items(), key=lambda kv: -kv[1])[:4]
+        out.append(Check("warn" if xr < 20 else "fail", "Audio", f"{xr} dropout{'s' if xr != 1 else ''} (xruns) in the last 10 min at {frames} samples",
+                         ", ".join(f"{k}: {v}" for k, v in worst),
+                         "Settings -> Latency 256 (it steps up by itself after 20); a heavy plugin, a USB hub, or Wi-Fi scanning are the usual causes"))
     st = ctx.get("engine_status")
     if st is not None:
         state = getattr(st.state, "value", str(st.state))
@@ -803,6 +811,10 @@ def check_recovery(ctx: dict) -> list[Check]:
     the display connectors, the last things that were put right."""
     import recovery
     out = []
+    if sys.platform.startswith("linux") and not config.DEMO and os.environ.get("XDG_SESSION_TYPE") == "wayland" and shutil.which("Xwayland"):
+        out.append(Check("fail", "Recovery", "Xwayland is installed on the Cage kiosk",
+                         "a plugin preset (TONE3000 and friends) opens an X window on it and Cage dies when that window goes",
+                         "soundjam update removes it (setup.sh); until then avoid the plugin presets under Cage", "update"))
     sm = recovery.safe_mode()
     if sm:
         out.append(Check("warn", "Recovery", recovery.describe_safe_mode(sm),
@@ -814,8 +826,9 @@ def check_recovery(ctx: dict) -> list[Check]:
                          "", f"forgotten after {recovery.QUIET_MINUTES} quiet minutes"))
     if sys.platform.startswith("linux") and not config.DEMO:
         usec = recovery.watchdog_usec()
+        hb = recovery.heartbeat_path()
         if usec:
-            out.append(Check("ok", "Recovery", f"frozen-screen watchdog on ({usec // 1000000} s)"))
+            out.append(Check("ok", "Recovery", f"frozen-screen watchdog on ({usec // 1000000} s)", f"heartbeat {hb}" if hb.exists() else ""))
         elif os.environ.get("SOUNDJAM_KIOSK"):
             out.append(Check("info", "Recovery", "frozen-screen watchdog off", "the kiosk service has no WatchdogSec yet",
                              "soundjam update installs the new service file; a reboot or soundjam restart turns it on"))
@@ -1042,6 +1055,14 @@ def crash_report(settings: dict | None = None) -> str:
     cur, mx, owners = seq_clients()
     seq_line = ([f"ALSA MIDI clients now: {cur} of {mx}   owners: " + ", ".join(f"{n} ×{c}" if c > 1 else n for n, c in owners[:6])]
                 if mx else [])
+    try:
+        xr = pw.xrun_counts() if pw is not None else {}
+    except Exception:  # noqa: BLE001
+        xr = {}
+    if xr:
+        worst = sorted(((k, v) for k, v in xr.items() if v), key=lambda kv: -kv[1])[:6]
+        seq_line.append(f"dropouts (xruns) since the nodes started: {sum(xr.values())} total"
+                        + ("  worst: " + ", ".join(f"{k} {v}" for k, v in worst) if worst else ""))
     section("4. Audio (PipeWire) and MIDI", seq_line + [_fmt(x) for x in aud], "quiet")
 
     # 5. audio layers
